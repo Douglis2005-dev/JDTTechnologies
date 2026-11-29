@@ -685,7 +685,7 @@ function crearEscena(ctx, canvas) {
         if (!forzar && est === "libre" && p.pausa > 0) return;
         const d = destino(p);
         // Ruta en "L": primero al pasillo, luego en horizontal y al final en vertical.
-        const pasillo = 120; // pasillo entre las dos filas de escritorios
+        const pasillo = 114 + (hash(p.id) % 6) * 2; // pasillo entre filas, cada uno en su carril para no amontonarse
         p.ruta = [{ x: p.x, y: Math.min(p.y, H - 8) }, { x: p.x, y: pasillo }, { x: d.x, y: pasillo }, d]
             .filter((q, i, arr) => i === 0 || Math.hypot(q.x - arr[i - 1].x, q.y - arr[i - 1].y) > 0.5).slice(1);
         p.pausa = 180 + Math.random() * 360;
