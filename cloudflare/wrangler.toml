@@ -1,12 +1,12 @@
 # Worker "jdt": el mismo que hoy publica https://jdt.technologicsjdt.workers.dev
 name = "jdt"
+# En Cloudflare (Workers Builds): directorio raíz "cloudflare", build "npm run build", deploy "npx wrangler deploy"
 main = "worker.js"
 compatibility_date = "2026-11-01"
 
 [assets]
-# Carpeta con los archivos publicados de la página (la misma que subes hoy a Cloudflare).
-# ⚠️ Revisa esta ruta antes de desplegar: si apunta a otra carpeta, el sitio se publicaría vacío o distinto.
-directory = "../publicado"
+# La genera `node build.mjs` (vistas Razor + wwwroot). No se sube a git.
+directory = "./publicado"
 binding = "ASSETS"
 html_handling = "auto-trailing-slash"
 not_found_handling = "none"
