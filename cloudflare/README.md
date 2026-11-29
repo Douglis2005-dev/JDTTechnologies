@@ -1,13 +1,21 @@
-# Enrutador de la Oficina de agentes (Cloudflare Worker)
+# Worker "jdt" + API de la Oficina de agentes
 
-Reparte las peticiones de la oficina (`/admin#oficina`) entre varios proveedores de IA.
-Cada agente tiene una cadena de modelos en orden; si uno falla, se queda sin cuota o
-pasó su límite diario, el worker usa el siguiente. Las claves nunca llegan al navegador.
+Un solo worker publica la página y atiende la oficina:
 
-## Desplegar (una vez)
+- `https://jdt.technologicsjdt.workers.dev/...` → los archivos de la página, como hoy.
+- `https://jdt.technologicsjdt.workers.dev/api/oficina/...` → el enrutador de modelos. No es una página:
+  el admin le habla por debajo para que las claves de los modelos nunca lleguen al navegador.
+
+El enrutador prueba los modelos de cada agente en orden; si uno falla, se queda sin cuota o pasó
+su límite diario, usa el siguiente.
+
+## Publicar (reemplaza la forma actual de subir el sitio)
+
+1. Deja en `publicado/` (al lado de esta carpeta) los mismos archivos que hoy subes a Cloudflare,
+   o cambia `directory` en `wrangler.toml` para que apunte a esa carpeta.
+2. Desde `cloudflare/`:
 
 ```bash
-cd oficina-router
 npx wrangler login
 # Solo las claves que tengas; las que falten se saltan solas
 npx wrangler secret put OPENROUTER_API_KEY
@@ -15,17 +23,12 @@ npx wrangler secret put GEMINI_API_KEY
 npx wrangler secret put GROQ_API_KEY
 npx wrangler secret put ANTHROPIC_API_KEY
 npx wrangler secret put OPENAI_API_KEY
-# Opcional, para contar el uso diario por modelo:
-npx wrangler kv namespace create USO   # y pega el id en wrangler.toml
 npx wrangler deploy
 ```
 
-Antes de desplegar revisa en `wrangler.toml`:
-- `ALLOWED_EMAILS`: correos de Firebase que pueden usar la oficina.
-- `ALLOWED_ORIGINS`: dominios desde donde abres el admin.
+3. En el admin: **Oficina → Modelos → Probar conexión**. La dirección ya viene puesta (`/api/oficina`).
 
-Luego, en el admin: **Oficina → ⚙ Modelos**, pega la URL del worker
-(`https://jdt-oficina.TU-CUENTA.workers.dev`) y pulsa **Probar conexión**.
+Revisa en `wrangler.toml` `ALLOWED_EMAILS`: los correos de Firebase que pueden usar la oficina.
 
 ## Formato de los modelos
 

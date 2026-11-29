@@ -12,9 +12,10 @@
    escribir en Agentes/{id} los campos "estado" (libre | trabajando | esperando | error)
    y "burbuja" (texto corto): la oficina lo muestra en vivo.
 
-   Las claves de los modelos NUNCA van en el navegador: el chat llama al enrutador
-   (worker/oficina-router.js), que reparte entre modelos y salta al siguiente si uno
-   se queda sin cuota. Sin enrutador configurado, la oficina funciona en modo demo.
+   Las claves de los modelos NUNCA van en el navegador: el chat llama a /api/oficina, que
+   atiende el mismo worker "jdt" que publica la página (carpeta cloudflare/). Ese enrutador
+   reparte entre modelos y salta al siguiente si uno se queda sin cuota. Si no responde,
+   la oficina funciona en modo demo.
    ============================================ */
 import {
     collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
@@ -25,6 +26,7 @@ import { crearEscena, dibujarRetrato } from "./admin-oficina-escena.js";
 const COL_AGENTES = "Agentes";
 const COL_TAREAS = "OficinaTareas";
 const DOC_CONFIG = ["Oficina", "config"];
+const ENDPOINT_BASE = "/api/oficina";   // mismo dominio que la página
 
 const ESTADOS = {
     libre: { label: "Libre", color: "#3ecf8e" },
@@ -68,7 +70,7 @@ export async function initOficinaModule({ db, currentUser, $, setMsg, withTimeou
     const ctx = {
         db, currentUser, $, setMsg, withTimeout, perms,
         canEdit: !!perms?.oficina_editar,
-        agentes: [], config: { endpoint: "", modelos: MODELOS_BASE },
+        agentes: [], config: { endpoint: ENDPOINT_BASE, modelos: MODELOS_BASE }, enrutadorOk: false,
         seleccionado: null, unsubAgentes: null, unsubChat: null,
         local: false, ocupado: false
     };
@@ -94,10 +96,23 @@ async function cargarConfig(ctx) {
         const snap = await ctx.withTimeout(getDoc(doc(ctx.db, ...DOC_CONFIG)));
         if (snap.exists()) {
             const d = snap.data();
-            ctx.config = { endpoint: d.endpoint || "", modelos: d.modelos?.length ? d.modelos : MODELOS_BASE };
+            ctx.config = { endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE };
         }
     } catch (err) {
         console.warn("[oficina] config:", err.code || err.message);
+    }
+    await comprobarEnrutador(ctx);
+}
+
+async function comprobarEnrutador(ctx) {
+    ctx.enrutadorOk = false;
+    pintarEnrutador(ctx, "Conectando…");
+    try {
+        const r = await salud(ctx, ctx.config.endpoint);
+        ctx.enrutadorOk = true;
+        ctx.proveedores = r.proveedores || [];
+    } catch (err) {
+        console.warn("[oficina] enrutador:", err.message);
     }
     pintarEnrutador(ctx);
 }
@@ -175,7 +190,7 @@ async function guardarConfig(ctx, config) {
    ============================================ */
 async function llamarModelo(ctx, agente, mensajes, { json = false } = {}) {
     const cadena = (agente.modelos?.length ? agente.modelos : ctx.config.modelos.map(m => m.id));
-    if (!ctx.config.endpoint) return respuestaDemo(agente, mensajes, json);
+    if (!ctx.enrutadorOk) return respuestaDemo(agente, mensajes, json);
 
     const limites = Object.fromEntries(ctx.config.modelos.map(m => [m.id, m.limiteDia || 0]));
     const token = await ctx.currentUser.getIdToken();
@@ -200,17 +215,28 @@ function respuestaDemo(agente, mensajes, json) {
             const otros = (agente._equipo || []).filter(a => !a.esJefe).slice(0, 3);
             res({ modelo: "demo", texto: JSON.stringify({ pasos: otros.map(a => ({ agente: a.id, tarea: `${a.rol}: aporta tu parte para «${ultimo.slice(0, 60)}»` })) }) });
         } else {
-            res({ modelo: "demo", texto: `(modo demo) Soy ${agente.nombre}, ${agente.rol.toLowerCase()}. Recibí: «${ultimo.slice(0, 120)}». Configura el enrutador en ⚙ para que responda un modelo real.` });
+            res({ modelo: "demo", texto: `(modo demo) Soy ${agente.nombre}, ${agente.rol.toLowerCase()}. Recibí: «${ultimo.slice(0, 120)}». Cuando publiques el worker con tus claves, responderá un modelo real.` });
         }
     }, 900 + Math.random() * 900));
 }
 
-function pintarEnrutador(ctx) {
+function pintarEnrutador(ctx, texto) {
     const el = ctx.$("oficinaRouter");
     if (!el) return;
     const n = ctx.config.modelos?.length || 0;
-    el.textContent = ctx.config.endpoint ? `Enrutador conectado · ${n} modelos` : `Modo demo · ${n} modelos en catálogo`;
-    el.classList.toggle("is-on", !!ctx.config.endpoint);
+    el.textContent = texto || (ctx.enrutadorOk
+        ? `Modelos conectados · ${(ctx.proveedores || []).length} proveedores`
+        : `Modo demo · el enrutador no responde`);
+    el.classList.toggle("is-on", ctx.enrutadorOk);
+    el.title = `${n} modelos en el catálogo`;
+}
+
+async function salud(ctx, endpoint) {
+    const token = await ctx.currentUser.getIdToken();
+    const r = await ctx.withTimeout(fetch(endpoint.replace(/\/$/, "") + "/salud", { headers: { Authorization: "Bearer " + token } }));
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+    return d;
 }
 
 /* ============================================
@@ -590,28 +616,26 @@ function abrirConfig(ctx) {
 async function guardarConfigUI(ctx) {
     const $ = ctx.$;
     const endpoint = $("ofcEndpoint").value.trim();
-    if (endpoint && !/^https:\/\//.test(endpoint)) { ctx.setMsg($("ofcMsg"), "El enrutador debe ser una URL https://", "error"); return; }
+    if (endpoint && !/^(https:\/\/|\/)/.test(endpoint)) { ctx.setMsg($("ofcMsg"), "Usa una ruta del sitio (/api/oficina) o una URL https://", "error"); return; }
     const modelos = $("ofcModelos").value.split("\n").map(l => l.split("|").map(x => x.trim()))
         .filter(p => p[0] && p[0].includes(":"))
         .map(([id, nombre, lim]) => ({ id, nombre: nombre || id, limiteDia: Math.max(0, parseInt(lim, 10) || 0) }));
     if (!modelos.length) { ctx.setMsg($("ofcMsg"), "Agrega al menos un modelo con el formato proveedor:modelo | nombre | límite diario.", "error"); return; }
     try {
-        await guardarConfig(ctx, { endpoint, modelos });
+        await guardarConfig(ctx, { endpoint: endpoint || ENDPOINT_BASE, modelos });
         $("oficinaConfigDialog").close();
+        comprobarEnrutador(ctx);
     } catch (err) { ctx.setMsg($("ofcMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
 }
 
 async function probarEnrutador(ctx) {
     const $ = ctx.$;
-    const url = $("ofcEndpoint").value.trim().replace(/\/$/, "");
-    if (!url) { ctx.setMsg($("ofcMsg"), "Sin URL: la oficina queda en modo demo.", ""); return; }
+    const url = $("ofcEndpoint").value.trim() || ENDPOINT_BASE;
     ctx.setMsg($("ofcMsg"), "Probando…");
     try {
-        const token = await ctx.currentUser.getIdToken();
-        const r = await ctx.withTimeout(fetch(url + "/salud", { headers: { Authorization: "Bearer " + token } }));
-        const d = await r.json();
-        if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
-        ctx.setMsg($("ofcMsg"), "Conectado. Proveedores con clave: " + (d.proveedores || []).join(", "), "success");
+        const d = await salud(ctx, url);
+        const p = (d.proveedores || []);
+        ctx.setMsg($("ofcMsg"), p.length ? "Conectado. Proveedores con clave: " + p.join(", ") : "Conectado, pero aún no hay claves cargadas en Cloudflare.", p.length ? "success" : "error");
     } catch (err) { ctx.setMsg($("ofcMsg"), "No responde: " + err.message, "error"); }
 }
 

@@ -1,0 +1,19 @@
+/**
+ * JDT TECHNOLOGICS — Worker "jdt": publica la página y atiende la API de la oficina.
+ *
+ *   /api/oficina/*  -> enrutador de modelos (oficina.js), con las claves como secretos del worker
+ *   todo lo demás   -> los archivos estáticos del sitio (binding ASSETS), igual que hoy
+ */
+import { manejarOficina } from "./oficina.js";
+
+const PREFIJO_OFICINA = "/api/oficina";
+
+export default {
+    async fetch(request, env) {
+        const url = new URL(request.url);
+        if (url.pathname === PREFIJO_OFICINA || url.pathname.startsWith(PREFIJO_OFICINA + "/")) {
+            return manejarOficina(request, env, PREFIJO_OFICINA);
+        }
+        return env.ASSETS.fetch(request);
+    }
+};

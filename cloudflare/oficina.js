@@ -1,5 +1,6 @@
 /**
- * JDT TECHNOLOGICS — Enrutador de modelos de la Oficina de agentes (Cloudflare Worker)
+ * JDT TECHNOLOGICS — Enrutador de modelos de la Oficina de agentes
+ * Vive dentro del mismo worker "jdt" que publica la página, en /api/oficina (ver worker.js).
  *
  * El panel /admin le manda: la cadena de modelos del agente, su prompt y los mensajes.
  * El worker prueba los modelos en orden: si uno falla, se queda sin cuota (429) o pasó
@@ -9,7 +10,7 @@
  * Seguridad: solo atiende a usuarios con sesión de Firebase (token verificado) cuyo
  * correo esté en ALLOWED_EMAILS. Las claves de los proveedores son secretos del worker.
  *
- * Rutas:
+ * Rutas (bajo /api/oficina):
  *   GET  /salud  -> { ok, proveedores: [...] }   (proveedores que tienen clave)
  *   GET  /uso    -> { fecha, uso: { "proveedor:modelo": n } }   (requiere KV "USO")
  *   POST /chat   -> { texto, modelo, intentos }
@@ -27,16 +28,18 @@ const TIMEOUT_MS = 45000;
 const MAX_MENSAJES = 20;
 const MAX_CARACTERES = 24000;
 
-export default {
-    async fetch(request, env) {
+/**
+ * Atiende las rutas de la oficina. "prefijo" es donde vive dentro del sitio (p. ej. "/api/oficina").
+ */
+export async function manejarOficina(request, env, prefijo = "") {
         const cors = corsHeaders(request, env);
         if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
         const responder = (data, status = 200) =>
-            new Response(JSON.stringify(data), { status, headers: { ...cors, "Content-Type": "application/json" } });
+            new Response(JSON.stringify(data), { status, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } });
 
         try {
             const usuario = await verificarFirebase(request, env);
-            const ruta = new URL(request.url).pathname.replace(/\/$/, "");
+            const ruta = new URL(request.url).pathname.slice(prefijo.length).replace(/\/$/, "");
 
             if (ruta === "/salud" && request.method === "GET") {
                 return responder({ ok: true, usuario: usuario.email, proveedores: Object.keys(PROVEEDORES).filter(p => env[PROVEEDORES[p].clave]) });
@@ -52,8 +55,7 @@ export default {
         } catch (err) {
             return responder({ error: err.message || String(err), intentos: err.intentos }, err.status || 500);
         }
-    }
-};
+}
 
 /* ---------- Chat con respaldo ---------- */
 async function chat(body, env) {

@@ -205,9 +205,9 @@
                     <button type="button" class="adm-close" id="ofcCerrar" aria-label="Cerrar">×</button>
                 </div>
                 <label class="adm-field adm-field-full">
-                    <span>URL del enrutador (Cloudflare Worker)</span>
-                    <input type="url" id="ofcEndpoint" placeholder="https://jdt-oficina.TU-CUENTA.workers.dev">
-                    <small class="adm-hint">Vacío = modo demo. Las claves de los modelos viven como secretos del worker, nunca aquí.</small>
+                    <span>Dirección del enrutador</span>
+                    <input type="text" id="ofcEndpoint" placeholder="/api/oficina">
+                    <small class="adm-hint">Déjalo en /api/oficina: lo atiende el mismo worker de la página. Las claves de los modelos viven como secretos en Cloudflare, nunca aquí.</small>
                 </label>
                 <label class="adm-field adm-field-full">
                     <span>Catálogo: una línea por modelo · proveedor:modelo | nombre | límite diario (0 = sin límite)</span>
