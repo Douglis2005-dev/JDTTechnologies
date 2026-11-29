@@ -13,6 +13,7 @@ import {
 import { initUsersModule } from "./admin-users.js";
 import { initSettingsModule } from "./admin-settings.js";
 import { initProspectosModule } from "./admin-prospectos.js";
+import { initOficinaModule } from "./admin-oficina.js";
 
 /* ============================================
    CONFIGURACIÓN
@@ -180,7 +181,7 @@ document.querySelectorAll("[data-view]").forEach((b) =>
 );
 
 function showTab(name) {
-    if (!["solicitudes", "resumen", "usuarios", "roles", "ajustes", "prospectos"].includes(name)) {
+    if (!["solicitudes", "resumen", "usuarios", "roles", "ajustes", "prospectos", "oficina"].includes(name)) {
         name = "solicitudes";
     }
     $("tabSolicitudes").hidden = name !== "solicitudes";
@@ -189,6 +190,7 @@ function showTab(name) {
     $("tabRoles").hidden = name !== "roles";
     $("tabAjustes").hidden = name !== "ajustes";
     $("tabProspectos").hidden = name !== "prospectos";
+    $("tabOficina").hidden = name !== "oficina";
 
     document.querySelectorAll("[data-view]").forEach((b) => {
         const on = b.dataset.view === name;
@@ -199,6 +201,7 @@ function showTab(name) {
     if (name === "resumen") renderSummary();
     // (Opcional) refrescar prospectos al entrar
     if (name === "prospectos") window.__prospectos?.reload();
+    if (name === "oficina") window.__oficina?.reload();
 
     history.replaceState(null, "", name === "solicitudes"
         ? location.pathname + location.search
@@ -253,6 +256,16 @@ onAuthStateChanged(auth, async (user) => {
             console.log("[auth] perms:", window.__jdt.perms);
             applyPermissions(window.__jdt.perms);
 
+            // Oficina de agentes (solo si el rol la puede ver)
+            if (window.__jdt.perms?.oficina_ver) {
+                window.__oficina = await initOficinaModule({
+                    db,
+                    currentUser: user,
+                    $, setMsg, withTimeout,
+                    perms: window.__jdt.perms
+                });
+            }
+
             // ➕ Inicializar ajustes
             window.__settings = await initSettingsModule({
                 db,
@@ -262,7 +275,7 @@ onAuthStateChanged(auth, async (user) => {
             });
 
             const hash = location.hash.replace("#", "");
-            const startTab = ["solicitudes", "resumen", "usuarios", "roles"].includes(hash) ? hash : "solicitudes";
+            const startTab = ["solicitudes", "resumen", "usuarios", "roles", "prospectos", "oficina"].includes(hash) ? hash : "solicitudes";
             showTab(startTab);
 
             await loadContacts();

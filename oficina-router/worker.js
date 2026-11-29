@@ -1,0 +1,212 @@
+/**
+ * JDT TECHNOLOGICS — Enrutador de modelos de la Oficina de agentes (Cloudflare Worker)
+ *
+ * El panel /admin le manda: la cadena de modelos del agente, su prompt y los mensajes.
+ * El worker prueba los modelos en orden: si uno falla, se queda sin cuota (429) o pasó
+ * su límite diario, salta al siguiente. Así se reparten las cuotas gratuitas entre
+ * proveedores distintos y el modelo de pago queda solo como respaldo.
+ *
+ * Seguridad: solo atiende a usuarios con sesión de Firebase (token verificado) cuyo
+ * correo esté en ALLOWED_EMAILS. Las claves de los proveedores son secretos del worker.
+ *
+ * Rutas:
+ *   GET  /salud  -> { ok, proveedores: [...] }   (proveedores que tienen clave)
+ *   GET  /uso    -> { fecha, uso: { "proveedor:modelo": n } }   (requiere KV "USO")
+ *   POST /chat   -> { texto, modelo, intentos }
+ *        body: { modelos: [{ id: "groq:llama-3.3-70b-versatile", limiteDia: 500 }], sistema, mensajes: [{ role, content }], json }
+ */
+
+const PROVEEDORES = {
+    openrouter: { clave: "OPENROUTER_API_KEY", tipo: "openai", url: "https://openrouter.ai/api/v1/chat/completions" },
+    groq: { clave: "GROQ_API_KEY", tipo: "openai", url: "https://api.groq.com/openai/v1/chat/completions" },
+    openai: { clave: "OPENAI_API_KEY", tipo: "openai", url: "https://api.openai.com/v1/chat/completions" },
+    gemini: { clave: "GEMINI_API_KEY", tipo: "gemini" },
+    anthropic: { clave: "ANTHROPIC_API_KEY", tipo: "anthropic" }
+};
+const TIMEOUT_MS = 45000;
+const MAX_MENSAJES = 20;
+const MAX_CARACTERES = 24000;
+
+export default {
+    async fetch(request, env) {
+        const cors = corsHeaders(request, env);
+        if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+        const responder = (data, status = 200) =>
+            new Response(JSON.stringify(data), { status, headers: { ...cors, "Content-Type": "application/json" } });
+
+        try {
+            const usuario = await verificarFirebase(request, env);
+            const ruta = new URL(request.url).pathname.replace(/\/$/, "");
+
+            if (ruta === "/salud" && request.method === "GET") {
+                return responder({ ok: true, usuario: usuario.email, proveedores: Object.keys(PROVEEDORES).filter(p => env[PROVEEDORES[p].clave]) });
+            }
+            if (ruta === "/uso" && request.method === "GET") {
+                return responder({ fecha: hoy(), uso: await leerUso(env) });
+            }
+            if (ruta === "/chat" && request.method === "POST") {
+                const body = await request.json();
+                return responder(await chat(body, env));
+            }
+            return responder({ error: "Ruta no encontrada" }, 404);
+        } catch (err) {
+            return responder({ error: err.message || String(err), intentos: err.intentos }, err.status || 500);
+        }
+    }
+};
+
+/* ---------- Chat con respaldo ---------- */
+async function chat(body, env) {
+    const modelos = (body.modelos || []).filter(m => m && typeof m.id === "string" && m.id.includes(":")).slice(0, 8);
+    if (!modelos.length) throw conEstado("No se indicó ningún modelo", 400);
+    let mensajes = (body.mensajes || [])
+        .filter(m => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+        .slice(-MAX_MENSAJES)
+        .map(m => ({ role: m.role, content: m.content.slice(0, MAX_CARACTERES) }));
+    if (!mensajes.length || mensajes[mensajes.length - 1].role !== "user") throw conEstado("El último mensaje debe ser del usuario", 400);
+    const sistema = String(body.sistema || "").slice(0, 8000) + (body.json ? "\n\nResponde únicamente con JSON válido, sin texto adicional." : "");
+
+    const intentos = [];
+    for (const { id, limiteDia } of modelos) {
+        const [proveedor, ...resto] = id.split(":");
+        const modelo = resto.join(":");
+        const cfg = PROVEEDORES[proveedor];
+        if (!cfg) { intentos.push({ modelo: id, error: "proveedor desconocido" }); continue; }
+        if (!env[cfg.clave]) { intentos.push({ modelo: id, error: "sin clave configurada" }); continue; }
+        if (limiteDia > 0 && (await usoDe(env, id)) >= limiteDia) { intentos.push({ modelo: id, error: "límite diario alcanzado" }); continue; }
+        try {
+            const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json);
+            await sumarUso(env, id);
+            return { texto, modelo: id, intentos };
+        } catch (err) {
+            intentos.push({ modelo: id, error: err.message });
+        }
+    }
+    const e = conEstado("Ningún modelo respondió. " + intentos.map(i => `${i.modelo}: ${i.error}`).join(" · "), 502);
+    e.intentos = intentos;
+    throw e;
+}
+
+async function llamar(cfg, clave, modelo, sistema, mensajes, json) {
+    if (cfg.tipo === "openai") {
+        const data = await pedir(cfg.url, {
+            Authorization: "Bearer " + clave,
+            ...(cfg.url.includes("openrouter") ? { "HTTP-Referer": "https://jdt.technologicsjdt.workers.dev", "X-Title": "JDT Oficina" } : {})
+        }, {
+            model: modelo,
+            messages: [...(sistema ? [{ role: "system", content: sistema }] : []), ...mensajes],
+            ...(json ? { response_format: { type: "json_object" } } : {})
+        });
+        return texto(data?.choices?.[0]?.message?.content);
+    }
+    if (cfg.tipo === "gemini") {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelo)}:generateContent`;
+        const data = await pedir(url, { "x-goog-api-key": clave }, {
+            ...(sistema ? { systemInstruction: { parts: [{ text: sistema }] } } : {}),
+            contents: mensajes.map(m => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
+            ...(json ? { generationConfig: { responseMimeType: "application/json" } } : {})
+        });
+        return texto(data?.candidates?.[0]?.content?.parts?.map(p => p.text).join(""));
+    }
+    if (cfg.tipo === "anthropic") {
+        const data = await pedir("https://api.anthropic.com/v1/messages", {
+            "x-api-key": clave, "anthropic-version": "2023-06-01"
+        }, { model: modelo, max_tokens: 2048, ...(sistema ? { system: sistema } : {}), messages: mensajes });
+        return texto(data?.content?.filter(b => b.type === "text").map(b => b.text).join(""));
+    }
+    throw new Error("tipo de proveedor no soportado");
+}
+
+async function pedir(url, headers, body) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+    try {
+        const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body), signal: ctrl.signal });
+        if (!r.ok) {
+            const detalle = (await r.text()).slice(0, 160).replace(/\s+/g, " ");
+            throw new Error(`HTTP ${r.status}${r.status === 429 ? " (sin cuota)" : ""}: ${detalle}`);
+        }
+        return await r.json();
+    } catch (err) {
+        if (err.name === "AbortError") throw new Error("tiempo de espera agotado");
+        throw err;
+    } finally { clearTimeout(t); }
+}
+
+function texto(t) {
+    if (!t || !String(t).trim()) throw new Error("respuesta vacía");
+    return String(t).trim();
+}
+
+/* ---------- Uso diario (KV opcional "USO") ---------- */
+const hoy = () => new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10); // día de Bogotá
+async function usoDe(env, id) {
+    if (!env.USO) return 0;
+    return parseInt(await env.USO.get(`uso:${hoy()}:${id}`), 10) || 0;
+}
+async function sumarUso(env, id) {
+    if (!env.USO) return;
+    const k = `uso:${hoy()}:${id}`;
+    await env.USO.put(k, String((parseInt(await env.USO.get(k), 10) || 0) + 1), { expirationTtl: 3 * 86400 });
+}
+async function leerUso(env) {
+    if (!env.USO) return {};
+    const pref = `uso:${hoy()}:`;
+    const lista = await env.USO.list({ prefix: pref });
+    const out = {};
+    for (const k of lista.keys) out[k.name.slice(pref.length)] = parseInt(await env.USO.get(k.name), 10) || 0;
+    return out;
+}
+
+/* ---------- Seguridad ---------- */
+function corsHeaders(request, env) {
+    const origen = request.headers.get("Origin") || "";
+    const permitidos = (env.ALLOWED_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);
+    const ok = permitidos.includes(origen);
+    return {
+        "Access-Control-Allow-Origin": ok ? origen : (permitidos[0] || "null"),
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Max-Age": "86400",
+        Vary: "Origin"
+    };
+}
+
+let jwksCache = { claves: null, vence: 0 };
+async function verificarFirebase(request, env) {
+    const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+    if (!token) throw conEstado("Falta la sesión", 401);
+    const [h64, p64, s64] = token.split(".");
+    if (!s64) throw conEstado("Token inválido", 401);
+    const header = JSON.parse(b64texto(h64));
+    const payload = JSON.parse(b64texto(p64));
+    const proyecto = env.FIREBASE_PROJECT_ID;
+    const ahora = Math.floor(Date.now() / 1000);
+    if (header.alg !== "RS256") throw conEstado("Token inválido", 401);
+    if (payload.aud !== proyecto || payload.iss !== `https://securetoken.google.com/${proyecto}`) throw conEstado("Token de otro proyecto", 401);
+    if (!payload.exp || payload.exp < ahora || payload.iat > ahora + 60) throw conEstado("Sesión vencida, vuelve a entrar", 401);
+
+    if (!jwksCache.claves || Date.now() > jwksCache.vence) {
+        const r = await fetch("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com");
+        const maxAge = parseInt((r.headers.get("Cache-Control") || "").match(/max-age=(\d+)/)?.[1] || "3600", 10);
+        jwksCache = { claves: (await r.json()).keys, vence: Date.now() + maxAge * 1000 };
+    }
+    const jwk = jwksCache.claves.find(k => k.kid === header.kid);
+    if (!jwk) throw conEstado("Token inválido", 401);
+    const clave = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    const valido = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", clave, b64bytes(s64), new TextEncoder().encode(`${h64}.${p64}`));
+    if (!valido) throw conEstado("Token inválido", 401);
+
+    const permitidos = (env.ALLOWED_EMAILS || "").toLowerCase().split(",").map(s => s.trim()).filter(Boolean);
+    const correo = String(payload.email || "").toLowerCase();
+    if (!payload.email_verified && env.REQUIRE_VERIFIED === "true") throw conEstado("Correo sin verificar", 403);
+    if (!permitidos.includes(correo)) throw conEstado("Este usuario no tiene acceso a la oficina", 403);
+    return { uid: payload.user_id, email: correo };
+}
+
+function b64bytes(s) {
+    const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "="));
+    return Uint8Array.from(bin, c => c.charCodeAt(0));
+}
+const b64texto = (s) => new TextDecoder().decode(b64bytes(s));
+function conEstado(msg, status) { const e = new Error(msg); e.status = status; return e; }

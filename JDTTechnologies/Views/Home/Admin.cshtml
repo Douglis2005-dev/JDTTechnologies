@@ -167,6 +167,61 @@
                 </div>
             </form>
         </dialog>
+        <!-- Modal: agente de la oficina -->
+        <dialog id="oficinaAgenteDialog" class="adm-dialog adm-dialog-wide">
+            <form id="ofaForm" method="dialog">
+                <div class="adm-dialog-head">
+                    <h2 id="ofaTitulo">Nuevo agente</h2>
+                    <button type="button" class="adm-close" id="ofaCerrar" aria-label="Cerrar">×</button>
+                </div>
+                <div class="adm-form-grid">
+                    <label class="adm-field"><span>Nombre</span><input type="text" id="ofaNombre" required maxlength="24"></label>
+                    <label class="adm-field"><span>Rol</span><input type="text" id="ofaRol" maxlength="60" placeholder="Guionista, investigador…"></label>
+                    <label class="adm-field adm-field-full"><span>Instrucciones (prompt del sistema)</span><textarea id="ofaPrompt" rows="4" maxlength="4000"></textarea></label>
+                    <label class="adm-field"><span>Color de la camisa</span><input type="color" id="ofaColor" value="#60a5fa"></label>
+                    <label class="adm-field"><span>Tono de piel</span>
+                        <select id="ofaPiel"><option value="0">Claro</option><option value="1">Medio</option><option value="2">Oscuro</option></select>
+                    </label>
+                    <label class="adm-field adm-field-check"><input type="checkbox" id="ofaJefe"><span>Es el jefe (reparte las tareas de equipo)</span></label>
+                    <label class="adm-field adm-field-check"><input type="checkbox" id="ofaActivo" checked><span>Activo en la oficina</span></label>
+                </div>
+                <h3 class="adm-subtitle">Modelos, en orden de uso</h3>
+                <p class="adm-hint">Marca los que puede usar. Si el primero falla o se queda sin cuota del día, pasa al siguiente.</p>
+                <ul class="of-modelos" id="ofaModelos"></ul>
+                <p class="adm-msg" id="ofaMsg" role="alert"></p>
+                <div class="adm-dialog-actions">
+                    <button type="button" class="adm-btn adm-btn-ghost of-peligro" id="ofaBorrar">Quitar agente</button>
+                    <button type="button" class="adm-btn adm-btn-ghost" id="ofaCancelar">Cancelar</button>
+                    <button type="submit" class="adm-btn adm-btn-primary">Guardar</button>
+                </div>
+            </form>
+        </dialog>
+
+        <!-- Modal: enrutador y catálogo de modelos -->
+        <dialog id="oficinaConfigDialog" class="adm-dialog adm-dialog-wide">
+            <form id="ofcForm" method="dialog">
+                <div class="adm-dialog-head">
+                    <h2>Modelos de la oficina</h2>
+                    <button type="button" class="adm-close" id="ofcCerrar" aria-label="Cerrar">×</button>
+                </div>
+                <label class="adm-field adm-field-full">
+                    <span>URL del enrutador (Cloudflare Worker)</span>
+                    <input type="url" id="ofcEndpoint" placeholder="https://jdt-oficina.TU-CUENTA.workers.dev">
+                    <small class="adm-hint">Vacío = modo demo. Las claves de los modelos viven como secretos del worker, nunca aquí.</small>
+                </label>
+                <label class="adm-field adm-field-full">
+                    <span>Catálogo: una línea por modelo · proveedor:modelo | nombre | límite diario (0 = sin límite)</span>
+                    <textarea id="ofcModelos" rows="7" spellcheck="false"></textarea>
+                    <small class="adm-hint">Proveedores: openrouter, gemini, groq, anthropic, openai.</small>
+                </label>
+                <p class="adm-msg" id="ofcMsg" role="alert"></p>
+                <div class="adm-dialog-actions">
+                    <button type="button" class="adm-btn adm-btn-ghost" id="ofcProbar">Probar conexión</button>
+                    <button type="button" class="adm-btn adm-btn-ghost" id="ofcCancelar">Cancelar</button>
+                    <button type="submit" class="adm-btn adm-btn-primary">Guardar</button>
+                </div>
+            </form>
+        </dialog>
         <!-- Panel -->
         <section id="panelView" hidden>
             <div id="tabSolicitudes">
@@ -498,6 +553,71 @@
                         <tbody id="prospectosBody"></tbody>
                     </table>
                     <p class="adm-empty" id="prospectosEmpty" hidden>No hay prospectos que coincidan.</p>
+                </div>
+            </div>
+
+            <!-- ============================================ -->
+            <!-- TAB: OFICINA DE AGENTES -->
+            <!-- ============================================ -->
+            <div id="tabOficina" hidden>
+                <div class="adm-head of-head">
+                    <div>
+                        <h1>Oficina de agentes</h1>
+                        <p class="adm-muted">Tu equipo de IA. Haz clic en un agente para hablarle o dale un objetivo a todo el equipo.</p>
+                    </div>
+                    <div class="of-head-actions">
+                        <span class="of-router" id="oficinaRouter">Modo demo</span>
+                        <button type="button" class="adm-btn adm-btn-ghost" id="oficinaConfigBtn" data-perm="oficina_editar">⚙ Modelos</button>
+                        <button type="button" class="adm-btn adm-btn-ghost" id="oficinaNuevoBtn" data-perm="oficina_editar">+ Agente</button>
+                        <button type="button" class="adm-btn adm-btn-primary" id="oficinaSeedBtn" hidden>Crear equipo base</button>
+                    </div>
+                </div>
+
+                <div class="adm-stats">
+                    <div class="adm-stat"><span id="ofStatTotal">0</span><small>Agentes</small></div>
+                    <div class="adm-stat adm-stat-new"><span id="ofStatTrabajando">0</span><small>Trabajando</small></div>
+                    <div class="adm-stat"><span id="ofStatEsperando">0</span><small>Te necesitan</small></div>
+                    <div class="adm-stat"><span id="ofStatError">0</span><small>Con error</small></div>
+                </div>
+
+                <p class="adm-msg" id="oficinaMsg" role="alert"></p>
+
+                <div class="of-layout">
+                    <div class="of-escena adm-card">
+                        <canvas id="oficinaCanvas" width="960" height="540" aria-label="Oficina de agentes en pixel art. Haz clic en un agente para abrir su chat."></canvas>
+                        <form class="of-equipo" id="ofEquipoForm">
+                            <input type="text" id="ofObjetivo" maxlength="400" placeholder="Objetivo para el equipo, p. ej. «Prepara el Reel y el banner de mañana sobre inventarios»" required>
+                            <button type="submit" class="adm-btn adm-btn-primary" id="ofAsignarBtn">Asignar al equipo</button>
+                        </form>
+                    </div>
+
+                    <aside class="of-panel adm-card">
+                        <div id="ofListaWrap">
+                            <h2 class="of-panel-title">Equipo</h2>
+                            <ul class="of-lista" id="ofLista"></ul>
+                        </div>
+                        <div id="ofChat" class="of-chat" hidden>
+                            <div class="of-chat-head">
+                                <button type="button" class="adm-close" id="ofCerrarChat" aria-label="Volver al equipo">←</button>
+                                <span class="of-avatar" id="ofChatAvatar"></span>
+                                <div><b id="ofChatNombre"></b><small id="ofChatRol"></small></div>
+                                <button type="button" class="adm-link" id="ofEditarBtn">Editar</button>
+                            </div>
+                            <p class="of-cadena">Modelos: <span id="ofChatModelos"></span></p>
+                            <ul class="of-mensajes" id="ofMensajes" aria-live="polite"></ul>
+                            <form class="of-form" id="ofForm">
+                                <input type="text" id="ofInput" maxlength="2000" placeholder="Escríbele…" autocomplete="off">
+                                <button type="submit" class="adm-btn adm-btn-primary" id="ofEnviar">Enviar</button>
+                            </form>
+                        </div>
+                    </aside>
+                </div>
+
+                <div class="of-tablero">
+                    <h2 class="of-panel-title">Tareas del equipo</h2>
+                    <div id="ofTareaActiva" hidden></div>
+                    <div id="ofTareas"></div>
+                    <p class="adm-empty" id="ofTareasVacio">Todavía no le has dado tareas al equipo.</p>
                 </div>
             </div>
 

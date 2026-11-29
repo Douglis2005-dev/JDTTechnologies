@@ -26,7 +26,9 @@ export const PERMISOS = [
     { id: "ajustes_ver", label: "Ver ajustes", grupo: "Ajustes" },
     { id: "ajustes_editar", label: "Editar ajustes", grupo: "Ajustes" },
     { id: "prospectos_ver", label: "Ver prospectos", grupo: "Prospectos" },
-    { id: "prospectos_editar", label: "Editar prospectos", grupo: "Prospectos" }
+    { id: "prospectos_editar", label: "Editar prospectos", grupo: "Prospectos" },
+    { id: "oficina_ver", label: "Ver la oficina de agentes", grupo: "Oficina" },
+    { id: "oficina_editar", label: "Configurar agentes y modelos", grupo: "Oficina" }
 ];
 
 /* ============================================
