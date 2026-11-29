@@ -67,3 +67,6 @@ Sin estas reglas la oficina abre en **modo local** (equipo de ejemplo, sin guard
 Cualquier flujo (n8n, GitHub Actions, el agente de contenido) puede mover a un agente en la
 oficina escribiendo en `Agentes/{id}` los campos `estado` (`libre`, `trabajando`, `esperando`,
 `error`) y `burbuja` (texto corto). La oficina lo muestra en vivo.
+
+---
+Primer despliegue automático desde GitHub: 2026-11-29.
