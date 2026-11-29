@@ -20,6 +20,7 @@ import {
     collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
     onSnapshot, query, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { crearEscena, dibujarRetrato } from "./admin-oficina-escena.js";
 
 const COL_AGENTES = "Agentes";
 const COL_TAREAS = "OficinaTareas";
@@ -73,7 +74,7 @@ export async function initOficinaModule({ db, currentUser, $, setMsg, withTimeou
     };
     if (!$("tabOficina")) return { reload() {} };
 
-    ctx.escena = crearEscena(ctx, $("oficinaCanvas"));
+    ctx.escena = crearEscena($("oficinaCanvas"), { onClick: (id) => abrirAgente(ctx, id) });
     wireUI(ctx);
     await cargarConfig(ctx);
     escucharAgentes(ctx);
@@ -223,25 +224,39 @@ function abrirAgente(ctx, id) {
     const $ = ctx.$;
     $("ofChat").hidden = false;
     $("ofListaWrap").hidden = true;
-    $("ofChatNombre").textContent = a.nombre;
+    $("ofChatNombre").textContent = a.nombre + (a.esJefe ? " ★" : "");
     $("ofChatRol").textContent = a.rol;
-    $("ofChatAvatar").style.background = a.color || "#FACC15";
-    $("ofChatModelos").textContent = (a.modelos || []).map(nombreModelo.bind(null, ctx)).join(" → ") || "Catálogo completo";
+    dibujarRetrato($("ofChatAvatar"), a);
+    pintarEstado($("ofChatEstado"), a.estado);
+    const chips = $("ofChatModelos");
+    chips.innerHTML = "";
+    const cadena = a.modelos?.length ? a.modelos : ctx.config.modelos.map(m => m.id);
+    cadena.forEach((mid, i) => {
+        const c = document.createElement("span");
+        c.className = "of-chip" + (i === 0 ? " is-main" : "");
+        c.textContent = (i === 0 ? "" : "↳ ") + nombreModelo(ctx, mid);
+        chips.appendChild(c);
+    });
     $("ofEditarBtn").hidden = !ctx.canEdit;
     const lista = $("ofMensajes");
     lista.innerHTML = "";
     ctx.historial = [];
     ctx.unsubChat?.();
-    if (ctx.local) { pintarMensaje(lista, "sistema", "Chat sin guardar (modo local)."); return; }
+    const pintarTodo = () => {
+        lista.innerHTML = "";
+        if (!ctx.historial.length) pintarMensaje(ctx, lista, "sistema", `Escríbele a ${a.nombre} para empezar. Responde con su rol y sus modelos.`);
+        ctx.historial.forEach(m => pintarMensaje(ctx, lista, m.de, m.texto, m.modelo, a));
+        if (ctx.escribiendo === id) pintarEscribiendo(lista, a);
+    };
+    ctx.repintarChat = pintarTodo;
+    if (ctx.local) { pintarTodo(); return; }
     const q = query(collection(ctx.db, COL_AGENTES, id, "mensajes"), orderBy("creadoEn", "desc"), limit(30));
     ctx.unsubChat = onSnapshot(q, (snap) => {
         if (ctx.seleccionado !== id) return;
         ctx.historial = snap.docs.map(d => d.data()).reverse();
-        lista.innerHTML = "";
-        if (!ctx.historial.length) pintarMensaje(lista, "sistema", `Escríbele a ${a.nombre} para empezar.`);
-        ctx.historial.forEach(m => pintarMensaje(lista, m.de, m.texto, m.modelo));
-    }, () => pintarMensaje(lista, "sistema", "No se pudo cargar el historial."));
-    $("ofInput").focus();
+        pintarTodo();
+    }, () => pintarMensaje(ctx, lista, "sistema", "No se pudo cargar el historial."));
+    $("ofInput").focus({ preventScroll: true });
 }
 
 function cerrarChat(ctx) {
@@ -252,46 +267,72 @@ function cerrarChat(ctx) {
     ctx.$("ofListaWrap").hidden = false;
 }
 
-function pintarMensaje(lista, de, texto, modelo) {
+function pintarMensaje(ctx, lista, de, texto, modelo, agente) {
     const li = document.createElement("li");
     li.className = "of-msg of-msg-" + de;
+    if (de === "agente" && agente) {
+        const av = document.createElement("canvas");
+        av.width = av.height = 32; av.className = "of-msg-avatar";
+        dibujarRetrato(av, agente);
+        li.appendChild(av);
+    }
+    const cuerpo = document.createElement("div");
     const p = document.createElement("p");
     p.textContent = texto;
-    li.appendChild(p);
+    cuerpo.appendChild(p);
     if (modelo && de === "agente") {
-        const s = document.createElement("small");
-        s.textContent = modelo;
-        li.appendChild(s);
+        const sm = document.createElement("small");
+        sm.textContent = nombreModelo(ctx, modelo);
+        cuerpo.appendChild(sm);
     }
+    li.appendChild(cuerpo);
+    lista.appendChild(li);
+    lista.scrollTop = lista.scrollHeight;
+}
+
+function pintarEscribiendo(lista, agente) {
+    const li = document.createElement("li");
+    li.className = "of-msg of-msg-agente of-escribiendo";
+    const av = document.createElement("canvas");
+    av.width = av.height = 32; av.className = "of-msg-avatar";
+    dibujarRetrato(av, agente);
+    const d = document.createElement("div");
+    d.innerHTML = "<span></span><span></span><span></span>";
+    li.append(av, d);
     lista.appendChild(li);
     lista.scrollTop = lista.scrollHeight;
 }
 
 async function enviarMensaje(ctx, texto) {
     const a = ctx.agentes.find(x => x.id === ctx.seleccionado);
-    if (!a || !texto.trim()) return;
-    const lista = ctx.$("ofMensajes");
+    if (!a || !texto.trim() || ctx.escribiendo) return;
     const guardar = async (m) => {
-        if (ctx.local) return;
+        if (ctx.local) { ctx.historial.push(m); ctx.repintarChat?.(); return; }
         try { await addDoc(collection(ctx.db, COL_AGENTES, a.id, "mensajes"), { ...m, creadoEn: serverTimestamp() }); }
         catch (err) { console.warn("[oficina] mensaje:", err.code || err.message); }
     };
-    if (ctx.local) pintarMensaje(lista, "usuario", texto);
+    const previos = [...(ctx.historial || [])];
+    ctx.escribiendo = a.id;
     await guardar({ de: "usuario", texto, autor: ctx.currentUser?.email || "" });
-
-    const mensajes = [...(ctx.historial || []), { de: "usuario", texto }].slice(-12)
+    ctx.repintarChat?.();
+    const mensajes = [...previos, { de: "usuario", texto }].slice(-12)
         .map(m => ({ role: m.de === "usuario" ? "user" : "assistant", content: m.texto }));
     ctx.$("ofEnviar").disabled = true;
     await ponerEstado(ctx, a.id, "trabajando", "Pensando…");
     try {
         const r = await llamarModelo(ctx, a, mensajes);
-        if (ctx.local) pintarMensaje(lista, "agente", r.texto, r.modelo);
+        ctx.escribiendo = null;
         await guardar({ de: "agente", texto: r.texto, modelo: r.modelo || "" });
         await ponerEstado(ctx, a.id, "libre", recortar(r.texto, 40));
     } catch (err) {
-        pintarMensaje(lista, "sistema", "Error: " + err.message);
+        ctx.escribiendo = null;
+        ctx.repintarChat?.();
+        pintarMensaje(ctx, ctx.$("ofMensajes"), "sistema", "Error: " + err.message);
         await ponerEstado(ctx, a.id, "error", "No pude responder");
-    } finally { ctx.$("ofEnviar").disabled = false; }
+    } finally {
+        ctx.escribiendo = null;
+        ctx.$("ofEnviar").disabled = false;
+    }
 }
 
 /* ============================================
@@ -412,28 +453,56 @@ async function cargarTareas(ctx) {
 }
 
 function nodoTarea(ctx, t, abierta) {
+    const plan = t.plan || [];
+    const hechos = plan.filter(p => p.estado === "hecho").length;
     const det = document.createElement("details");
     det.className = "of-tarea of-tarea-" + (t.estado || "").replace(/\s/g, "-");
     det.open = abierta;
+
     const sum = document.createElement("summary");
+    const izq = document.createElement("div");
+    izq.className = "of-tarea-info";
     const b = document.createElement("b"); b.textContent = t.objetivo;
-    const s = document.createElement("span"); s.textContent = t.estado;
-    sum.append(b, s);
+    const meta = document.createElement("small");
+    meta.textContent = plan.length ? `${hechos} de ${plan.length} pasos` : "El jefe está armando el plan…";
+    izq.append(b, meta);
+    const caras = document.createElement("div");
+    caras.className = "of-caras";
+    [...new Set(plan.map(p => p.agente))].slice(0, 5).forEach(id => {
+        const a = ctx.agentes.find(x => x.id === id);
+        if (!a) return;
+        const c = document.createElement("canvas"); c.width = c.height = 32; c.title = a.nombre;
+        dibujarRetrato(c, a); caras.appendChild(c);
+    });
+    const est = document.createElement("span");
+    est.className = "of-pill"; est.textContent = t.estado;
+    sum.append(izq, caras, est);
     det.appendChild(sum);
+
+    const barra = document.createElement("div");
+    barra.className = "of-progreso";
+    barra.innerHTML = "<i></i>";
+    barra.firstChild.style.width = (plan.length ? Math.round(hechos / plan.length * 100) : 6) + "%";
+    det.appendChild(barra);
+
     const ol = document.createElement("ol");
-    (t.plan || []).forEach(p => {
+    ol.className = "of-linea";
+    plan.forEach(p => {
         const a = ctx.agentes.find(x => x.id === p.agente);
         const li = document.createElement("li");
         li.className = "of-paso of-paso-" + p.estado;
-        const h = document.createElement("div");
-        h.className = "of-paso-head";
-        h.innerHTML = `<i style="background:${a?.color || "#94A3B8"}"></i>`;
-        const nombre = document.createElement("strong");
-        nombre.textContent = (a?.nombre || p.agente) + " · " + p.tarea;
-        const est = document.createElement("em"); est.textContent = p.estado + (p.modelo ? " · " + p.modelo : "");
-        h.append(nombre, est);
-        li.appendChild(h);
-        if (p.resultado) { const r = document.createElement("p"); r.textContent = p.resultado; li.appendChild(r); }
+        li.style.setProperty("--c", a?.color || "#94A3B8");
+        const av = document.createElement("canvas"); av.width = av.height = 32; av.className = "of-paso-avatar";
+        if (a) dibujarRetrato(av, a);
+        const cuerpo = document.createElement("div");
+        const h = document.createElement("div"); h.className = "of-paso-head";
+        const nombre = document.createElement("strong"); nombre.textContent = a?.nombre || p.agente;
+        const est2 = document.createElement("em"); est2.textContent = p.estado + (p.modelo ? " · " + nombreModelo(ctx, p.modelo) : "");
+        h.append(nombre, est2);
+        const tarea = document.createElement("span"); tarea.className = "of-paso-tarea"; tarea.textContent = p.tarea;
+        cuerpo.append(h, tarea);
+        if (p.resultado) { const r = document.createElement("p"); r.textContent = p.resultado; cuerpo.appendChild(r); }
+        li.append(av, cuerpo);
         ol.appendChild(li);
     });
     det.appendChild(ol);
@@ -597,24 +666,38 @@ function refrescar(ctx) {
     ctx.$("ofStatTrabajando").textContent = cuenta("trabajando");
     ctx.$("ofStatEsperando").textContent = cuenta("esperando");
     ctx.$("ofStatError").textContent = cuenta("error");
-    if (ctx.seleccionado && !ctx.agentes.some(a => a.id === ctx.seleccionado)) cerrarChat(ctx);
+    ctx.$("ofStatErrorChip").hidden = cuenta("error") === 0;
+    if (ctx.seleccionado) {
+        const a = ctx.agentes.find(x => x.id === ctx.seleccionado);
+        if (!a) cerrarChat(ctx); else pintarEstado(ctx.$("ofChatEstado"), a.estado);
+    }
+}
+
+function pintarEstado(el, estado) {
+    const est = ESTADOS[estado] || ESTADOS.libre;
+    el.className = "of-pill of-pill-" + (estado || "libre");
+    el.textContent = est.label;
 }
 
 function pintarLista(ctx) {
     const ul = ctx.$("ofLista");
     ul.innerHTML = "";
     ctx.agentes.forEach(a => {
-        const est = ESTADOS[a.estado] || ESTADOS.libre;
         const li = document.createElement("li");
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "of-agente";
-        btn.innerHTML = `<span class="of-avatar"></span><span class="of-agente-txt"><b></b><small></small></span><span class="of-estado"><i></i><em></em></span>`;
-        btn.querySelector(".of-avatar").style.background = a.color || "#FACC15";
-        btn.querySelector("b").textContent = a.nombre + (a.esJefe ? " ★" : "");
-        btn.querySelector("small").textContent = a.burbuja || a.rol;
-        btn.querySelector(".of-estado i").style.background = est.color;
-        btn.querySelector(".of-estado em").textContent = est.label;
+        btn.className = "of-agente of-agente-" + (a.estado || "libre");
+        btn.style.setProperty("--c", a.color || "#FACC15");
+        const av = document.createElement("canvas"); av.width = av.height = 48; av.className = "of-avatar";
+        dibujarRetrato(av, a);
+        const txt = document.createElement("span"); txt.className = "of-agente-txt";
+        const b = document.createElement("b"); b.textContent = a.nombre + (a.esJefe ? " ★" : "");
+        const rol = document.createElement("small"); rol.textContent = a.rol;
+        const nota = document.createElement("i"); nota.textContent = a.burbuja || "Sin novedades";
+        txt.append(b, rol, nota);
+        const est = document.createElement("span");
+        pintarEstado(est, a.estado);
+        btn.append(av, txt, est);
         btn.addEventListener("click", () => abrirAgente(ctx, a.id));
         li.appendChild(btn);
         ul.appendChild(li);
@@ -626,218 +709,3 @@ function nombreModelo(ctx, id) {
 }
 const recortar = (t, n) => (t || "").replace(/\s+/g, " ").trim().slice(0, n) + ((t || "").length > n ? "…" : "");
 const slug = (t) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "agente";
-
-/* ============================================
-   ESCENA: oficina en pixel art (Canvas 2D)
-   Mundo de 320x180 "píxeles" escalado sin suavizado.
-   ============================================ */
-const W = 320, H = 180;
-const PAL = {
-    piso: "#0D1230", piso2: "#101640", pared: "#0A0E27", zocalo: "#131A3A",
-    oro: "#FACC15", oro2: "#EAB308", blanco: "#FFFFFF", gris: "#94A3B8",
-    mesa: "#2A3360", mesa2: "#1E2650", pantalla: "#0A0E27", planta: "#34d399", maceta: "#8b5a2b",
-    pelo: ["#1f1410", "#3b2416", "#111827"], piel: ["#f1c7a5", "#c68c5f", "#8d5a3b"]
-};
-
-function crearEscena(ctx, canvas) {
-    const g = canvas.getContext("2d");
-    const personajes = new Map();
-    let seleccionado = null, reunion = false, t = 0, raf = 0, escala = 3;
-    const zonas = {
-        cafe: { x: 28, y: 150 }, tablero: { x: 160, y: 52 }, sofa: { x: 292, y: 150 }, planta: { x: 300, y: 70 }
-    };
-
-    function escritorio(i, n) {
-        const porFila = Math.min(4, Math.max(1, Math.ceil(n / 2)));
-        const fila = Math.floor(i / porFila), col = i % porFila;
-        const ancho = 220 / porFila;
-        return { x: Math.round(50 + ancho * col + ancho / 2), y: 92 + fila * 44 };
-    }
-
-    function sincronizar(agentes) {
-        const ids = new Set(agentes.map(a => a.id));
-        for (const id of personajes.keys()) if (!ids.has(id)) personajes.delete(id);
-        agentes.forEach((a, i) => {
-            const mesa = escritorio(i, agentes.length);
-            let p = personajes.get(a.id);
-            if (!p) {
-                p = { id: a.id, x: mesa.x + (Math.random() * 30 - 15), y: mesa.y + 14, ruta: [], fase: Math.random() * 6, pausa: 0 };
-                personajes.set(a.id, p);
-            }
-            const cambio = !p.a || p.a.estado !== a.estado || p.mesa?.x !== mesa.x || p.mesa?.y !== mesa.y;
-            Object.assign(p, { a, mesa });
-            if (cambio) decidir(p, true);
-        });
-    }
-
-    function destino(p) {
-        const est = p.a.estado || "libre";
-        if (reunion) return { x: zonas.tablero.x - 40 + (hash(p.id) % 80), y: zonas.tablero.y + 18 + (hash(p.id) % 3) * 4 };
-        if (est === "trabajando" || est === "esperando" || est === "error") return { x: p.mesa.x, y: p.mesa.y + 9 };
-        const opciones = [{ x: p.mesa.x, y: p.mesa.y + 9 }, zonas.cafe, zonas.sofa, zonas.planta];
-        const z = opciones[Math.floor(Math.random() * opciones.length)];
-        return { x: z.x + (Math.random() * 16 - 8), y: z.y + (Math.random() * 6 - 3) };
-    }
-
-    function decidir(p, forzar) {
-        const est = p.a.estado || "libre";
-        if (!forzar && p.ruta.length) return;
-        if (!forzar && est === "libre" && p.pausa > 0) return;
-        const d = destino(p);
-        // Ruta en "L": primero al pasillo, luego en horizontal y al final en vertical.
-        const pasillo = 114 + (hash(p.id) % 6) * 2; // pasillo entre filas, cada uno en su carril para no amontonarse
-        p.ruta = [{ x: p.x, y: Math.min(p.y, H - 8) }, { x: p.x, y: pasillo }, { x: d.x, y: pasillo }, d]
-            .filter((q, i, arr) => i === 0 || Math.hypot(q.x - arr[i - 1].x, q.y - arr[i - 1].y) > 0.5).slice(1);
-        p.pausa = 180 + Math.random() * 360;
-    }
-
-    function mover(p) {
-        if (!p.ruta.length) {
-            p.quieto = true;
-            if ((p.a.estado || "libre") === "libre" && --p.pausa <= 0) decidir(p, true);
-            return;
-        }
-        p.quieto = false;
-        const q = p.ruta[0];
-        const dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy);
-        const v = 0.55;
-        if (d < v) { p.x = q.x; p.y = q.y; p.ruta.shift(); }
-        else { p.x += dx / d * v; p.y += dy / d * v; p.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 1 : -1) : p.dir; }
-    }
-
-    /* ---------- Dibujo ---------- */
-    const R = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); };
-
-    function fondo() {
-        R(0, 0, W, H, PAL.piso);
-        for (let y = 45, f = 0; y < H; y += 10, f++) for (let x = f % 2 ? 0 : 10; x < W; x += 20) R(x, y, 10, 10, PAL.piso2);
-        R(0, 0, W, 44, PAL.pared); R(0, 42, W, 3, PAL.zocalo);
-        // Ventanas con ciudad
-        for (const wx of [18, 236]) {
-            R(wx, 8, 66, 26, "#131A3A"); R(wx + 2, 10, 62, 22, "#1b2552");
-            for (let i = 0; i < 9; i++) R(wx + 4 + i * 7, 18 + (i * 5) % 9, 5, 14 - (i * 5) % 9, "#0D1230");
-            for (let i = 0; i < 6; i++) if ((Math.floor(t / 40) + i) % 3) R(wx + 6 + i * 9, 22 + (i % 2) * 4, 1, 1, PAL.oro);
-        }
-        // Logo JDT
-        g.fillStyle = PAL.oro; g.font = "bold 9px 'Space Grotesk', sans-serif"; g.textAlign = "center";
-        g.fillText("JDT", 160, 14);
-        // Tablero
-        R(128, 18, 64, 22, PAL.blanco); R(129, 19, 62, 20, "#e2e8f0");
-        R(133, 24, 24, 2, PAL.gris); R(133, 29, 34, 2, PAL.gris); R(133, 34, 18, 2, PAL.oro2);
-        R(172, 23, 12, 12, reunion ? PAL.oro : "#cbd5e1");
-        // Café
-        R(12, 140, 30, 16, PAL.mesa); R(12, 140, 30, 3, PAL.gris);
-        R(18, 132, 10, 8, "#334155"); R(20, 134, 6, 3, PAL.oro);
-        if (Math.floor(t / 20) % 2) R(22, 129, 1, 2, PAL.gris); else R(23, 128, 1, 2, PAL.gris);
-        // Sofá
-        R(276, 146, 34, 12, "#1e3a8a"); R(276, 142, 34, 6, "#1d4ed8"); R(274, 144, 4, 14, "#1e3a8a"); R(308, 144, 4, 14, "#1e3a8a");
-        // Planta
-        R(296, 62, 10, 10, PAL.maceta); R(293, 50, 16, 12, PAL.planta); R(297, 44, 8, 8, "#10b981");
-    }
-
-    function mesa(p) {
-        const { x, y } = p.mesa;
-        const est = p.a.estado || "libre";
-        R(x - 16, y, 32, 8, PAL.mesa); R(x - 16, y, 32, 2, "#3b4680"); R(x - 14, y + 8, 2, 6, PAL.mesa2); R(x + 12, y + 8, 2, 6, PAL.mesa2);
-        R(x - 7, y - 11, 14, 10, "#334155");
-        const brillo = est === "trabajando" ? (Math.floor(t / 8) % 2 ? PAL.oro : PAL.oro2) : est === "error" ? "#ff6b6b" : est === "esperando" ? "#60a5fa" : "#1b2552";
-        R(x - 6, y - 10, 12, 8, brillo);
-        if (est === "trabajando") for (let i = 0; i < 3; i++) R(x - 4, y - 8 + i * 2, 3 + ((t / 6 + i * 3) % 6), 1, PAL.pantalla);
-        R(x - 1, y - 1, 2, 1, "#334155");
-        R(x + 9, y - 3, 3, 3, p.a.color || PAL.oro); // taza con el color del agente
-    }
-
-    function persona(p) {
-        const x = Math.round(p.x), y = Math.round(p.y);
-        const a = p.a, piel = PAL.piel[(a.piel ?? 0) % 3], pelo = PAL.pelo[hash(a.id) % 3];
-        const sentado = p.quieto && Math.abs(p.x - p.mesa.x) < 1 && Math.abs(p.y - (p.mesa.y + 9)) < 1;
-        const paso = p.quieto ? 0 : Math.floor((t + p.fase * 10) / 8) % 2;
-        const bob = p.quieto && !sentado ? (Math.floor((t + p.fase * 20) / 30) % 2) : 0;
-        R(x - 4, y + 1, 8, 2, "rgba(0,0,0,.35)"); // sombra
-        if (!sentado) { R(x - 3, y - 4, 2, 4 - paso, "#1e293b"); R(x + 1, y - 4, 2, 3 + paso, "#1e293b"); }
-        R(x - 4, y - 11 + bob + (sentado ? 3 : 0), 8, 7, a.color || PAL.oro);        // cuerpo
-        if (sentado && (a.estado === "trabajando") && Math.floor(t / 5) % 2) R(x - 5, y - 6, 2, 2, piel); // manos tecleando
-        const hy = y - 18 + bob + (sentado ? 3 : 0);
-        R(x - 3, hy, 6, 7, piel); R(x - 3, hy, 6, 2, pelo); R(x - 4, hy + 1, 1, 3, pelo);
-        if (Math.floor((t + p.fase * 50) / 120) % 12) { R(x - 2, hy + 3, 1, 1, PAL.pantalla); R(x + 1, hy + 3, 1, 1, PAL.pantalla); }
-        if (a.esJefe) R(x - 1, hy - 3, 2, 2, PAL.oro);
-        if (p.id === seleccionado) { g.strokeStyle = PAL.oro; g.lineWidth = 1; g.strokeRect(x - 7.5, hy - 4.5, 15, 25); }
-        // Nombre
-        g.font = "6px 'Inter', sans-serif"; g.textAlign = "center";
-        g.fillStyle = "rgba(10,14,39,.75)"; const w = g.measureText(a.nombre).width + 4;
-        g.fillRect(x - w / 2, y + 3, w, 7);
-        g.fillStyle = PAL.blanco; g.fillText(a.nombre, x, y + 8.5);
-        // Indicador de estado / burbuja
-        const est = a.estado || "libre";
-        if (est === "esperando") marca(x, hy - 8, "!", "#60a5fa");
-        else if (est === "error") marca(x, hy - 8, "×", "#ff6b6b");
-        if (a.burbuja && (est !== "libre" || p.id === seleccionado || (t / 60 + hash(p.id)) % 9 < 3)) burbuja(x, hy - (est === "libre" ? 4 : 13), a.burbuja);
-    }
-
-    function marca(x, y, s, c) {
-        R(x - 3, y - 4 + (Math.floor(t / 15) % 2), 7, 7, c);
-        g.fillStyle = PAL.pantalla; g.font = "bold 6px 'Inter', sans-serif"; g.textAlign = "center";
-        g.fillText(s, x + 0.5, y + 1.5 + (Math.floor(t / 15) % 2));
-    }
-
-    function burbuja(x, y, texto) {
-        const s = texto.length > 26 ? texto.slice(0, 25) + "…" : texto;
-        g.font = "5px 'Inter', sans-serif";
-        const w = Math.min(110, g.measureText(s).width + 6);
-        const bx = Math.max(2, Math.min(W - w - 2, x - w / 2));
-        R(bx, y - 10, w, 8, PAL.blanco); R(x - 1, y - 2, 2, 2, PAL.blanco);
-        g.fillStyle = PAL.pantalla; g.textAlign = "left"; g.fillText(s, bx + 3, y - 4.2);
-    }
-
-    function cuadro() {
-        t++;
-        g.setTransform(escala, 0, 0, escala, 0, 0);
-        g.imageSmoothingEnabled = false;
-        fondo();
-        const lista = [...personajes.values()];
-        lista.forEach(p => { if (t % 30 === 0) decidir(p, false); mover(p); });
-        // Orden de dibujo por profundidad: mesas y personas según su "y"
-        const objetos = [
-            ...lista.map(p => ({ y: p.mesa.y + 4, dibujar: () => mesa(p) })),
-            ...lista.map(p => ({ y: p.y, dibujar: () => persona(p) }))
-        ].sort((a, b) => a.y - b.y);
-        objetos.forEach(o => o.dibujar());
-        raf = requestAnimationFrame(cuadro);
-    }
-
-    function ajustar() {
-        const ancho = canvas.clientWidth || 960;
-        escala = Math.max(1, Math.round((ancho * (window.devicePixelRatio || 1)) / W));
-        canvas.width = W * escala; canvas.height = H * escala;
-    }
-
-    function enPunto(ev) {
-        const r = canvas.getBoundingClientRect();
-        const x = (ev.clientX - r.left) / r.width * W, y = (ev.clientY - r.top) / r.height * H;
-        let mejor = null, dist = 14;
-        for (const p of personajes.values()) {
-            const d = Math.hypot(p.x - x, p.y - 8 - y);
-            if (d < dist) { dist = d; mejor = p; }
-        }
-        return mejor;
-    }
-
-    canvas.addEventListener("click", (ev) => { const p = enPunto(ev); if (p) abrirAgente(ctx, p.id); });
-    canvas.addEventListener("mousemove", (ev) => { canvas.style.cursor = enPunto(ev) ? "pointer" : "default"; });
-    window.addEventListener("resize", ajustar);
-    ajustar();
-    raf = requestAnimationFrame(cuadro);
-
-    return {
-        sincronizar, ajustar,
-        seleccionar: (id) => { seleccionado = id; },
-        reunion: (on) => { reunion = on; personajes.forEach(p => decidir(p, true)); },
-        detener: () => cancelAnimationFrame(raf)
-    };
-}
-
-function hash(s) {
-    let h = 0;
-    for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-    return h;
-}

@@ -560,65 +560,76 @@
             <!-- TAB: OFICINA DE AGENTES -->
             <!-- ============================================ -->
             <div id="tabOficina" hidden>
-                <div class="adm-head of-head">
+                <div class="of-head">
                     <div>
                         <h1>Oficina de agentes</h1>
-                        <p class="adm-muted">Tu equipo de IA. Haz clic en un agente para hablarle o dale un objetivo a todo el equipo.</p>
+                        <p class="adm-muted">Tu equipo de IA trabajando en vivo. Haz clic en alguien para hablarle o dale un objetivo a todo el equipo.</p>
                     </div>
                     <div class="of-head-actions">
-                        <span class="of-router" id="oficinaRouter">Modo demo</span>
-                        <button type="button" class="adm-btn adm-btn-ghost" id="oficinaConfigBtn" data-perm="oficina_editar">⚙ Modelos</button>
-                        <button type="button" class="adm-btn adm-btn-ghost" id="oficinaNuevoBtn" data-perm="oficina_editar">+ Agente</button>
+                        <button type="button" class="adm-btn adm-btn-ghost" id="oficinaConfigBtn" data-perm="oficina_editar">Modelos</button>
+                        <button type="button" class="adm-btn adm-btn-ghost" id="oficinaNuevoBtn" data-perm="oficina_editar">Nuevo agente</button>
                         <button type="button" class="adm-btn adm-btn-primary" id="oficinaSeedBtn" hidden>Crear equipo base</button>
                     </div>
-                </div>
-
-                <div class="adm-stats">
-                    <div class="adm-stat"><span id="ofStatTotal">0</span><small>Agentes</small></div>
-                    <div class="adm-stat adm-stat-new"><span id="ofStatTrabajando">0</span><small>Trabajando</small></div>
-                    <div class="adm-stat"><span id="ofStatEsperando">0</span><small>Te necesitan</small></div>
-                    <div class="adm-stat"><span id="ofStatError">0</span><small>Con error</small></div>
                 </div>
 
                 <p class="adm-msg" id="oficinaMsg" role="alert"></p>
 
                 <div class="of-layout">
-                    <div class="of-escena adm-card">
-                        <canvas id="oficinaCanvas" width="960" height="540" aria-label="Oficina de agentes en pixel art. Haz clic en un agente para abrir su chat."></canvas>
+                    <section class="of-escena">
+                        <div class="of-escena-top">
+                            <div class="of-chips">
+                                <span class="of-chip"><b id="ofStatTotal">0</b> agentes</span>
+                                <span class="of-chip of-chip-trabajando"><i></i><b id="ofStatTrabajando">0</b> trabajando</span>
+                                <span class="of-chip of-chip-esperando"><i></i><b id="ofStatEsperando">0</b> te necesitan</span>
+                                <span class="of-chip of-chip-error" id="ofStatErrorChip" hidden><i></i><b id="ofStatError">0</b> con error</span>
+                            </div>
+                            <span class="of-router" id="oficinaRouter">Modo demo</span>
+                        </div>
+                        <div class="of-canvas-wrap">
+                            <canvas id="oficinaCanvas" width="960" height="540" aria-label="Oficina de agentes en pixel art. Haz clic en un agente para abrir su chat."></canvas>
+                        </div>
                         <form class="of-equipo" id="ofEquipoForm">
-                            <input type="text" id="ofObjetivo" maxlength="400" placeholder="Objetivo para el equipo, p. ej. «Prepara el Reel y el banner de mañana sobre inventarios»" required>
-                            <button type="submit" class="adm-btn adm-btn-primary" id="ofAsignarBtn">Asignar al equipo</button>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.4 5.5L20 8l-4.3 3.9L17 18l-5-3-5 3 1.3-6.1L4 8l5.6-.5z" /></svg>
+                            <input type="text" id="ofObjetivo" maxlength="400" placeholder="Dale un objetivo al equipo: «Prepara el Reel y el banner de mañana sobre inventarios»" required>
+                            <button type="submit" class="adm-btn adm-btn-primary" id="ofAsignarBtn">Asignar</button>
                         </form>
-                    </div>
+                    </section>
 
-                    <aside class="of-panel adm-card">
+                    <aside class="of-panel">
                         <div id="ofListaWrap">
-                            <h2 class="of-panel-title">Equipo</h2>
+                            <div class="of-panel-top"><h2>Equipo</h2><small>Toca a alguien para hablarle</small></div>
                             <ul class="of-lista" id="ofLista"></ul>
                         </div>
                         <div id="ofChat" class="of-chat" hidden>
                             <div class="of-chat-head">
-                                <button type="button" class="adm-close" id="ofCerrarChat" aria-label="Volver al equipo">←</button>
-                                <span class="of-avatar" id="ofChatAvatar"></span>
-                                <div><b id="ofChatNombre"></b><small id="ofChatRol"></small></div>
+                                <button type="button" class="of-volver" id="ofCerrarChat" aria-label="Volver al equipo">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6" /></svg>
+                                </button>
+                                <canvas class="of-avatar" id="ofChatAvatar" width="48" height="48"></canvas>
+                                <div class="of-chat-id"><b id="ofChatNombre"></b><small id="ofChatRol"></small></div>
+                                <span id="ofChatEstado" class="of-pill"></span>
+                            </div>
+                            <div class="of-chat-sub">
+                                <div class="of-modelos-chips" id="ofChatModelos"></div>
                                 <button type="button" class="adm-link" id="ofEditarBtn">Editar</button>
                             </div>
-                            <p class="of-cadena">Modelos: <span id="ofChatModelos"></span></p>
                             <ul class="of-mensajes" id="ofMensajes" aria-live="polite"></ul>
                             <form class="of-form" id="ofForm">
                                 <input type="text" id="ofInput" maxlength="2000" placeholder="Escríbele…" autocomplete="off">
-                                <button type="submit" class="adm-btn adm-btn-primary" id="ofEnviar">Enviar</button>
+                                <button type="submit" class="of-enviar" id="ofEnviar" aria-label="Enviar">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z" /></svg>
+                                </button>
                             </form>
                         </div>
                     </aside>
                 </div>
 
-                <div class="of-tablero">
-                    <h2 class="of-panel-title">Tareas del equipo</h2>
+                <section class="of-tablero">
+                    <div class="of-panel-top"><h2>Tareas del equipo</h2><small>Lo que el jefe repartió y lo que entregó cada uno</small></div>
                     <div id="ofTareaActiva" hidden></div>
                     <div id="ofTareas"></div>
-                    <p class="adm-empty" id="ofTareasVacio">Todavía no le has dado tareas al equipo.</p>
-                </div>
+                    <p class="of-vacio" id="ofTareasVacio">Aún no hay tareas. Escribe un objetivo arriba y el jefe lo reparte.</p>
+                </section>
             </div>
 
             <!-- ============================================ -->
