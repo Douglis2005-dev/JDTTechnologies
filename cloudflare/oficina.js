@@ -17,6 +17,8 @@
  *        body: { modelos: [{ id: "groq:llama-3.3-70b-versatile", limiteDia: 500 }], sistema, mensajes: [{ role, content }], json }
  */
 
+import { producir, validado, aprobar, rechazar, renderListo } from "./produccion.js";
+
 const PROVEEDORES = {
     openrouter: { clave: "OPENROUTER_API_KEY", tipo: "openai", url: "https://openrouter.ai/api/v1/chat/completions" },
     groq: { clave: "GROQ_API_KEY", tipo: "openai", url: "https://api.groq.com/openai/v1/chat/completions" },
@@ -38,8 +40,27 @@ export async function manejarOficina(request, env, prefijo = "") {
             new Response(JSON.stringify(data), { status, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } });
 
         try {
-            const usuario = await verificarFirebase(request, env);
             const ruta = new URL(request.url).pathname.slice(prefijo.length).replace(/\/$/, "");
+
+            // Avisos de GitHub Actions (con secreto compartido, sin sesión de Firebase)
+            if (request.method === "POST" && (ruta === "/validado" || ruta === "/render-listo")) {
+                if (!env.OFICINA_SECRETO || request.headers.get("X-Oficina-Secreto") !== env.OFICINA_SECRETO) throw conEstado("Secreto inválido", 401);
+                const body = await request.json();
+                return responder(ruta === "/validado" ? await validado(env, body) : await renderListo(env, body));
+            }
+
+            const usuario = await verificarFirebase(request, env);
+
+            if (ruta === "/producir" && request.method === "POST") {
+                return responder(await producir(env, { motivo: "manual: " + usuario.email, forzar: true }));
+            }
+            const accion = ruta.match(/^\/propuestas\/([A-Za-z0-9_-]+)\/(aprobar|rechazar)$/);
+            if (accion && request.method === "POST") {
+                const [, id, que] = accion;
+                if (que === "aprobar") return responder(await aprobar(env, id, usuario.email));
+                const body = await request.json().catch(() => ({}));
+                return responder(await rechazar(env, id, String(body.motivo || ""), usuario.email));
+            }
 
             if (ruta === "/salud" && request.method === "GET") {
                 return responder({ ok: true, usuario: usuario.email, proveedores: Object.keys(PROVEEDORES).filter(p => env[PROVEEDORES[p].clave]) });
@@ -58,6 +79,11 @@ export async function manejarOficina(request, env, prefijo = "") {
 }
 
 /* ---------- Chat con respaldo ---------- */
+/** Para otros módulos del worker (producción): misma cadena de respaldo y límites diarios. */
+export async function chatConCadena(env, body) {
+    return chat(body, env);
+}
+
 async function chat(body, env) {
     const modelos = (body.modelos || []).filter(m => m && typeof m.id === "string" && m.id.includes(":")).slice(0, 8);
     if (!modelos.length) throw conEstado("No se indicó ningún modelo", 400);

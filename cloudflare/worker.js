@@ -3,8 +3,10 @@
  *
  *   /api/oficina/*  -> enrutador de modelos (oficina.js), con las claves como secretos del worker
  *   todo lo demás   -> los archivos estáticos del sitio (binding ASSETS), igual que hoy
+ *   cron            -> la oficina produce propuestas de Reel + banner (produccion.js)
  */
 import { manejarOficina } from "./oficina.js";
+import { producir } from "./produccion.js";
 
 const PREFIJO_OFICINA = "/api/oficina";
 
@@ -15,5 +17,13 @@ export default {
             return manejarOficina(request, env, PREFIJO_OFICINA);
         }
         return env.ASSETS.fetch(request);
+    },
+
+    // Cron (wrangler.toml [triggers]): el equipo produce una propuesta si hay cupo en la bandeja.
+    async scheduled(evento, env, ctx) {
+        ctx.waitUntil(producir(env, { motivo: "cron " + evento.cron }).then(
+            r => console.log("[oficina] producción:", JSON.stringify(r)),
+            e => console.error("[oficina] producción falló:", e.message)
+        ));
     }
 };

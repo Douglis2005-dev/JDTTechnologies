@@ -1,0 +1,135 @@
+/**
+ * Cliente mínimo de Firestore (REST) para el worker, con una cuenta de servicio de Firebase.
+ *
+ * Secreto del worker: FIREBASE_SERVICE_ACCOUNT = el JSON completo de la clave de la cuenta de servicio
+ * (Firebase → Configuración del proyecto → Cuentas de servicio → Generar nueva clave privada).
+ * Variables: FIREBASE_PROJECT_ID (jdttechnologics) y FIRESTORE_DB (default).
+ */
+
+let tokenCache = { valor: null, vence: 0 };
+
+export function firestore(env) {
+    const proyecto = env.FIREBASE_PROJECT_ID;
+    const db = env.FIRESTORE_DB || "(default)";
+    const raiz = `projects/${proyecto}/databases/${db}/documents`;
+    const base = `https://firestore.googleapis.com/v1/${raiz}`;
+
+    async function token() {
+        if (tokenCache.valor && Date.now() < tokenCache.vence - 60000) return tokenCache.valor;
+        if (!env.FIREBASE_SERVICE_ACCOUNT) throw new Error("Falta el secreto FIREBASE_SERVICE_ACCOUNT en el worker");
+        const cuenta = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT);
+        const ahora = Math.floor(Date.now() / 1000);
+        const jwt = await firmarJWT({
+            iss: cuenta.client_email, scope: "https://www.googleapis.com/auth/datastore",
+            aud: "https://oauth2.googleapis.com/token", iat: ahora, exp: ahora + 3600
+        }, cuenta.private_key);
+        const r = await fetch("https://oauth2.googleapis.com/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: `grant_type=${encodeURIComponent("urn:ietf:params:oauth:grant-type:jwt-bearer")}&assertion=${jwt}`
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error("Firestore: no se pudo obtener el token (" + (d.error_description || d.error || r.status) + ")");
+        tokenCache = { valor: d.access_token, vence: Date.now() + d.expires_in * 1000 };
+        return d.access_token;
+    }
+
+    async function pedir(url, opciones = {}) {
+        const r = await fetch(url, { ...opciones, headers: { Authorization: "Bearer " + await token(), "Content-Type": "application/json", ...(opciones.headers || {}) } });
+        if (r.status === 404 && (opciones.method || "GET") === "GET") return null;
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(`Firestore ${r.status}: ${d.error?.message || "error"}`);
+        return d;
+    }
+
+    return {
+        /** Lee un documento: devuelve objeto JS o null. ruta: "Agentes/jefe" */
+        async get(ruta) {
+            const d = await pedir(`${base}/${ruta}`);
+            return d ? { id: d.name.split("/").pop(), ...desdeCampos(d.fields || {}) } : null;
+        },
+        /** Lista una colección (hasta 300 docs). */
+        async list(coleccion, { orden, limite = 300 } = {}) {
+            const q = new URLSearchParams({ pageSize: String(limite) });
+            if (orden) q.set("orderBy", orden);
+            const d = await pedir(`${base}/${coleccion}?${q}`);
+            return (d?.documents || []).map(x => ({ id: x.name.split("/").pop(), ...desdeCampos(x.fields || {}) }));
+        },
+        /** Consulta simple: campo == valor. */
+        async where(coleccion, campo, valor, limite = 50) {
+            const d = await pedir(`${base}:runQuery`, {
+                method: "POST",
+                body: JSON.stringify({ structuredQuery: {
+                    from: [{ collectionId: coleccion }],
+                    where: { fieldFilter: { field: { fieldPath: campo }, op: "EQUAL", value: aValor(valor) } },
+                    limit: limite
+                } })
+            });
+            return (d || []).filter(x => x.document).map(x => ({ id: x.document.name.split("/").pop(), ...desdeCampos(x.document.fields || {}) }));
+        },
+        /** Crea un documento con id automático; devuelve el id. */
+        async add(coleccion, datos) {
+            const d = await pedir(`${base}/${coleccion}`, { method: "POST", body: JSON.stringify({ fields: aCampos(datos) }) });
+            return d.name.split("/").pop();
+        },
+        /** Actualiza solo los campos dados (merge). */
+        async set(ruta, datos) {
+            const mask = Object.keys(datos).map(k => "updateMask.fieldPaths=" + encodeURIComponent("`" + k.replace(/`/g, "\\`") + "`")).join("&");
+            await pedir(`${base}/${ruta}?${mask}`, { method: "PATCH", body: JSON.stringify({ fields: aCampos(datos) }) });
+        },
+        /** Varias actualizaciones en una sola petición: [{ ruta, datos }] */
+        async lote(cambios) {
+            if (!cambios.length) return;
+            await pedir(`https://firestore.googleapis.com/v1/projects/${proyecto}/databases/${db}/documents:commit`, {
+                method: "POST",
+                body: JSON.stringify({ writes: cambios.map(({ ruta, datos }) => ({
+                    update: { name: `${raiz}/${ruta}`, fields: aCampos(datos) },
+                    updateMask: { fieldPaths: Object.keys(datos).map(k => "`" + k + "`") }
+                })) })
+            });
+        }
+    };
+}
+
+/* ---------- Conversión JS <-> valores de Firestore ---------- */
+function aValor(v) {
+    if (v === null || v === undefined) return { nullValue: null };
+    if (v instanceof Date) return { timestampValue: v.toISOString() };
+    if (Array.isArray(v)) return { arrayValue: { values: v.map(aValor) } };
+    if (typeof v === "boolean") return { booleanValue: v };
+    if (typeof v === "number") return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+    if (typeof v === "object") return { mapValue: { fields: aCampos(v) } };
+    return { stringValue: String(v) };
+}
+function aCampos(obj) {
+    const f = {};
+    for (const [k, v] of Object.entries(obj)) if (v !== undefined) f[k] = aValor(v);
+    return f;
+}
+function desdeValor(v) {
+    if ("stringValue" in v) return v.stringValue;
+    if ("integerValue" in v) return Number(v.integerValue);
+    if ("doubleValue" in v) return v.doubleValue;
+    if ("booleanValue" in v) return v.booleanValue;
+    if ("timestampValue" in v) return v.timestampValue;
+    if ("nullValue" in v) return null;
+    if ("arrayValue" in v) return (v.arrayValue.values || []).map(desdeValor);
+    if ("mapValue" in v) return desdeCampos(v.mapValue.fields || {});
+    return null;
+}
+function desdeCampos(f) {
+    return Object.fromEntries(Object.entries(f).map(([k, v]) => [k, desdeValor(v)]));
+}
+
+/* ---------- JWT RS256 con WebCrypto ---------- */
+async function firmarJWT(payload, pem) {
+    const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const texto = (o) => b64url(new TextEncoder().encode(JSON.stringify(o)));
+    const datos = `${texto({ alg: "RS256", typ: "JWT" })}.${texto(payload)}`;
+    const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "")), c => c.charCodeAt(0));
+    const clave = await crypto.subtle.importKey("pkcs8", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+    const firma = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", clave, new TextEncoder().encode(datos));
+    return `${datos}.${b64url(firma)}`;
+}
+
+export const _pruebas = { aCampos, desdeCampos, firmarJWT };
