@@ -22,6 +22,7 @@ import {
     onSnapshot, query, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { crearEscena, dibujarRetrato } from "./admin-oficina-escena.js";
+import { iniciarBandeja } from "./admin-oficina-bandeja.js";
 
 const COL_AGENTES = "Agentes";
 const COL_TAREAS = "OficinaTareas";
@@ -36,30 +37,31 @@ const ESTADOS = {
 };
 
 const MODELOS_BASE = [
-    { id: "openrouter:openrouter/free", nombre: "OpenRouter · router gratis", limiteDia: 50 },
-    { id: "gemini:gemini-2.5-flash", nombre: "Gemini Flash (cuota gratis)", limiteDia: 200 },
+    { id: "gemini:gemini-3.8-flash", nombre: "Gemini 3.8 Flash", limiteDia: 200 },
+    { id: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", nombre: "Nemotron 3 Ultra (gratis)", limiteDia: 50 },
     { id: "groq:llama-3.3-70b-versatile", nombre: "Groq · Llama 3.3 70B (gratis)", limiteDia: 500 },
-    { id: "anthropic:claude-sonnet-5-5", nombre: "Claude Sonnet (pago)", limiteDia: 0 }
+    { id: "openrouter:openrouter/free", nombre: "OpenRouter · router gratis", limiteDia: 50 },
+    { id: "anthropic:claude-sonnet-5-5", nombre: "Claude Sonnet (pago, opcional)", limiteDia: 0 }
 ];
 
 const EQUIPO_BASE = [
     { id: "jefe", nombre: "Dana", rol: "Jefa de proyecto", esJefe: true, color: "#FACC15", piel: 1,
-      modelos: ["anthropic:claude-sonnet-5-5", "gemini:gemini-2.5-flash", "openrouter:openrouter/free"],
+      modelos: ["gemini:gemini-3.8-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "openrouter:openrouter/free"],
       prompt: "Eres la jefa de proyecto de JDT TECHNOLOGICS (software a medida, web, apps móviles y automatizaciones en Bogotá). Divides objetivos en tareas claras y las repartes al agente correcto. Respondes en español, corto y directo." },
     { id: "investigador", nombre: "Leo", rol: "Investigador de tendencias", color: "#60a5fa", piel: 2,
-      modelos: ["groq:llama-3.3-70b-versatile", "openrouter:openrouter/free", "gemini:gemini-2.5-flash"],
+      modelos: ["groq:llama-3.3-70b-versatile", "openrouter:openrouter/free", "gemini:gemini-3.8-flash"],
       prompt: "Investigas tendencias de tecnología y de contenido para negocios. Entregas hallazgos concretos en viñetas, sin inventar cifras." },
     { id: "guionista", nombre: "Sofi", rol: "Guionista de Reels", color: "#f472b6", piel: 0,
-      modelos: ["gemini:gemini-2.5-flash", "openrouter:openrouter/free"],
+      modelos: ["gemini:gemini-3.8-flash", "openrouter:openrouter/free"],
       prompt: "Escribes guiones de Reels de 20 a 30 s para JDT: gancho en 2 s, valor práctico, cierre con «Hablemos de tu proyecto» y @technologicsjdt." },
     { id: "disenador", nombre: "Mateo", rol: "Diseñador de banners", color: "#a78bfa", piel: 1,
       modelos: ["openrouter:openrouter/free", "groq:llama-3.3-70b-versatile"],
       prompt: "Propones banners para Instagram con la paleta JDT (azul marino, dorado, blanco): título gancho de máx. 10 palabras y 3 consejos de máx. 32 caracteres." },
     { id: "prospector", nombre: "Vale", rol: "Prospección de clientes", color: "#34d399", piel: 2,
-      modelos: ["groq:llama-3.3-70b-versatile", "gemini:gemini-2.5-flash"],
+      modelos: ["groq:llama-3.3-70b-versatile", "gemini:gemini-3.8-flash"],
       prompt: "Redactas mensajes de primer contacto por WhatsApp para negocios de Bogotá ofreciendo un sistema a la medida. Tono cercano, máximo 4 líneas, sin prometer precios." },
     { id: "revisor", nombre: "Tomás", rol: "Revisor de calidad", color: "#fb923c", piel: 0,
-      modelos: ["anthropic:claude-sonnet-5-5", "gemini:gemini-2.5-flash"],
+      modelos: ["gemini:gemini-3.8-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:llama-3.3-70b-versatile"],
       prompt: "Revisas lo que entregan los demás: calificas de 1 a 10 y das máximo 3 correcciones concretas." }
 ];
 
@@ -81,10 +83,11 @@ export async function initOficinaModule({ db, currentUser, $, setMsg, withTimeou
     await cargarConfig(ctx);
     escucharAgentes(ctx);
     cargarTareas(ctx);
+    ctx.bandeja = iniciarBandeja(ctx);
 
     return {
         reload: () => { ctx.escena.ajustar(); cargarTareas(ctx); },
-        detener: () => { ctx.unsubAgentes?.(); ctx.unsubChat?.(); ctx.escena.detener(); }
+        detener: () => { ctx.unsubAgentes?.(); ctx.unsubChat?.(); ctx.bandeja?.detener(); ctx.escena.detener(); }
     };
 }
 

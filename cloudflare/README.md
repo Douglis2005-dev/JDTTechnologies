@@ -58,9 +58,39 @@ match /Agentes/{agenteId} {
   match /mensajes/{mensajeId} { allow read, write: if esAdmin(); }
 }
 match /OficinaTareas/{tareaId} { allow read, write: if esAdmin(); }
+// Producción autónoma: las escribe el worker con la cuenta de servicio; en el admin solo se leen.
+match /Propuestas/{id} { allow read: if esAdmin(); allow write: if false; }
+match /OficinaLecciones/{id} { allow read: if esAdmin(); allow write: if false; }
 ```
 
 Sin estas reglas la oficina abre en **modo local** (equipo de ejemplo, sin guardar nada).
+
+## Producción autónoma (la oficina trabaja sola)
+
+Cada 3 horas, de 6 a. m. a 9 p. m. (cron en `wrangler.toml`), el equipo arma una propuesta de Reel + banner
+(`produccion.js`). GitHub Actions la valida con las reglas reales de los scripts de `jdt-contenido`
+(`oficina_render.py --validar`); si algo falla, el equipo lo corrige solo. Lista, queda en
+**Oficina → Bandeja de aprobación**. Al aprobar, Actions genera voz, video y banner y los sube a
+`jdt-contenido` (main). Al rechazar, tu motivo queda como lección para las siguientes.
+
+Topes (opcionales, en Firestore `Oficina/config` → campo `produccion`):
+`{ "activa": true, "maxPendientes": 6, "maxPorDia": 6 }`. «Producir ahora» en la bandeja ignora los topes.
+
+### Secretos del worker `jdt` (Cloudflare → jdt → Configuración → Variables y secretos)
+
+| Secreto | Qué es |
+|---|---|
+| `FIREBASE_SERVICE_ACCOUNT` | JSON completo de una clave de cuenta de servicio (Firebase → Configuración del proyecto → Cuentas de servicio → Generar nueva clave privada) |
+| `GITHUB_TOKEN` | Token de GitHub *fine-grained* con acceso solo a `jdt-contenido` y permiso **Contents: Read and write** (para lanzar los flujos) |
+| `OFICINA_SECRETO` | Una contraseña larga inventada; la misma va en GitHub |
+| `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` | Claves de los modelos (las que tengas) |
+
+### Secretos de GitHub en `jdt-contenido` (Settings → Secrets and variables → Actions)
+
+| Secreto | Qué es |
+|---|---|
+| `OFICINA_SECRETO` | El mismo del worker |
+| `ELEVENLABS_API_KEY` | Opcional: sin él, los videos salen con la voz local de respaldo |
 
 ## Conectar otros procesos
 

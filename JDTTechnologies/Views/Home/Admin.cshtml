@@ -624,6 +624,27 @@
                     </aside>
                 </div>
 
+                <section class="of-bandeja">
+                    <div class="of-bandeja-top">
+                        <div>
+                            <h2>Bandeja de aprobación <span class="of-contador" id="ofBandejaPend" hidden>0</span></h2>
+                            <small>El equipo produce solo cada 3 horas (6 a. m. a 9 p. m.). Apruebas y se publica en el repositorio.</small>
+                        </div>
+                        <div class="of-bandeja-acciones">
+                            <div class="of-filtros" role="group" aria-label="Filtrar propuestas">
+                                <button type="button" class="is-on" data-of-filtro="activas">Activas</button>
+                                <button type="button" data-of-filtro="publicada">Publicadas</button>
+                                <button type="button" data-of-filtro="rechazada">Rechazadas</button>
+                                <button type="button" data-of-filtro="todas">Todas</button>
+                            </div>
+                            <button type="button" class="adm-btn adm-btn-primary" id="ofProducirBtn">Producir ahora</button>
+                        </div>
+                    </div>
+                    <p class="adm-msg" id="ofBandejaMsg" role="status"></p>
+                    <div class="of-props" id="ofBandeja"></div>
+                    <p class="of-vacio" id="ofBandejaVacio">No hay propuestas por ahora. El equipo deja la siguiente en el próximo turno, o pulsa «Producir ahora».</p>
+                </section>
+
                 <section class="of-tablero">
                     <div class="of-panel-top"><h2>Tareas del equipo</h2><small>Lo que el jefe repartió y lo que entregó cada uno</small></div>
                     <div id="ofTareaActiva" hidden></div>
