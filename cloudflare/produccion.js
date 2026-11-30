@@ -157,7 +157,8 @@ Lecciones del dueño (cúmplelas): ${ctx.lecciones || "ninguna aún"}
 
 Devuelve {"tema":{"titulo":"...","url":"...","servicio":"..."},"slug":"3-5 palabras en minúsculas con guiones","banner_tema":{"titulo":"...","url":"jdt:..."},"brief_guion":"instrucciones concretas para la guionista: ángulo, gancho de los primeros 2 segundos, formato narrativo, metáfora visual","brief_banner":"instrucciones para el diseñador"}`);
         await mover(termina("jefe", `Tema: ${plan.tema?.titulo || "?"} · tipo ${tipo} · banner: ${plan.banner_tema?.titulo || "?"}. Brief: ${plan.brief_guion || ""}`, `Tema: ${recortar(plan.tema?.titulo, 30)}`),
-            empieza("guionista", "Escribir guion y caption"), empieza("disenador", "Diseñar banner y caption"));
+            empieza("guionista", "Escribir guion y caption"), empieza("disenador", "Diseñar banner y caption"),
+            { ruta: `Propuestas/${id}`, datos: { tema: plan.tema || {}, tipo, banner_tema: plan.banner_tema || {} } });   // la bandeja ya muestra el título
 
         // 4) Sofi y Mateo
         let guion = await llamar("guionista", `${FORMATO_GUION}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`, `Tema: ${plan.tema?.titulo} · Servicio: ${plan.tema?.servicio} · Tipo: ${tipo} (${MEZCLA[tipo].que})

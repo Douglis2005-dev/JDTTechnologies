@@ -1658,3 +1658,14 @@ body.adm-layout::before {
         grid-template-columns: 1fr;
     }
 }
+
+/* Menú superior entre 821 y 1340 px: con 7 secciones (incluida Oficina) los nombres no caben y empujaban
+   toda la página hacia un lado. Ahí se muestran solo los íconos; el nombre queda como tooltip y para lectores de pantalla. */
+@media (min-width: 821px) and (max-width: 1340px) {
+  .adm-search kbd { display: none; }
+  .adm-nav-link { padding: 0 11px; }
+  .adm-nav-link > span:not(.adm-nav-count) {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+  }
+  .adm-nav-link .adm-nav-count { position: absolute; top: -4px; right: -4px; }
+}

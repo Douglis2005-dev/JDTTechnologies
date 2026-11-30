@@ -107,7 +107,7 @@ function tarjeta(ctx, p) {
     // Encabezado
     const head = el("header", "of-prop-head");
     const titulos = el("div", "of-prop-titulos");
-    titulos.append(el("small", "", `${TIPOS[p.tipo] || p.tipo || ""}${p.creadaEn ? " · " + fecha(p.creadaEn) : ""}`), el("h3", "", p.tema?.titulo || "Propuesta"));
+    titulos.append(el("small", "", [TIPOS[p.tipo] || p.tipo, p.creadaEn && fecha(p.creadaEn)].filter(Boolean).join(" · ")), el("h3", "", p.tema?.titulo || (p.estado === "produciendo" ? "Eligiendo el tema…" : "Propuesta")));
     const lado = el("div", "of-prop-lado");
     if (p.nota) {
         const n = el("span", "of-nota" + (p.nota >= 8 ? " is-alta" : p.nota < 7 ? " is-baja" : ""), String(p.nota));
@@ -122,7 +122,6 @@ function tarjeta(ctx, p) {
     if (p.guion?.concepto) art.appendChild(el("p", "of-prop-concepto", p.guion.concepto));
     if (Array.isArray(p.progreso) && p.progreso.length) art.appendChild(lineaProgreso(ctx, p));
     else if (p.estado === "produciendo") art.appendChild(el("p", "of-prop-concepto", "El equipo está arrancando…"));
-    if (p.error && String(p.estado).startsWith("error")) art.appendChild(el("p", "of-prop-error", p.error));
 
     // Vista previa real: el video y el banner ya generados, para verlos antes de aprobar
     if (p.previa?.video) {

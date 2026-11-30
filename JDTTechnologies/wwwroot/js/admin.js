@@ -844,3 +844,8 @@ $("csvBtn").addEventListener("click", () => {
     a.click();
     URL.revokeObjectURL(a.href);
 });
+// Tooltip con el nombre de cada sección (en pantallas medianas el menú muestra solo íconos).
+document.querySelectorAll(".adm-nav-link").forEach(b => {
+    const nombre = b.querySelector("span:not(.adm-nav-count)")?.textContent.trim();
+    if (nombre && !b.title) b.title = nombre;
+});

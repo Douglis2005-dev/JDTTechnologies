@@ -145,15 +145,24 @@ async function chat(body, env) {
 
 async function llamar(cfg, clave, modelo, sistema, mensajes, json, timeout = TIMEOUT_MS) {
     if (cfg.tipo === "openai") {
-        const data = await pedir(timeout, cfg.url, {
+        const inicio = Date.now();
+        const enviar = (modoJson, ms) => pedir(ms, cfg.url, {
             Authorization: "Bearer " + clave,
             ...(cfg.url.includes("openrouter") ? { "HTTP-Referer": "https://jdt.technologicsjdt.workers.dev", "X-Title": "JDT Oficina" } : {})
         }, {
             model: modelo,
             messages: [...(sistema ? [{ role: "system", content: sistema }] : []), ...mensajes],
-            ...(json ? { response_format: { type: "json_object" } } : {})
+            ...(modoJson ? { response_format: { type: "json_object" } } : {})
         });
-        return texto(data?.choices?.[0]?.message?.content);
+        try {
+            return texto((await enviar(json, timeout))?.choices?.[0]?.message?.content);
+        } catch (err) {
+            // Groq rechaza la respuesta si su propio JSON sale mal formado (HTTP 400 json_validate_failed).
+            // Se repite una vez sin modo JSON: el texto se lee luego con leerJSON, que tolera ```json y texto alrededor.
+            const resta = timeout - (Date.now() - inicio);
+            if (!json || !/HTTP 400.*(json_validate|validate JSON)/i.test(err.message) || resta < 5000) throw err;
+            return texto((await enviar(false, resta))?.choices?.[0]?.message?.content);
+        }
     }
     if (cfg.tipo === "gemini") {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelo)}:generateContent`;
