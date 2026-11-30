@@ -20,7 +20,7 @@ import { firestore } from "./firestore.js";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO_CONTENIDO}/main/`;
-const MAX_REPARACIONES = 3;
+const MAX_REPARACIONES = 5;   // vueltas de corrección cuando los scripts de GitHub rechazan la pieza
 
 const MODELOS_RESPALDO = [
     "gemini:gemini-3.8-flash",
@@ -253,7 +253,9 @@ Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
     // 5) Tomás califica; con nota baja corrigen Sofi y/o Mateo (máx. 2 vueltas)
     async revisar(h, p, env, fs) {
         const t = p.trabajo, tipo = t.ctx.tipo, vuelta = p.vuelta || 0;
-        const rev = t.revision = await h.llamar("revisor", "Respondes SOLO JSON.", `Califica de 1 a 10 esta pieza para Instagram de JDT TECHNOLOGICS (objetivo: conseguir clientes). Criterios: gancho en 2 s, claridad, valor real para un dueño de negocio, tipo "${tipo}" bien cumplido, JDT como solución al final, sobrio y creativo (no recargado), sin cifras inventadas ni marcas de terceros, español natural de Colombia.
+        // Tomás conoce las mismas reglas que Sofi y Mateo: así no pide cambios que los scripts prohíben
+        // (p. ej. quitar el look amarillo/azul, que es obligatorio, o el "24/7" del contador, que está permitido).
+        const rev = t.revision = await h.llamar("revisor", `${FORMATO_GUION}\n\n${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\n\nEstas son las reglas que validan los scripts. Tus correcciones deben cumplirlas: nunca pidas algo que las rompa ni quitar algo que exigen. Respondes SOLO JSON.`, `Califica de 1 a 10 esta pieza para Instagram de JDT TECHNOLOGICS (objetivo: conseguir clientes). Criterios: gancho en 2 s, claridad, valor real para un dueño de negocio, tipo "${tipo}" bien cumplido, JDT como solución al final, sobrio y creativo (no recargado), sin cifras inventadas ni marcas de terceros, español natural de Colombia.
 Lecciones del dueño: ${t.ctx.lecciones || "ninguna"}
 REEL: ${JSON.stringify(t.guion).slice(0, 5000)}
 BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
@@ -522,7 +524,7 @@ async function reparar(env, fs, p, errores) {
     if (delGuion) {
         await moverEquipo(fs, "guionista", "trabajando", "Corrigiendo errores del render…");
         const r = await llamar("guionista", `${FORMATO_GUION}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`,
-            `Los scripts de render rechazaron esta pieza. Corrige SOLO lo necesario y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nErrores:\n${lista}\n\nPieza actual: ${JSON.stringify({ guion: p.guion, caption: p.caption })}`);
+            `Los scripts de render rechazaron esta pieza. Corrige TODOS estos errores (y revisa que el resto de escenas cumpla el formato) y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nErrores:\n${lista}\n\nPieza actual: ${JSON.stringify({ guion: p.guion, caption: p.caption })}`);
         salida.guion = r.guion || r; if (r.caption) salida.caption = r.caption;
         await moverEquipo(fs, "guionista", "libre", "Errores corregidos");
     }
