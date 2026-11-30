@@ -84,6 +84,9 @@ export async function producir(env, { motivo = "cron", forzar = false } = {}) {
     const contador = (await fs.get("Oficina/produccion")) || {};
     const hechasHoy = contador.dia === hoy ? (contador.hechas || 0) : 0;
 
+    // Candado: nunca dos producciones a la vez (evita agentes "en bucle").
+    if (contador.enCurso && minutosDesde(contador.enCursoDesde) < MIN_COLGADA_PRODUCIENDO)
+        return { saltado: "ya hay una producción en curso" };
     if (!forzar) {
         if (!prod.activa) return { saltado: "producción pausada en Oficina/config.produccion.activa" };
         if (hechasHoy >= prod.maxPorDia) return { saltado: `ya se hicieron ${hechasHoy} hoy (máximo ${prod.maxPorDia})` };
@@ -94,7 +97,20 @@ export async function producir(env, { motivo = "cron", forzar = false } = {}) {
 
     const equipo = await cargarEquipo(fs);
     const estado = (rol, e, burbuja) => equipo[rol] ? { ruta: `Agentes/${equipo[rol].id}`, datos: { estado: e, burbuja, actualizadoEn: new Date() } } : null;
-    const mover = (...cambios) => fs.lote(cambios.filter(Boolean)).catch(() => {});
+    // Progreso visible en la bandeja: cada paso de cada agente, con modelo, tiempos y resultado.
+    let id = null;
+    const progreso = [];
+    const ultimoModelo = {};
+    const empieza = (rol, paso, burbuja) => {
+        progreso.push({ rol, agente: equipo[rol]?.nombre || rol, agenteId: equipo[rol]?.id || "", paso, estado: "trabajando", inicio: new Date().toISOString() });
+        return estado(rol, "trabajando", burbuja || paso + "…");
+    };
+    const termina = (rol, detalle, burbuja, e = "libre") => {
+        const x = [...progreso].reverse().find(q => q.rol === rol && q.estado === "trabajando");
+        if (x) Object.assign(x, { estado: "hecho", fin: new Date().toISOString(), modelo: ultimoModelo[rol] || "", detalle: recortar(detalle, 600) });
+        return estado(rol, e, burbuja);
+    };
+    const mover = (...cambios) => fs.lote([...cambios.filter(Boolean), ...(id ? [{ ruta: `Propuestas/${id}`, datos: { progreso, actualizadaEn: new Date() } }] : [])]).catch(() => {});
     const usados = {};
     const llamar = async (rol, sistemaExtra, pedido, json = true) => {
         const ag = equipo[rol];
@@ -105,13 +121,15 @@ export async function producir(env, { motivo = "cron", forzar = false } = {}) {
             json
         });
         usados[rol] = `${ag?.nombre || rol} · ${r.modelo}`;
+        ultimoModelo[rol] = r.modelo + (r.intentos?.length ? ` (tras ${r.intentos.length} fallido${r.intentos.length > 1 ? "s" : ""})` : "");
         return json ? leerJSON(r.texto) : r.texto;
     };
 
-    const id = await fs.add("Propuestas", { estado: "produciendo", creadaEn: new Date(), dia: hoy, motivo });
+    id = await fs.add("Propuestas", { estado: "produciendo", creadaEn: new Date(), dia: hoy, motivo, progreso: [] });
+    await fs.set("Oficina/produccion", { enCurso: id, enCursoDesde: new Date() });
     try {
         // 1) Contexto: temas, historial, mezcla, lecciones y tendencias
-        await mover(estado("investigador", "trabajando", "Buscando tendencias…"));
+        await mover(empieza("investigador", "Buscar tendencias y temas"));
         const ctx = await contexto(fs);
 
         // 2) Leo propone candidatos
@@ -127,7 +145,8 @@ ${ctx.temas.slice(0, 10).map(t => `- ${t.titulo} · servicio: ${t.servicio} · $
 Temas en cola (no repetir): ${ctx.enCola.join(" | ") || "ninguno"}
 
 Devuelve {"candidatos":[{"titulo":"...","url":"jdt:slug o https://...","servicio":"servicio de JDT que lo resuelve","angulo":"por qué le duele a un dueño de negocio"}]}`);
-        await mover(estado("investigador", "libre", "Listo: 3 temas"), estado("jefe", "trabajando", "Eligiendo tema y tipo…"));
+        const lista = (candidatos.candidatos || []).map(c => c.titulo).filter(Boolean);
+        await mover(termina("investigador", lista.length ? "Propuso: " + lista.join(" · ") : "Entregó candidatos", "Listo: temas"), empieza("jefe", "Elegir tema, tipo y brief"));
 
         // 3) Dana decide
         const tipo = tipoDeHoy(ctx.mezcla);
@@ -137,7 +156,8 @@ Temas propios para el BANNER (debe ser un tema DISTINTO al del Reel): ${ctx.tema
 Lecciones del dueño (cúmplelas): ${ctx.lecciones || "ninguna aún"}
 
 Devuelve {"tema":{"titulo":"...","url":"...","servicio":"..."},"slug":"3-5 palabras en minúsculas con guiones","banner_tema":{"titulo":"...","url":"jdt:..."},"brief_guion":"instrucciones concretas para la guionista: ángulo, gancho de los primeros 2 segundos, formato narrativo, metáfora visual","brief_banner":"instrucciones para el diseñador"}`);
-        await mover(estado("jefe", "esperando", `Tema: ${recortar(plan.tema?.titulo, 30)}`), estado("guionista", "trabajando", "Escribiendo el guion…"), estado("disenador", "trabajando", "Diseñando el banner…"));
+        await mover(termina("jefe", `Tema: ${plan.tema?.titulo || "?"} · tipo ${tipo} · banner: ${plan.banner_tema?.titulo || "?"}. Brief: ${plan.brief_guion || ""}`, `Tema: ${recortar(plan.tema?.titulo, 30)}`),
+            empieza("guionista", "Escribir guion y caption"), empieza("disenador", "Diseñar banner y caption"));
 
         // 4) Sofi y Mateo
         let guion = await llamar("guionista", `${FORMATO_GUION}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`, `Tema: ${plan.tema?.titulo} · Servicio: ${plan.tema?.servicio} · Tipo: ${tipo} (${MEZCLA[tipo].que})
@@ -147,7 +167,9 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
         let banner = await llamar("disenador", `${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`, `Tema del banner: ${plan.banner_tema?.titulo}
 Brief de Dana: ${plan.brief_banner}
 Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
-        await mover(estado("guionista", "libre", "Guion entregado"), estado("disenador", "libre", "Banner entregado"), estado("revisor", "trabajando", "Calificando…"));
+        const g0 = guion.guion || guion, b0 = banner.banner || banner;
+        await mover(termina("guionista", `${(g0.escenas || []).length} escenas · ${g0.concepto || g0.formato || ""}`, "Guion entregado"),
+            termina("disenador", `Banner: ${b0.titulo || "?"}`, "Banner entregado"), empieza("revisor", "Calificar la pieza"));
 
         // 5) Tomás califica; si la nota es baja, corrigen (máx. 2 vueltas)
         let revision = { nota: 0 };
@@ -157,13 +179,18 @@ Lecciones del dueño: ${ctx.lecciones || "ninguna"}
 REEL: ${JSON.stringify(guion).slice(0, 5000)}
 BANNER: ${JSON.stringify(banner).slice(0, 1500)}
 Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, concretas"], "correcciones_banner": ["máx. 2"]}`);
-            if ((revision.nota || 0) >= 8 || vuelta === 2) break;
-            await mover(estado("revisor", "esperando", `Nota ${revision.nota}: a corregir`), estado("guionista", "trabajando", "Corrigiendo…"));
+            const notaTxt = `Nota ${revision.nota}/10` + (revision.correcciones_guion?.length ? ` · pide: ${revision.correcciones_guion.join(" | ")}` : "") + (revision.fuertes?.length ? ` · bien: ${revision.fuertes.join(" | ")}` : "");
+            if ((revision.nota || 0) >= 8 || vuelta === 2) { termina("revisor", notaTxt, `Nota ${revision.nota}/10`); break; }
+            await mover(termina("revisor", notaTxt, `Nota ${revision.nota}: a corregir`, "esperando"),
+                revision.correcciones_guion?.length ? empieza("guionista", `Corregir el guion (vuelta ${vuelta + 1})`) : null,
+                revision.correcciones_banner?.length ? empieza("disenador", `Corregir el banner (vuelta ${vuelta + 1})`) : null);
             if (revision.correcciones_guion?.length) guion = await llamar("guionista", `${FORMATO_GUION}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`,
                 `Corrige esta pieza según el revisor y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nCorrecciones: ${revision.correcciones_guion.join(" | ")}\nPieza actual: ${JSON.stringify(guion)}`);
             if (revision.correcciones_banner?.length) banner = await llamar("disenador", `${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`,
                 `Corrige el banner según el revisor y devuelve {"banner": {...}, "caption_banner": "..."}.\nCorrecciones: ${revision.correcciones_banner.join(" | ")}\nBanner actual: ${JSON.stringify(banner)}`);
-            await mover(estado("guionista", "libre", "Corregido"), estado("revisor", "trabajando", "Recalificando…"));
+            await mover(revision.correcciones_guion?.length ? termina("guionista", "Aplicó: " + revision.correcciones_guion.join(" | "), "Corregido") : null,
+                revision.correcciones_banner?.length ? termina("disenador", "Aplicó: " + revision.correcciones_banner.join(" | "), "Corregido") : null,
+                empieza("revisor", "Volver a calificar"));
         }
 
         const propuesta = {
@@ -173,13 +200,17 @@ Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, con
             banner: banner.banner || banner, caption_banner: banner.caption_banner || "",
             nota: Number(revision.nota) || 0, revision, agentes: usados, reparaciones: 0, actualizadaEn: new Date()
         };
-        await fs.set(`Propuestas/${id}`, propuesta);
+        progreso.push({ rol: "scripts", agente: "GitHub", paso: "Validar con las reglas de los scripts", estado: "trabajando", inicio: new Date().toISOString() });
+        await fs.set(`Propuestas/${id}`, { ...propuesta, progreso });
         await despachar(env, "oficina-validar", { id, ...propuesta });
         await mover(estado("revisor", "libre", `Nota ${propuesta.nota}/10`), estado("jefe", "esperando", "Validando con los scripts…"));
+        await fs.set("Oficina/produccion", { enCurso: "" }).catch(() => {});
         return { id, nota: propuesta.nota, tema: propuesta.tema.titulo };
     } catch (err) {
-        await fs.set(`Propuestas/${id}`, { estado: "error", error: String(err.message || err).slice(0, 1500), agentes: usados, actualizadaEn: new Date() });
+        for (const x of progreso) if (x.estado === "trabajando") Object.assign(x, { estado: "error", fin: new Date().toISOString(), detalle: recortar(err.message || String(err), 600) });
+        await fs.set(`Propuestas/${id}`, { estado: "error", error: String(err.message || err).slice(0, 1500), agentes: usados, progreso, actualizadaEn: new Date() });
         await mover(...["investigador", "jefe", "guionista", "disenador", "revisor"].map(r => estado(r, "libre", "")), estado("jefe", "error", "La producción falló"));
+        await fs.set("Oficina/produccion", { enCurso: "" }).catch(() => {});
         throw err;
     }
 }
@@ -190,18 +221,21 @@ export async function validado(env, { id, ok, errores = [] }) {
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) return { error: "no existe" };
     if (ok) {
-        await fs.set(`Propuestas/${id}`, { estado: "previsualizando", errores: [], actualizadaEn: new Date() });
+        const progreso = avance(p, { cerrar: { rol: "scripts", estado: "hecho", detalle: "Pasó todas las reglas de los scripts" }, agregar: [GITHUB("render", "Generar el video y el banner de muestra")] });
+        await fs.set(`Propuestas/${id}`, { estado: "previsualizando", errores: [], progreso, actualizadaEn: new Date() });
         await despachar(env, "oficina-previa", { ...p, id });
         await moverEquipo(fs, "jefe", "trabajando", "Generando el video de muestra…");
         return { estado: "previsualizando" };
     }
     if ((p.reparaciones || 0) >= MAX_REPARACIONES) {
-        await fs.set(`Propuestas/${id}`, { estado: "descartada", errores, actualizadaEn: new Date() });
+        const progreso = avance(p, { cerrar: { rol: "scripts", estado: "error", detalle: errores.join(" · ") } });
+        await fs.set(`Propuestas/${id}`, { estado: "descartada", errores, progreso, actualizadaEn: new Date() });
         await moverEquipo(fs, "jefe", "error", "Una propuesta no pasó la validación");
         return { estado: "descartada" };
     }
     const reparada = await reparar(env, fs, p, errores);
-    await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", errores, reparaciones: (p.reparaciones || 0) + 1, actualizadaEn: new Date() });
+    const progreso = avance(p, { cerrar: { rol: "scripts", estado: "error", detalle: errores.join(" · ") }, agregar: [...pasosReparacion(reparada, errores), GITHUB("scripts", "Validar de nuevo con los scripts")] });
+    await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", errores, progreso, reparaciones: (p.reparaciones || 0) + 1, actualizadaEn: new Date() });
     await despachar(env, "oficina-validar", { ...p, ...reparada, id });
     return { estado: "validando", reparaciones: (p.reparaciones || 0) + 1 };
 }
@@ -214,7 +248,11 @@ export async function aprobar(env, id, quien) {
     if (p.estado !== "pendiente" && p.estado !== "error_publicar") throw conEstado(`La propuesta está en estado "${p.estado}"`, 409);
     if (!p.previa?.base) throw conEstado("La propuesta no tiene vista previa", 409);
     await despachar(env, "oficina-aprobada", { ...p, id });
-    await fs.set(`Propuestas/${id}`, { estado: "publicando", aprobadaPor: quien, aprobadaEn: new Date() });
+    const abierto = (p.progreso || []).some(x => x.rol === "dueño" && x.estado === "trabajando");
+    const progreso = avance(p, abierto
+        ? { cerrar: { rol: "dueño", estado: "hecho", detalle: `Aprobada por ${quien || "el dueño"}` }, agregar: [GITHUB("publicar", "Subir los archivos a main")] }
+        : { agregar: [{ rol: "dueño", agente: "Tú", paso: "Reintentar la subida", estado: "hecho" }, GITHUB("publicar", "Subir los archivos a main")] });
+    await fs.set(`Propuestas/${id}`, { estado: "publicando", aprobadaPor: quien, aprobadaEn: new Date(), progreso, actualizadaEn: new Date() });
     await moverEquipo(fs, "jefe", "trabajando", "Subiendo al repositorio…");
     return { estado: "publicando" };
 }
@@ -224,7 +262,8 @@ export async function rechazar(env, id, motivo, quien) {
     const fs = firestore(env);
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) throw conEstado("La propuesta no existe", 404);
-    await fs.set(`Propuestas/${id}`, { estado: "rechazada", motivo: motivo || "", rechazadaPor: quien, rechazadaEn: new Date() });
+    const progreso = avance(p, { cerrar: { rol: "dueño", estado: "error", detalle: "Rechazada" + (motivo?.trim() ? ": " + motivo.trim() : "") } });
+    await fs.set(`Propuestas/${id}`, { estado: "rechazada", motivo: motivo || "", rechazadaPor: quien, rechazadaEn: new Date(), progreso, actualizadaEn: new Date() });
     if (motivo?.trim()) await fs.add("OficinaLecciones", { texto: motivo.trim().slice(0, 500), propuesta: id, tema: p.tema?.titulo || "", fecha: new Date() });
     return { estado: "rechazada" };
 }
@@ -236,8 +275,11 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
     if (!p) return { error: "no existe" };
     if (ok) {
         const raw = (rel) => `https://raw.githubusercontent.com/${REPO_CONTENIDO}/oficina-previas/previas/${id}/${rel}`;
+        const voz = resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local";
+        const progreso = avance(p, { cerrar: { rol: "render", estado: "hecho", detalle: `Video de ${Math.round(resultado.duracion_s || 0)} s con ${voz}; banner estilo ${resultado.estilo_banner || "por defecto"}` },
+            agregar: [{ rol: "dueño", agente: "Tú", paso: "Ver la muestra y aprobar o rechazar", estado: "trabajando" }] });
         await fs.set(`Propuestas/${id}`, {
-            estado: "pendiente", ejecucion, errores: [],
+            estado: "pendiente", ejecucion, errores: [], progreso, actualizadaEn: new Date(),
             previa: {
                 base: resultado.base, commit,
                 video: raw(resultado.video), banner: raw(resultado.banner), guion: raw(resultado.guion),
@@ -252,11 +294,12 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
     if ((p.renderReparaciones || 0) < 2) {
         const errores = [String(error || "").slice(-1200)];
         const reparada = await reparar(env, fs, p, errores);
-        await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", ejecucion, errores, renderReparaciones: (p.renderReparaciones || 0) + 1 });
+        const progreso = avance(p, { cerrar: { rol: "render", estado: "error", detalle: errores[0] }, agregar: [...pasosReparacion(reparada, errores), GITHUB("scripts", "Validar de nuevo con los scripts")] });
+        await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", ejecucion, errores, progreso, renderReparaciones: (p.renderReparaciones || 0) + 1, actualizadaEn: new Date() });
         await despachar(env, "oficina-validar", { ...p, ...reparada, id });
         return { estado: "validando", reintento: true };
     }
-    await fs.set(`Propuestas/${id}`, { estado: "error_previa", error: String(error || "").slice(-1500), ejecucion });
+    await fs.set(`Propuestas/${id}`, { estado: "error_previa", error: String(error || "").slice(-1500), ejecucion, progreso: avance(p, { cerrar: { rol: "render", estado: "error", detalle: String(error || "").slice(-600) } }), actualizadaEn: new Date() });
     await moverEquipo(fs, "jefe", "error", "No se pudo generar el video de muestra");
     return { estado: "error_previa" };
 }
@@ -269,34 +312,107 @@ export async function renderListo(env, { id, ok, resultado, commit, error, ejecu
     if (ok) {
         const archivo = (ruta) => `https://github.com/${REPO_CONTENIDO}/blob/main/${ruta}`;
         await fs.set(`Propuestas/${id}`, {
-            estado: "publicada", publicadaEn: new Date(), commit, ejecucion,
+            estado: "publicada", publicadaEn: new Date(), commit, ejecucion, actualizadaEn: new Date(),
+            progreso: avance(p, { cerrar: { rol: "publicar", estado: "hecho", detalle: `En main de jdt-contenido (commit ${String(commit || "").slice(0, 7)})` } }),
             archivos: { video: archivo(resultado.video), banner: archivo(resultado.banner), guion: archivo(resultado.guion) },
             voz: resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local"
         });
         await moverEquipo(fs, "jefe", "libre", "¡Publicada en el repositorio!");
         return { estado: "publicada" };
     }
-    await fs.set(`Propuestas/${id}`, { estado: "error_publicar", error: String(error || "").slice(-1500), ejecucion });
+    await fs.set(`Propuestas/${id}`, { estado: "error_publicar", error: String(error || "").slice(-1500), ejecucion, progreso: avance(p, { cerrar: { rol: "publicar", estado: "error", detalle: String(error || "").slice(-600) } }), actualizadaEn: new Date() });
     await moverEquipo(fs, "jefe", "error", "No se pudo subir al repositorio");
     return { estado: "error_publicar" };
 }
 
 /* ============================================
+   Cola y vigilante (cron cada 5 minutos)
+   ============================================ */
+const MIN_COLGADA_PRODUCIENDO = 15;   // el equipo redactando
+const MIN_COLGADA_GITHUB = 45;        // validando / previsualizando / publicando en Actions
+
+/** "Producir ahora": solo deja la solicitud; el turno de 5 minutos la atiende en segundo plano. */
+export async function solicitarProduccion(env, quien) {
+    const fs = firestore(env);
+    const actual = (await fs.get("Oficina/produccion")) || {};
+    if (actual.enCurso && minutosDesde(actual.enCursoDesde) < MIN_COLGADA_PRODUCIENDO)
+        return { encolado: false, enCurso: actual.enCurso, mensaje: "El equipo ya está trabajando en una propuesta. Mira su progreso en la bandeja." };
+    await fs.set("Oficina/produccion", { solicitud: { por: quien || "", en: new Date() } });
+    return { encolado: true, mensaje: "Listo: el equipo empieza en menos de 5 minutos. Verás el progreso de cada agente en la bandeja." };
+}
+
+/** Turno de 5 minutos: libera lo que quedó colgado y atiende la solicitud manual si la hay. */
+export async function atender(env) {
+    const fs = firestore(env);
+    const resumen = { colgadas: [], agentesLiberados: 0 };
+    const ahora = new Date();
+
+    // 1) Vigilante: propuestas que no avanzan.
+    const limites = { produciendo: MIN_COLGADA_PRODUCIENDO, validando: MIN_COLGADA_GITHUB, previsualizando: MIN_COLGADA_GITHUB, publicando: MIN_COLGADA_GITHUB };
+    for (const [est, min] of Object.entries(limites)) {
+        const lista = await fs.where("Propuestas", "estado", est, 20).catch(() => []);
+        for (const p of lista) {
+            if (minutosDesde(p.actualizadaEn || p.creadaEn) < min) continue;
+            const motivo = est === "produciendo"
+                ? `El equipo no avanzó en ${min} minutos (probablemente se agotó el tiempo del worker o la cuota de los modelos).`
+                : `GitHub Actions no respondió en ${min} minutos. Revisa la pestaña Actions de jdt-contenido y que OFICINA_SECRETO sea igual en GitHub y Cloudflare.`;
+            const progreso = (Array.isArray(p.progreso) ? p.progreso : []).map(x => x.estado === "trabajando" ? { ...x, estado: "error", fin: ahora.toISOString(), detalle: motivo } : x);
+            const nuevo = est === "publicando" ? "error_publicar" : est === "previsualizando" ? "error_previa" : "error";
+            await fs.set(`Propuestas/${p.id}`, { estado: nuevo, error: motivo, progreso, actualizadaEn: ahora }).catch(() => {});
+            resumen.colgadas.push(p.id);
+        }
+    }
+
+    // 2) Agentes que se quedaron "trabajando" sin una producción viva.
+    const prod = (await fs.get("Oficina/produccion")) || {};
+    const viva = prod.enCurso && minutosDesde(prod.enCursoDesde) < MIN_COLGADA_PRODUCIENDO;
+    if (prod.enCurso && !viva) await fs.set("Oficina/produccion", { enCurso: "" }).catch(() => {});
+    if (!viva) {
+        const agentes = await fs.list("Agentes").catch(() => []);
+        const cambios = agentes
+            .filter(a => a.estado === "trabajando" && minutosDesde(a.actualizadoEn) >= 10)
+            .map(a => ({ ruta: `Agentes/${a.id}`, datos: { estado: "libre", burbuja: "", actualizadoEn: ahora } }));
+        if (cambios.length) { await fs.lote(cambios).catch(() => {}); resumen.agentesLiberados = cambios.length; }
+    }
+
+    // 3) Solicitud manual pendiente.
+    if (prod.solicitud?.en && !viva) {
+        await fs.set("Oficina/produccion", { solicitud: null });
+        resumen.produccion = await producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` });
+    }
+    return resumen;
+}
+
+/* ============================================
    Internos
    ============================================ */
+/** Cierra el paso externo abierto (GitHub) y agrega los nuevos. Devuelve el arreglo de progreso actualizado. */
+function avance(p, { cerrar, agregar = [] }) {
+    const lista = Array.isArray(p.progreso) ? p.progreso.map(x => ({ ...x })) : [];
+    const ahora = new Date().toISOString();
+    if (cerrar) {
+        const x = [...lista].reverse().find(q => q.estado === "trabajando" && (!cerrar.rol || q.rol === cerrar.rol));
+        if (x) Object.assign(x, { estado: cerrar.estado, fin: ahora, detalle: recortar(cerrar.detalle || "", 800) });
+    }
+    for (const n of agregar) lista.push({ inicio: ahora, ...n, ...(n.estado && n.estado !== "trabajando" ? { fin: ahora } : { estado: "trabajando" }) });
+    return lista.slice(-40);
+}
+const GITHUB = (rol, paso) => ({ rol, agente: "GitHub", paso });
 async function reparar(env, fs, p, errores) {
     const equipo = await cargarEquipo(fs);
     const config = (await fs.get("Oficina/config")) || {};
     const lista = errores.map(e => `- ${e}`).join("\n");
     const delBanner = errores.some(e => /^(banner|caption_banner)/.test(e));
     const delGuion = errores.some(e => !/^(banner|caption_banner)/.test(e));
-    const salida = {};
+    const salida = { _modelos: {} };
     const llamar = async (rol, sistema, pedido) => {
         const ag = equipo[rol];
+        salida._agentes = { ...(salida._agentes || {}), [rol]: ag?.nombre || rol };
         const r = await chatConCadena(env, {
             modelos: cadena(ag).map(id => ({ id, limiteDia: limiteDe(config, id) })),
             sistema: `${ag?.prompt || ""}\n\n${sistema}`.trim(), mensajes: [{ role: "user", content: pedido }], json: true
         });
+        salida._modelos[rol] = r.modelo;
         return leerJSON(r.texto);
     };
     if (delGuion) {
@@ -314,6 +430,17 @@ async function reparar(env, fs, p, errores) {
         await moverEquipo(fs, "disenador", "libre", "Banner corregido");
     }
     return salida;
+}
+
+/** Pasos de progreso de una reparación (y quita los campos internos de la salida). */
+function pasosReparacion(reparada, errores) {
+    const modelos = reparada._modelos || {}, nombres = reparada._agentes || {};
+    delete reparada._modelos; delete reparada._agentes;
+    return Object.keys(modelos).map(rol => ({
+        rol, agente: nombres[rol] || rol, estado: "hecho", modelo: modelos[rol],
+        paso: rol === "disenador" ? "Corregir el banner según los scripts" : "Corregir el guion según los scripts",
+        detalle: recortar(errores.join(" · "), 500)
+    }));
 }
 
 async function cargarEquipo(fs) {
@@ -402,6 +529,7 @@ function limiteDe(config, id) {
     return (config.modelos || []).find(m => m.id === id)?.limiteDia || 0;
 }
 const diaBogota = () => new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);
+const minutosDesde = (f) => { const t = f ? new Date(f).getTime() : NaN; return Number.isFinite(t) ? (Date.now() - t) / 60000 : Infinity; };
 const recortar = (t, n) => { t = String(t || ""); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
 const slug = (t) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48);
 function conEstado(msg, status) { const e = new Error(msg); e.status = status; return e; }

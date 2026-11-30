@@ -76,7 +76,13 @@ banner. Al aprobar, esos mismos archivos pasan a `main` (no se vuelve a renderiz
 Al rechazar, tu motivo queda como lección para las siguientes. Las vistas previas se borran a los 14 días.
 
 Topes (opcionales, en Firestore `Oficina/config` → campo `produccion`):
-`{ "activa": true, "maxPendientes": 6, "maxPorDia": 6 }`. «Producir ahora» en la bandeja ignora los topes.
+`{ "activa": true, "maxPendientes": 6, "maxPorDia": 6 }`. «Producir ahora» en la bandeja ignora los topes, pero no espera: deja una solicitud en `Oficina/produccion.solicitud`
+y el turno de cada 5 minutos (`*/5 * * * *`) la atiende en segundo plano.
+
+Ese mismo turno es el vigilante: nunca corren dos producciones a la vez (`Oficina/produccion.enCurso`); una propuesta
+«produciendo» sin avanzar 15 minutos, o en GitHub (validando, previsualizando, publicando) sin respuesta en 45, pasa a
+error con el motivo; y los agentes que quedaron «trabajando» vuelven a «libre». Cada propuesta guarda `progreso`
+(agente, paso, modelo, tiempos y resultado) y la bandeja lo muestra como línea de tiempo. El chat corta a los 75 s.
 
 ### Secretos del worker `jdt` (Cloudflare → jdt → Configuración → Variables y secretos)
 

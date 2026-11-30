@@ -7,6 +7,7 @@
    y subir el Reel y el banner a jdt-contenido. Rechazar -> el motivo queda como lección.
    ============================================ */
 import { collection, onSnapshot, query, orderBy, limit } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { dibujarRetrato } from "./admin-oficina-escena.js";
 
 const ESTADOS = {
     produciendo: { txt: "El equipo la está armando", clase: "trabajando" },
@@ -23,6 +24,9 @@ const ESTADOS = {
     error_publicar: { txt: "No se pudo subir al repositorio", clase: "error" },
     error: { txt: "Falló la producción", clase: "error" }
 };
+// Estados en los que el progreso se muestra abierto por defecto.
+const PROGRESO_ABIERTO = new Set(["produciendo", "validando", "previsualizando", "publicando", "renderizando", "error", "error_previa", "error_publicar", "descartada"]);
+const TXT_PASO = { trabajando: "trabajando", hecho: "listo", error: "falló" };
 const TIPOS = { util: "Útil · se guarda", detras: "Detrás de cámaras", venta: "Venta directa" };
 
 export function iniciarBandeja(ctx) {
@@ -40,6 +44,9 @@ export function iniciarBandeja(ctx) {
     }));
 
     let propuestas = [];
+    // El usuario puede abrir o cerrar el progreso; se respeta aunque la tarjeta se vuelva a pintar.
+    ctx.progresoAbierto = ctx.progresoAbierto || new Map();
+    const reloj = setInterval(() => document.querySelectorAll("[data-of-desde]").forEach(n => { n.textContent = duracion(n.dataset.ofDesde); }), 1000);
     const pintar = () => {
         const visibles = propuestas.filter(p => filtro === "todas" ? true
             : filtro === "activas" ? !["publicada", "rechazada", "descartada"].includes(p.estado)
@@ -64,7 +71,7 @@ export function iniciarBandeja(ctx) {
         $("ofBandejaVacio").hidden = false;
         $("ofBandejaVacio").textContent = "No se pudo leer la bandeja (" + (err.code || err.message) + "). Revisa las reglas de Firestore para Propuestas.";
     });
-    return { detener: unsub };
+    return { detener() { unsub(); clearInterval(reloj); } };
 }
 
 async function api(ctx, ruta, body) {
@@ -82,10 +89,11 @@ async function api(ctx, ruta, body) {
 async function producirAhora(ctx) {
     const btn = ctx.$("ofProducirBtn"), msg = ctx.$("ofBandejaMsg");
     btn.disabled = true;
-    ctx.setMsg(msg, "El equipo está trabajando en una propuesta nueva. Puede tardar 1 o 2 minutos; mira la oficina…");
+    ctx.setMsg(msg, "Enviando la solicitud…");
     try {
+        // El worker solo deja la solicitud; el turno de cada 5 minutos arranca al equipo en segundo plano.
         const r = await api(ctx, "/producir");
-        ctx.setMsg(msg, r.saltado ? "No se produjo: " + r.saltado : `Lista: «${r.tema}» (nota ${r.nota}/10). Ahora se valida con los scripts.`, r.saltado ? "" : "success");
+        ctx.setMsg(msg, r.mensaje || (r.encolado ? "Listo: el equipo empieza en menos de 5 minutos." : "No se pudo encolar."), r.encolado ? "success" : "");
     } catch (err) {
         ctx.setMsg(msg, "No se pudo producir: " + err.message, "error");
     } finally { btn.disabled = false; }
@@ -112,6 +120,9 @@ function tarjeta(ctx, p) {
     art.appendChild(head);
 
     if (p.guion?.concepto) art.appendChild(el("p", "of-prop-concepto", p.guion.concepto));
+    if (Array.isArray(p.progreso) && p.progreso.length) art.appendChild(lineaProgreso(ctx, p));
+    else if (p.estado === "produciendo") art.appendChild(el("p", "of-prop-concepto", "El equipo está arrancando…"));
+    if (p.error && String(p.estado).startsWith("error")) art.appendChild(el("p", "of-prop-error", p.error));
 
     // Vista previa real: el video y el banner ya generados, para verlos antes de aprobar
     if (p.previa?.video) {
@@ -168,7 +179,7 @@ function tarjeta(ctx, p) {
         const plegable = el("details", "of-prop-plegable");
         plegable.append(el("summary", "of-prop-guion-toggle", "Ver guion, captions y textos del banner"), cuerpo);
         art.appendChild(plegable);
-    } else art.appendChild(cuerpo);
+    } else if (p.guion?.escenas?.length || p.banner?.titulo) art.appendChild(cuerpo);   // mientras el equipo redacta, todavía no hay nada que mostrar
 
     // Quién hizo qué
     if (p.agentes && Object.keys(p.agentes).length) {
@@ -221,6 +232,67 @@ function tarjeta(ctx, p) {
     }
     if (acciones.children.length) art.appendChild(acciones);
     return art;
+}
+
+/** Línea de tiempo por agente, igual que en las tareas de equipo: quién, qué paso, con qué modelo, cuánto tardó. */
+function lineaProgreso(ctx, p) {
+    const pasos = p.progreso;
+    const hechos = pasos.filter(x => x.estado === "hecho").length;
+    const activo = pasos.find(x => x.estado === "trabajando");
+    const det = el("details", "of-prop-progreso");
+    det.open = ctx.progresoAbierto.has(p.id) ? ctx.progresoAbierto.get(p.id) : PROGRESO_ABIERTO.has(p.estado);
+    det.addEventListener("toggle", () => ctx.progresoAbierto.set(p.id, det.open));
+
+    const sum = el("summary", "of-prop-progreso-sum");
+    sum.append(el("b", "", "Progreso del equipo"),
+        el("small", "", activo ? `Ahora: ${activo.agente} · ${activo.paso}` : `${hechos} de ${pasos.length} pasos listos`));
+    det.appendChild(sum);
+
+    const barra = el("div", "of-progreso" + (activo ? " is-vivo" : ""));
+    barra.innerHTML = "<i></i>";
+    barra.firstChild.style.width = Math.max(6, Math.round(hechos / pasos.length * 100)) + "%";
+    det.appendChild(barra);
+
+    const ol = el("ol", "of-linea");
+    pasos.forEach(x => {
+        const a = (ctx.agentes || []).find(g => g.id === x.agenteId) || (ctx.agentes || []).find(g => g.nombre === x.agente);
+        const li = el("li", "of-paso of-paso-" + (x.estado || "pendiente"));
+        li.style.setProperty("--c", a?.color || "#94A3B8");
+        const av = document.createElement("canvas"); av.width = av.height = 32; av.className = "of-paso-avatar";
+        if (a) dibujarRetrato(av, a); else pintarIniciales(av, x.agente);
+        const cuerpo = el("div");
+        const h = el("div", "of-paso-head");
+        const est = el("em", "", TXT_PASO[x.estado] || x.estado || "");
+        if (x.modelo) est.textContent += " · " + nombreModelo(ctx, x.modelo);
+        const t = el("em", "of-paso-tiempo");
+        if (x.estado === "trabajando" && x.inicio) { t.dataset.ofDesde = x.inicio; t.textContent = duracion(x.inicio); }
+        else if (x.inicio && x.fin) t.textContent = duracion(x.inicio, x.fin);
+        h.append(el("strong", "", x.agente || x.rol || "?"), est, t);
+        cuerpo.append(h, el("span", "of-paso-tarea", x.paso || ""));
+        if (x.detalle) cuerpo.appendChild(el("p", "", x.detalle));
+        li.append(av, cuerpo);
+        ol.appendChild(li);
+    });
+    det.appendChild(ol);
+    return det;
+}
+function nombreModelo(ctx, id) {
+    const [base, resto] = String(id).split(/\s(.*)/);
+    const m = (ctx.config?.modelos || []).find(x => x.id === base || x.modelo === base);
+    return (m?.nombre || base.split("/").pop()) + (resto ? " " + resto : "");
+}
+function pintarIniciales(canvas, nombre) {
+    const g = canvas.getContext("2d");
+    g.fillStyle = nombre === "GitHub" ? "#24292f" : nombre === "Tú" ? "#b45309" : "#334155";
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.fillStyle = "#fff"; g.font = "bold 14px system-ui"; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText(nombre === "GitHub" ? "GH" : (nombre || "?").slice(0, 2), canvas.width / 2, canvas.height / 2 + 1);
+}
+function duracion(desde, hasta) {
+    const ms = (hasta ? new Date(hasta) : new Date()) - new Date(desde);
+    if (!(ms >= 0)) return "";
+    const s = Math.round(ms / 1000);
+    return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
 }
 
 /* ---------- utilidades ---------- */

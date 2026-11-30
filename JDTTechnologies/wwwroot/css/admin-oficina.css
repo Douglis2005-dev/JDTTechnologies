@@ -280,3 +280,16 @@
 @media (prefers-reduced-motion: reduce) {
     .of-pill-trabajando::before, .of-escribiendo span, .of-progreso i { animation: none !important; }
 }
+
+/* Progreso de cada propuesta en la bandeja */
+.of-prop-progreso { margin: .8rem 0 0; padding: .7rem .85rem; border-radius: 14px; background: rgba(255, 255, 255, .025); border: 1px solid var(--of-linea); }
+.of-prop-progreso-sum { cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .75rem; list-style: none; }
+.of-prop-progreso-sum::-webkit-details-marker { display: none; }
+.of-prop-progreso-sum::before { content: "▸"; color: var(--text-muted); transition: transform .2s; }
+.of-prop-progreso[open] .of-prop-progreso-sum::before { transform: rotate(90deg); }
+.of-prop-progreso-sum small { color: var(--text-muted); font-size: .8rem; }
+.of-progreso.is-vivo i { background-size: 200% 100%; background-image: linear-gradient(90deg, var(--accent-hover), #fde68a, var(--accent-hover)); animation: of-brillo 1.4s linear infinite; }
+.of-paso-tiempo { margin-left: auto; font-variant-numeric: tabular-nums; }
+.of-paso-hecho .of-paso-head em:first-of-type { color: #6ee7b7; }
+.of-paso-error .of-paso-head em:first-of-type { color: #ff8a8a; }
+.of-prop-error { margin: .6rem 0 0; padding: .55rem .75rem; border-radius: 12px; background: rgba(255, 107, 107, .08); border: 1px solid rgba(255, 107, 107, .25); color: #ff9b9b; font-size: .85rem; }

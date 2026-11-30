@@ -17,7 +17,7 @@
  *        body: { modelos: [{ id: "groq:llama-3.3-70b-versatile", limiteDia: 500 }], sistema, mensajes: [{ role, content }], json }
  */
 
-import { producir, validado, aprobar, rechazar, renderListo, previaLista } from "./produccion.js";
+import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion } from "./produccion.js";
 import { firestore } from "./firestore.js";
 
 const PROVEEDORES = {
@@ -29,6 +29,7 @@ const PROVEEDORES = {
 };
 const TIMEOUT_MS = 90000;          // los modelos grandes gratis (Nemotron 3 Ultra) pueden tardar
 const PAUSA_REINTENTO_MS = 6000;
+const LIMITE_CHAT_MS = 75000;      // el chat del admin nunca espera más que esto
 const ES_TEMPORAL = /HTTP (429|500|502|503|504)|tiempo de espera|high demand|overloaded|rate-limited/i;
 const MAX_MENSAJES = 20;
 const MAX_CARACTERES = 24000;
@@ -55,7 +56,8 @@ export async function manejarOficina(request, env, prefijo = "") {
             const usuario = await verificarFirebase(request, env);
 
             if (ruta === "/producir" && request.method === "POST") {
-                return responder(await producir(env, { motivo: "manual: " + usuario.email, forzar: true }));
+                // No se produce aquí: el navegador no espera. El turno de cada 5 min la atiende (worker.js).
+                return responder(await solicitarProduccion(env, usuario.email));
             }
             const accion = ruta.match(/^\/propuestas\/([A-Za-z0-9_-]+)\/(aprobar|rechazar)$/);
             if (accion && request.method === "POST") {
@@ -73,7 +75,7 @@ export async function manejarOficina(request, env, prefijo = "") {
             }
             if (ruta === "/chat" && request.method === "POST") {
                 const body = await request.json();
-                return responder(await chat(body, env));
+                return responder(await chat({ ...body, limiteMs: LIMITE_CHAT_MS }, env));
             }
             return responder({ error: "Ruta no encontrada" }, 404);
         } catch (err) {
@@ -99,7 +101,12 @@ async function chat(body, env) {
 
     const intentos = [];
     const temporales = [];
+    // Tope total opcional (chat del admin): así el navegador siempre recibe respuesta antes de cortar.
+    const fin = body.limiteMs ? Date.now() + body.limiteMs : Infinity;
+    const queda = () => fin - Date.now();
+    const espera = () => Math.max(5000, Math.min(TIMEOUT_MS, queda() - 1500));
     for (const { id, limiteDia } of modelos) {
+        if (queda() < 8000) { intentos.push({ modelo: id, error: "sin tiempo para probarlo" }); continue; }
         const [proveedor, ...resto] = id.split(":");
         const modelo = resto.join(":");
         const cfg = PROVEEDORES[proveedor];
@@ -107,7 +114,7 @@ async function chat(body, env) {
         if (!env[cfg.clave]) { intentos.push({ modelo: id, error: "sin clave configurada" }); continue; }
         if (limiteDia > 0 && (await usoDe(env, id)) >= limiteDia) { intentos.push({ modelo: id, error: "límite diario alcanzado" }); continue; }
         try {
-            const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json);
+            const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json, espera());
             await sumarUso(env, id);
             return { texto, modelo: id, intentos };
         } catch (err) {
@@ -116,11 +123,12 @@ async function chat(body, env) {
         }
     }
     // Saturación pasajera (503, 429 «upstream», tiempo agotado): una segunda vuelta tras una pausa corta.
-    if (temporales.length) {
+    if (temporales.length && queda() > PAUSA_REINTENTO_MS + 15000) {
         await new Promise(r => setTimeout(r, PAUSA_REINTENTO_MS));
         for (const { cfg, id, modelo } of temporales) {
+            if (queda() < 10000) break;
             try {
-                const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json);
+                const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json, espera());
                 await sumarUso(env, id);
                 return { texto, modelo: id, intentos };
             } catch (err) {
@@ -128,14 +136,16 @@ async function chat(body, env) {
             }
         }
     }
-    const e = conEstado("Ningún modelo respondió. " + intentos.map(i => `${i.modelo}: ${i.error}`).join(" · "), 502);
+    const sinTiempo = fin !== Infinity && queda() < 10000;
+    const e = conEstado((sinTiempo ? `Los modelos están saturados o lentos ahora mismo (se agotaron los ${Math.round(body.limiteMs / 1000)} s). Intenta en un momento. Detalle: ` : "Ningún modelo respondió. ")
+        + intentos.map(i => `${i.modelo}: ${i.error}`).join(" · "), sinTiempo ? 504 : 502);
     e.intentos = intentos;
     throw e;
 }
 
-async function llamar(cfg, clave, modelo, sistema, mensajes, json) {
+async function llamar(cfg, clave, modelo, sistema, mensajes, json, timeout = TIMEOUT_MS) {
     if (cfg.tipo === "openai") {
-        const data = await pedir(cfg.url, {
+        const data = await pedir(timeout, cfg.url, {
             Authorization: "Bearer " + clave,
             ...(cfg.url.includes("openrouter") ? { "HTTP-Referer": "https://jdt.technologicsjdt.workers.dev", "X-Title": "JDT Oficina" } : {})
         }, {
@@ -147,7 +157,7 @@ async function llamar(cfg, clave, modelo, sistema, mensajes, json) {
     }
     if (cfg.tipo === "gemini") {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelo)}:generateContent`;
-        const data = await pedir(url, { "x-goog-api-key": clave }, {
+        const data = await pedir(timeout, url, { "x-goog-api-key": clave }, {
             ...(sistema ? { systemInstruction: { parts: [{ text: sistema }] } } : {}),
             contents: mensajes.map(m => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
             ...(json ? { generationConfig: { responseMimeType: "application/json" } } : {})
@@ -155,7 +165,7 @@ async function llamar(cfg, clave, modelo, sistema, mensajes, json) {
         return texto(data?.candidates?.[0]?.content?.parts?.map(p => p.text).join(""));
     }
     if (cfg.tipo === "anthropic") {
-        const data = await pedir("https://api.anthropic.com/v1/messages", {
+        const data = await pedir(timeout, "https://api.anthropic.com/v1/messages", {
             "x-api-key": clave, "anthropic-version": "2023-06-01"
         }, { model: modelo, max_tokens: 2048, ...(sistema ? { system: sistema } : {}), messages: mensajes });
         return texto(data?.content?.filter(b => b.type === "text").map(b => b.text).join(""));
@@ -163,9 +173,9 @@ async function llamar(cfg, clave, modelo, sistema, mensajes, json) {
     throw new Error("tipo de proveedor no soportado");
 }
 
-async function pedir(url, headers, body) {
+async function pedir(timeout, url, headers, body) {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+    const t = setTimeout(() => ctrl.abort(), timeout);
     try {
         const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body), signal: ctrl.signal });
         if (!r.ok) {
