@@ -91,9 +91,9 @@ async function producirAhora(ctx) {
     btn.disabled = true;
     ctx.setMsg(msg, "Enviando la solicitud…");
     try {
-        // El worker solo deja la solicitud; el turno de cada 5 minutos arranca al equipo en segundo plano.
+        // El worker solo deja la solicitud; el turno de cada minuto arranca al equipo en segundo plano.
         const r = await api(ctx, "/producir");
-        ctx.setMsg(msg, r.mensaje || (r.encolado ? "Listo: el equipo empieza en menos de 5 minutos." : "No se pudo encolar."), r.encolado ? "success" : "");
+        ctx.setMsg(msg, r.mensaje || (r.encolado ? "Listo: el equipo empieza en menos de un minuto." : "No se pudo encolar."), r.encolado ? "success" : "");
     } catch (err) {
         ctx.setMsg(msg, "No se pudo producir: " + err.message, "error");
     } finally { btn.disabled = false; }

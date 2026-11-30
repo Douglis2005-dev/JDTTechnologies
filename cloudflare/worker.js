@@ -4,13 +4,13 @@
  *   /api/oficina/*  -> enrutador de modelos (oficina.js), con las claves como secretos del worker
  *   todo lo demás   -> los archivos estáticos del sitio (binding ASSETS), igual que hoy
  *   cron            -> la oficina produce propuestas de Reel + banner (produccion.js)
- *   cron cada 5 min -> vigilante: libera lo colgado y atiende "Producir ahora"
+ *   cron cada minuto -> avanza una etapa de la producción, atiende "Producir ahora" y vigila lo colgado
  */
 import { manejarOficina } from "./oficina.js";
 import { producir, atender } from "./produccion.js";
 
 const PREFIJO_OFICINA = "/api/oficina";
-const CRON_VIGILANTE = "*/5 * * * *";
+const CRON_VIGILANTE = "* * * * *";
 
 export default {
     async fetch(request, env) {
@@ -23,7 +23,7 @@ export default {
 
     // Cron (wrangler.toml [triggers]): el equipo produce una propuesta si hay cupo en la bandeja.
     async scheduled(evento, env, ctx) {
-        // "*/5 * * * *": vigilante + solicitudes de "Producir ahora". El resto: producción programada.
+        // "* * * * *": una etapa por turno + solicitudes de "Producir ahora" + vigilante. El resto: abre la producción programada.
         const tarea = evento.cron === CRON_VIGILANTE
             ? atender(env).then(r => console.log("[oficina] turno:", JSON.stringify(r)))
             : producir(env, { motivo: "cron " + evento.cron }).then(r => console.log("[oficina] producción:", JSON.stringify(r)));

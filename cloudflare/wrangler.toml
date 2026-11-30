@@ -16,7 +16,7 @@ run_worker_first = ["/api/*"]
 # La oficina produce sola: cada 3 horas, de 6 a. m. a 9 p. m. de Bogotá (11:00-02:00 UTC).
 # Si ya hay 6 propuestas esperando o se llegó al máximo del día, no hace nada.
 [triggers]
-crons = ["7 11,14,17,20,23,2 * * *", "*/5 * * * *"]
+crons = ["7 11,14,17,20,23,2 * * *", "* * * * *"]
 
 [vars]
 FIREBASE_PROJECT_ID = "jdttechnologics"

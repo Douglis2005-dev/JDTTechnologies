@@ -76,13 +76,18 @@ banner. Al aprobar, esos mismos archivos pasan a `main` (no se vuelve a renderiz
 Al rechazar, tu motivo queda como lección para las siguientes. Las vistas previas se borran a los 14 días.
 
 Topes (opcionales, en Firestore `Oficina/config` → campo `produccion`):
-`{ "activa": true, "maxPendientes": 6, "maxPorDia": 6 }`. «Producir ahora» en la bandeja ignora los topes, pero no espera: deja una solicitud en `Oficina/produccion.solicitud`
-y el turno de cada 5 minutos (`*/5 * * * *`) la atiende en segundo plano.
+`{ "activa": true, "maxPendientes": 6, "maxPorDia": 6 }`. «Producir ahora» en la bandeja ignora los topes, pero no espera: deja una solicitud en `Oficina/produccion.solicitud`.
 
-Ese mismo turno es el vigilante: nunca corren dos producciones a la vez (`Oficina/produccion.enCurso`); una propuesta
-«produciendo» sin avanzar 15 minutos, o en GitHub (validando, previsualizando, publicando) sin respuesta en 45, pasa a
-error con el motivo; y los agentes que quedaron «trabajando» vuelven a «libre». Cada propuesta guarda `progreso`
-(agente, paso, modelo, tiempos y resultado) y la bandeja lo muestra como línea de tiempo. El chat corta a los 75 s.
+La producción va por etapas para no pasar el límite de peticiones del plan gratis (≈50 por ejecución): el cron de cada
+minuto (`* * * * *`) hace UNA etapa y la guarda en la propuesta (`etapa`, `trabajo`): investigar → planear → guion →
+banner → revisar → corregir_guion / corregir_banner (máx. 2 vueltas) → validar en GitHub. Si ningún modelo responde,
+la etapa se repite en el siguiente turno (máx. 2 reintentos). Una propuesta tarda unos 6 a 10 minutos.
+
+Cada 5 minutos corre además el vigilante: nunca hay dos producciones a la vez (`Oficina/produccion.enCurso`); una
+propuesta «produciendo» sin avanzar 15 minutos, o en GitHub (validando, previsualizando, publicando) sin respuesta en 45,
+pasa a error con el motivo; los agentes que quedaron «trabajando» (o con error de hace más de 30 min) vuelven a «libre».
+Cada propuesta guarda `progreso` (agente, paso, modelo, tiempos y resultado) y la bandeja lo muestra como línea de
+tiempo. El chat corta a los 75 s.
 
 ### Secretos del worker `jdt` (Cloudflare → jdt → Configuración → Variables y secretos)
 
