@@ -38,30 +38,44 @@ const ESTADOS = {
 
 const MODELOS_BASE = [
     { id: "gemini:gemini-3.8-flash", nombre: "Gemini 3.8 Flash", limiteDia: 200 },
-    { id: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", nombre: "Nemotron 3 Ultra (gratis)", limiteDia: 50 },
-    { id: "groq:llama-3.3-70b-versatile", nombre: "Groq · Llama 3.3 70B (gratis)", limiteDia: 500 },
-    { id: "openrouter:openrouter/free", nombre: "OpenRouter · router gratis", limiteDia: 50 },
-    { id: "anthropic:claude-sonnet-5-5", nombre: "Claude Sonnet (pago, opcional)", limiteDia: 0 }
+    { id: "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", nombre: "Nemotron 3 Ultra", limiteDia: 25 },
+    { id: "openrouter:google/gemma-4-31b-it:free", nombre: "Gemma 4 31B", limiteDia: 15 },
+    { id: "openrouter:google/gemma-4-26b-a4b-it:free", nombre: "Gemma 4 26B", limiteDia: 10 },
+    { id: "groq:openai/gpt-oss-120b", nombre: "GPT-OSS 120B (Groq)", limiteDia: 300 },
+    { id: "groq:openai/gpt-oss-20b", nombre: "GPT-OSS 20B (Groq)", limiteDia: 300 }
 ];
+
+// Cadena recomendada por agente (2026-11-29): cada uno con el modelo que mejor hace su tarea y dos respaldos.
+const G = "gemini:gemini-3.8-flash", NEMO = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+    GEMMA31 = "openrouter:google/gemma-4-31b-it:free", GEMMA26 = "openrouter:google/gemma-4-26b-a4b-it:free",
+    OSS120 = "groq:openai/gpt-oss-120b", OSS20 = "groq:openai/gpt-oss-20b";
+const CADENAS = {
+    jefe: [G, NEMO, OSS120],
+    investigador: [OSS120, NEMO, G],
+    guionista: [G, GEMMA31, NEMO],
+    disenador: [GEMMA26, G, OSS20],
+    prospector: [OSS120, G],
+    revisor: [NEMO, G, OSS120]
+};
 
 const EQUIPO_BASE = [
     { id: "jefe", nombre: "Dana", rol: "Jefa de proyecto", esJefe: true, color: "#FACC15", piel: 1,
-      modelos: ["gemini:gemini-3.8-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "openrouter:openrouter/free"],
+      modelos: CADENAS.jefe,
       prompt: "Eres la jefa de proyecto de JDT TECHNOLOGICS (software a medida, web, apps móviles y automatizaciones en Bogotá). Divides objetivos en tareas claras y las repartes al agente correcto. Respondes en español, corto y directo." },
     { id: "investigador", nombre: "Leo", rol: "Investigador de tendencias", color: "#60a5fa", piel: 2,
-      modelos: ["groq:llama-3.3-70b-versatile", "openrouter:openrouter/free", "gemini:gemini-3.8-flash"],
+      modelos: CADENAS.investigador,
       prompt: "Investigas tendencias de tecnología y de contenido para negocios. Entregas hallazgos concretos en viñetas, sin inventar cifras." },
     { id: "guionista", nombre: "Sofi", rol: "Guionista de Reels", color: "#f472b6", piel: 0,
-      modelos: ["gemini:gemini-3.8-flash", "openrouter:openrouter/free"],
+      modelos: CADENAS.guionista,
       prompt: "Escribes guiones de Reels de 20 a 30 s para JDT: gancho en 2 s, valor práctico, cierre con «Hablemos de tu proyecto» y @technologicsjdt." },
     { id: "disenador", nombre: "Mateo", rol: "Diseñador de banners", color: "#a78bfa", piel: 1,
-      modelos: ["openrouter:openrouter/free", "groq:llama-3.3-70b-versatile"],
+      modelos: CADENAS.disenador,
       prompt: "Propones banners para Instagram con la paleta JDT (azul marino, dorado, blanco): título gancho de máx. 10 palabras y 3 consejos de máx. 32 caracteres." },
     { id: "prospector", nombre: "Vale", rol: "Prospección de clientes", color: "#34d399", piel: 2,
-      modelos: ["groq:llama-3.3-70b-versatile", "gemini:gemini-3.8-flash"],
+      modelos: CADENAS.prospector,
       prompt: "Redactas mensajes de primer contacto por WhatsApp para negocios de Bogotá ofreciendo un sistema a la medida. Tono cercano, máximo 4 líneas, sin prometer precios." },
     { id: "revisor", nombre: "Tomás", rol: "Revisor de calidad", color: "#fb923c", piel: 0,
-      modelos: ["gemini:gemini-3.8-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:llama-3.3-70b-versatile"],
+      modelos: CADENAS.revisor,
       prompt: "Revisas lo que entregan los demás: calificas de 1 a 10 y das máximo 3 correcciones concretas." }
 ];
 
@@ -631,6 +645,18 @@ async function guardarConfigUI(ctx) {
     } catch (err) { ctx.setMsg($("ofcMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
 }
 
+/** Pone el catálogo recomendado y la cadena recomendada en los agentes del equipo base. */
+async function aplicarRecomendados(ctx) {
+    const $ = ctx.$;
+    $("ofcModelos").value = MODELOS_BASE.map(m => `${m.id} | ${m.nombre} | ${m.limiteDia}`).join("\n");
+    try {
+        await guardarConfig(ctx, { endpoint: $("ofcEndpoint").value.trim() || ENDPOINT_BASE, modelos: MODELOS_BASE });
+        const cambiados = [];
+        for (const a of ctx.agentes) if (CADENAS[a.id]) { await guardarAgente(ctx, a.id, { modelos: CADENAS[a.id] }); cambiados.push(a.nombre); }
+        ctx.setMsg($("ofcMsg"), "Listo: catálogo recomendado" + (cambiados.length ? " y modelos de " + cambiados.join(", ") : "") + ".", "success");
+    } catch (err) { ctx.setMsg($("ofcMsg"), "No se pudo aplicar: " + (err.code || err.message), "error"); }
+}
+
 async function probarEnrutador(ctx) {
     const $ = ctx.$;
     const url = $("ofcEndpoint").value.trim() || ENDPOINT_BASE;
@@ -683,6 +709,7 @@ function wireUI(ctx) {
     $("ofcCerrar").addEventListener("click", () => dlgC.close());
     $("ofcCancelar").addEventListener("click", () => dlgC.close());
     $("ofcProbar").addEventListener("click", () => probarEnrutador(ctx));
+    $("ofcRecomendados").addEventListener("click", () => aplicarRecomendados(ctx));
 }
 
 function refrescar(ctx) {

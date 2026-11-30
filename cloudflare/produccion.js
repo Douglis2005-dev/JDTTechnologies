@@ -23,8 +23,7 @@ const MAX_REPARACIONES = 3;
 const MODELOS_RESPALDO = [
     "gemini:gemini-3.8-flash",
     "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
-    "groq:llama-3.3-70b-versatile",
-    "openrouter:openrouter/free"
+    "groq:openai/gpt-oss-120b"
 ];
 
 const MEZCLA = {
