@@ -29,6 +29,32 @@ const PROGRESO_ABIERTO = new Set(["produciendo", "validando", "previsualizando",
 const TXT_PASO = { trabajando: "trabajando", hecho: "listo", error: "falló" };
 const TIPOS = { util: "Útil · se guarda", detras: "Detrás de cámaras", venta: "Venta directa" };
 
+// Estado real de la bandeja en texto plano, para el prompt del chat: así los agentes cuentan lo que de verdad pasa
+// y no se inventan proyectos. Solo lo que está en Firestore (Propuestas): hoy en detalle y un resumen de antes.
+export function resumenBandeja(ctx) {
+    const lista = ctx.propuestas;
+    if (!Array.isArray(lista)) return "No se pudo leer la bandeja de aprobación.";
+    if (!lista.length) return "La bandeja de aprobación está vacía: no hay propuestas registradas.";
+    const hoy = new Date().toLocaleDateString("es-CO", { timeZone: "America/Bogota" });
+    const dia = (v) => { const d = v?.toDate ? v.toDate() : new Date(v); return isNaN(d) ? "" : d.toLocaleDateString("es-CO", { timeZone: "America/Bogota" }); };
+    const linea = (p) => {
+        const partes = [fecha(p.creadaEn), TIPOS[p.tipo] || p.tipo, `«${p.tema?.titulo || "tema aún sin elegir"}»`,
+            (ESTADOS[p.estado]?.txt || p.estado || "").toLowerCase()];
+        if (p.nota) partes.push(`nota del revisor ${p.nota}/10`);
+        if (p.estado === "produciendo" && p.etapa) partes.push(`etapa: ${p.etapa}`);
+        if (/error|descartada/.test(p.estado || "") && p.error) partes.push(`error: ${String(p.error).slice(0, 120)}`);
+        return "- " + partes.filter(Boolean).join(" · ");
+    };
+    const deHoy = lista.filter(p => dia(p.creadaEn) === hoy);
+    const cuenta = (est) => lista.filter(p => p.estado === est).length;
+    const out = [deHoy.length ? `Propuestas creadas hoy (${deHoy.length}):` : "Hoy todavía no se ha creado ninguna propuesta."];
+    deHoy.slice(0, 8).forEach(p => out.push(linea(p)));
+    const antes = lista.filter(p => dia(p.creadaEn) !== hoy).slice(0, 4);
+    if (antes.length) { out.push("Últimas propuestas de días anteriores:"); antes.forEach(p => out.push(linea(p))); }
+    out.push(`En las últimas ${lista.length}: ${cuenta("pendiente")} esperan aprobación, ${cuenta("publicada")} publicadas, ${cuenta("rechazada")} rechazadas, ${lista.filter(p => /error|descartada/.test(p.estado || "")).length} con error.`);
+    return out.join("\n");
+}
+
 export function iniciarBandeja(ctx) {
     const $ = ctx.$;
     const lista = $("ofBandeja");
@@ -66,6 +92,7 @@ export function iniciarBandeja(ctx) {
     const q = query(collection(ctx.db, "Propuestas"), orderBy("creadaEn", "desc"), limit(30));
     const unsub = onSnapshot(q, (snap) => {
         propuestas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        ctx.propuestas = propuestas;   // el chat la usa para contar el estado real (resumenBandeja)
         pintar();
     }, (err) => {
         $("ofBandejaVacio").hidden = false;

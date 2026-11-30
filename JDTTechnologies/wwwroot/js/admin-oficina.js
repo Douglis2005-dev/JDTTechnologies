@@ -22,7 +22,7 @@ import {
     onSnapshot, query, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { crearEscena, dibujarRetrato, VESTUARIO } from "./admin-oficina-escena.js";
-import { iniciarBandeja } from "./admin-oficina-bandeja.js";
+import { iniciarBandeja, resumenBandeja } from "./admin-oficina-bandeja.js";
 
 const COL_AGENTES = "Agentes";
 const COL_TAREAS = "OficinaTareas";
@@ -63,7 +63,8 @@ const REGLAS_OFICINA = `REGLAS DE LA OFICINA (obligatorias):
 - Solo puedes responder con texto en este chat. NO puedes subir, guardar, enviar ni publicar nada: no tienes acceso a Google Drive, correo, WhatsApp, Instagram, GitHub, Figma ni a ningún archivo o sistema.
 - Nunca digas que subiste, guardaste, enviaste, programaste o publicaste algo. Si te piden eso, explica que no puedes y entrega el texto listo para que el dueño lo use.
 - Los Reels y banners de JDT los arma el equipo en la Bandeja de aprobación; cuando el dueño aprueba, GitHub Actions genera el video y lo sube al repositorio jdt-contenido. Google Drive ya no se usa.
-- No inventes cifras, clientes, casos ni enlaces.`;
+- No inventes cifras, clientes, casos ni enlaces.
+- Si te preguntan cómo va el trabajo, qué hizo el equipo o en qué está alguien, responde SOLO con lo que dice «ESTADO REAL DE LA OFICINA». Lo que no aparezca ahí no pasó o no lo sabes: dilo así. Nunca inventes proyectos, desarrollos, clientes, reuniones ni avances.`;
 
 const EQUIPO_BASE = [
     { id: "jefe", nombre: "Dana", rol: "Jefa de proyecto", esJefe: true, color: "#FACC15", piel: 1,
@@ -224,13 +225,30 @@ async function llamarModelo(ctx, agente, mensajes, { json = false } = {}) {
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
         body: JSON.stringify({
             modelos: cadena.map(id => ({ id, limiteDia: limites[id] || 0 })),
-            sistema: `${agente.prompt || ""}\n\n${REGLAS_OFICINA}`.trim(),
+            sistema: `${agente.prompt || ""}\n\n${REGLAS_OFICINA}\n\n${estadoReal(ctx, agente)}`.trim(),
             mensajes, json
         })
     }), 90000);
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
     return data; // { texto, modelo, intentos }
+}
+
+// Lo que de verdad pasa en la oficina, armado con los datos que el panel ya tiene cargados (sin lecturas extra).
+// Va en cada llamada para que el agente no rellene con proyectos inventados.
+function estadoReal(ctx, agente) {
+    const ahora = new Date().toLocaleString("es-CO", { timeZone: "America/Bogota", weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" });
+    const equipo = (ctx.agentes || []).map(a => `- ${a.nombre}${a.id === agente.id ? " (tú)" : ""}, ${a.rol}: ${a.estado || "libre"}${a.burbuja ? ` («${recortar(a.burbuja, 60)}»)` : ""}`);
+    const tareas = (ctx.tareas || []).slice(0, 5).map(t => {
+        const plan = t.plan || [];
+        return `- «${recortar(t.objetivo || "", 80)}»: ${t.estado || "?"}${plan.length ? `, ${plan.filter(p => p.estado === "hecho").length} de ${plan.length} pasos` : ""}`;
+    });
+    return [`ESTADO REAL DE LA OFICINA (${ahora}, hora de Bogotá). Es lo único que sabes del trabajo del equipo:`,
+        textoHorario(horario(ctx)),
+        "Equipo ahora:", ...equipo,
+        "Bandeja de aprobación (Reels y banners):", resumenBandeja(ctx),
+        tareas.length ? "Tareas de equipo recientes:" : "No hay tareas de equipo registradas.", ...tareas
+    ].join("\n").slice(0, 4000);
 }
 
 function respuestaDemo(agente, mensajes, json) {
@@ -498,6 +516,7 @@ async function cargarTareas(ctx) {
     try {
         const snap = await ctx.withTimeout(getDocs(query(collection(ctx.db, COL_TAREAS), orderBy("creadoEn", "desc"), limit(8))));
         lista.innerHTML = "";
+        ctx.tareas = snap.docs.map(d => d.data());   // el chat las usa en estadoReal()
         snap.docs.forEach(d => lista.appendChild(nodoTarea(ctx, d.data(), false)));
         ctx.$("ofTareasVacio").hidden = snap.size > 0;
     } catch (err) { console.warn("[oficina] tareas:", err.code || err.message); }
