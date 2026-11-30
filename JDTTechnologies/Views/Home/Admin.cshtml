@@ -178,10 +178,24 @@
                     <label class="adm-field"><span>Nombre</span><input type="text" id="ofaNombre" required maxlength="24"></label>
                     <label class="adm-field"><span>Rol</span><input type="text" id="ofaRol" maxlength="60" placeholder="Guionista, investigador…"></label>
                     <label class="adm-field adm-field-full"><span>Instrucciones (prompt del sistema)</span><textarea id="ofaPrompt" rows="4" maxlength="4000"></textarea></label>
-                    <label class="adm-field"><span>Color de la camisa</span><input type="color" id="ofaColor" value="#60a5fa"></label>
-                    <label class="adm-field"><span>Tono de piel</span>
-                        <select id="ofaPiel"><option value="0">Claro</option><option value="1">Medio</option><option value="2">Oscuro</option></select>
-                    </label>
+                    <!-- Apariencia: se dibuja en vivo con el mismo pixel art de la oficina -->
+                    <div class="of-vestuario adm-field-full">
+                        <div class="of-vestuario-vista">
+                            <canvas id="ofaVista" width="128" height="128" aria-label="Vista previa del agente"></canvas>
+                            <button type="button" class="adm-btn adm-btn-ghost" id="ofaAzar">Al azar</button>
+                        </div>
+                        <div class="of-vestuario-campos">
+                            <label class="adm-field"><span>Tono de piel</span><select id="ofaPiel"></select></label>
+                            <label class="adm-field"><span>Peinado</span><select id="ofaPeinado"></select></label>
+                            <label class="adm-field"><span>Color del pelo</span><input type="color" id="ofaPelo" value="#4a2a17"></label>
+                            <label class="adm-field"><span>Prenda</span><select id="ofaPrenda"></select></label>
+                            <label class="adm-field"><span>Color principal</span><input type="color" id="ofaColor" value="#60a5fa"></label>
+                            <label class="adm-field"><span>Color secundario <small>(saco, chaqueta, gorra, corbata)</small></span><input type="color" id="ofaColor2" value="#1e293b"></label>
+                            <label class="adm-field"><span>Pantalón</span><input type="color" id="ofaPantalon" value="#1e293b"></label>
+                            <label class="adm-field"><span>Zapatos</span><input type="color" id="ofaZapatos" value="#0a0e27"></label>
+                            <fieldset class="adm-field adm-field-full of-accesorios"><legend>Accesorios</legend><div id="ofaAccesorios"></div></fieldset>
+                        </div>
+                    </div>
                     <label class="adm-field adm-field-check"><input type="checkbox" id="ofaJefe"><span>Es el jefe (reparte las tareas de equipo)</span></label>
                     <label class="adm-field adm-field-check"><input type="checkbox" id="ofaActivo" checked><span>Activo en la oficina</span></label>
                 </div>
@@ -193,6 +207,32 @@
                     <button type="button" class="adm-btn adm-btn-ghost of-peligro" id="ofaBorrar">Quitar agente</button>
                     <button type="button" class="adm-btn adm-btn-ghost" id="ofaCancelar">Cancelar</button>
                     <button type="submit" class="adm-btn adm-btn-primary">Guardar</button>
+                </div>
+            </form>
+        </dialog>
+
+        <!-- Modal: horario de producción (Firestore Oficina/config.produccion; lo lee el worker cada hora) -->
+        <dialog id="oficinaHorarioDialog" class="adm-dialog adm-dialog-wide">
+            <form id="ofhForm" method="dialog">
+                <div class="adm-dialog-head">
+                    <h2>Horario del equipo</h2>
+                    <button type="button" class="adm-close" id="ofhCerrar" aria-label="Cerrar">×</button>
+                </div>
+                <label class="adm-field adm-field-check"><input type="checkbox" id="ofhActiva"><span>Producción automática activa</span></label>
+                <h3 class="adm-subtitle">Horas en que arranca (hora de Bogotá)</h3>
+                <div class="of-horas" id="ofhHoras"></div>
+                <h3 class="adm-subtitle">Días</h3>
+                <div class="of-dias" id="ofhDias"></div>
+                <div class="adm-form-grid">
+                    <label class="adm-field"><span>Máximo de propuestas por día</span><input type="number" id="ofhMaxDia" min="1" max="24"></label>
+                    <label class="adm-field"><span>No producir si hay esperando tu aprobación</span><input type="number" id="ofhMaxPend" min="1" max="30"></label>
+                </div>
+                <p class="of-horario-resumen" id="ofhResumen"></p>
+                <p class="adm-hint">Cada propuesta tarda unos 15 a 20 minutos. El cambio aplica desde la siguiente hora; no hay que desplegar nada. «Producir ahora» no depende de este horario.</p>
+                <p class="adm-msg" id="ofhMsg" role="alert"></p>
+                <div class="adm-dialog-actions">
+                    <button type="button" class="adm-btn adm-btn-ghost" id="ofhCancelar">Cancelar</button>
+                    <button type="submit" class="adm-btn adm-btn-primary">Guardar horario</button>
                 </div>
             </form>
         </dialog>
@@ -567,6 +607,7 @@
                         <p class="adm-muted">Tu equipo de IA trabajando en vivo. Haz clic en alguien para hablarle o dale un objetivo a todo el equipo.</p>
                     </div>
                     <div class="of-head-actions">
+                        <button type="button" class="adm-btn adm-btn-ghost" id="oficinaHorarioBtn" data-perm="oficina_editar">Horario</button>
                         <button type="button" class="adm-btn adm-btn-ghost" id="oficinaConfigBtn" data-perm="oficina_editar">Modelos</button>
                         <button type="button" class="adm-btn adm-btn-ghost" id="oficinaNuevoBtn" data-perm="oficina_editar">Nuevo agente</button>
                         <button type="button" class="adm-btn adm-btn-primary" id="oficinaSeedBtn" hidden>Crear equipo base</button>
@@ -629,7 +670,7 @@
                     <div class="of-bandeja-top">
                         <div>
                             <h2>Bandeja de aprobación <span class="of-contador" id="ofBandejaPend" hidden>0</span></h2>
-                            <small>El equipo produce solo cada 3 horas (6 a. m. a 9 p. m.). Apruebas y se publica en el repositorio.</small>
+                            <small><span id="ofBandejaHorario">El equipo produce solo según el horario.</span> Apruebas y se publica en el repositorio.</small>
                         </div>
                         <div class="of-bandeja-acciones">
                             <div class="of-filtros" role="group" aria-label="Filtrar propuestas">

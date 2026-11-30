@@ -22,7 +22,7 @@ const C = {
     verde: "#34d399", verde2: "#10b981", maceta: "#9a6a3a",
     rojo: "#ff6b6b", azul: "#60a5fa", sofa: "#1d4ed8", sofa2: "#1e3a8a",
     pelo: ["#1f1410", "#4a2a17", "#111827", "#7c4a1e"],
-    piel: ["#f1c7a5", "#c68c5f", "#8d5a3b"],
+    piel: ["#f6d4b8", "#f1c7a5", "#d9a074", "#c68c5f", "#8d5a3b", "#5e3a26"],
     pantalon: ["#1e293b", "#27324f", "#3f2f22"]
 };
 
@@ -121,15 +121,32 @@ export function hash(s) {
     for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
     return h;
 }
+/* Opciones de vestuario que se pueden elegir en el editor de agentes (Firestore: Agentes/{id}).
+   Todo es opcional: lo que no esté definido sale del nombre del agente, como antes. */
+export const VESTUARIO = {
+    piel: ["Muy claro", "Claro", "Trigueño", "Medio", "Moreno", "Oscuro"],
+    peinado: { corto: "Corto", largo: "Largo", mono: "Moño", crespo: "Crespo", rapado: "Rapado", calvo: "Calvo" },
+    prenda: { camisa: "Camisa", camiseta: "Camiseta", buzo: "Buzo con capota", saco: "Saco (blazer)", chaqueta: "Chaqueta abierta" },
+    accesorios: { lentes: "Lentes", audifonos: "Audífonos", gorra: "Gorra", corbata: "Corbata", barba: "Barba" }
+};
+const PEINADOS = ["corto", "largo", "mono", "rapado"];
+
 function apariencia(a) {
     const h = hash(a.id || a.nombre);
+    // Piel: los agentes viejos guardan 0..2 sobre la paleta de 3; se mapean a la de 6.
+    const piel = a.piel == null ? [1, 3, 4][h % 3] : (a.pielV2 ? a.piel : [1, 3, 4][a.piel] ?? a.piel);
+    const acc = Array.isArray(a.accesorios) ? a.accesorios
+        : [((h >> 7) % 5) === 0 && "lentes", a.esJefe && "corbata"].filter(Boolean);
     return {
-        piel: C.piel[(a.piel ?? h) % 3],
-        pelo: C.pelo[h % C.pelo.length],
-        estilo: (h >> 3) % 4,                  // 0 corto, 1 largo, 2 moño, 3 rapado con gorra
-        pantalon: C.pantalon[(h >> 5) % C.pantalon.length],
+        piel: C.piel[Math.max(0, Math.min(C.piel.length - 1, piel))],
+        pelo: a.pelo || C.pelo[h % C.pelo.length],
+        peinado: a.peinado || PEINADOS[(h >> 3) % 4],
+        pantalon: a.pantalon || C.pantalon[(h >> 5) % C.pantalon.length],
+        zapatos: a.zapatos || C.oscuro,
+        prenda: a.prenda || "camisa",
         camisa: a.color || C.oro,
-        lentes: ((h >> 7) % 5) === 0
+        color2: a.color2 || "#1e293b",
+        acc: new Set(acc)
     };
 }
 
@@ -140,59 +157,74 @@ export function dibujarPersona(g, x, y, a, { vista = "frente", postura = "pie", 
     const R = (px, py, w, h, c) => partes.push([x + px, y + py, w, h, c]);
     const sentado = postura === "sentado";
     const dy = sentado ? 3 : 0;
-    // Piernas
+    // Piernas y zapatos
     if (!sentado) {
         R(-3, -5, 3, 4 - paso, ap.pantalon); R(1, -5, 3, 4 + paso - 1, ap.pantalon);
-        R(-3, -1 - paso, 3, 1, C.oscuro); R(1, -2 + paso, 3, 1, C.oscuro);
+        R(-3, -1 - paso, 3, 1, ap.zapatos); R(1, -2 + paso, 3, 1, ap.zapatos);
     } else if (vista === "frente") {
-        R(-3, -4, 7, 2, ap.pantalon); R(-3, -2, 2, 1, C.oscuro); R(2, -2, 2, 1, C.oscuro);
+        R(-3, -4, 7, 2, ap.pantalon); R(-3, -2, 2, 1, ap.zapatos); R(2, -2, 2, 1, ap.zapatos);
     }
-    // Torso y brazos
-    R(-4, -12 + dy, 9, 7, ap.camisa);
-    R(-5, -11 + dy, 1, 5, ap.camisa); R(5, -11 + dy, 1, 5, ap.camisa);
-    if (vista === "frente") {
-        R(-1, -12 + dy, 3, 1, C.blanco);                              // cuello
-        if (a.esJefe) R(0, -11 + dy, 1, 4, C.oro);                   // corbata dorada del jefe
-        R(-5, -6 + dy, 1, 1, ap.piel); R(5, -6 + dy, 1, 1, ap.piel);  // manos
+    // Torso y brazos según la prenda
+    const ty = -12 + dy, frente = vista === "frente";
+    const abierta = ap.prenda === "saco" || ap.prenda === "chaqueta";
+    const exterior = abierta ? ap.color2 : ap.camisa;
+    R(-4, ty, 9, 7, exterior);
+    R(-5, ty + 1, 1, 5, exterior); R(5, ty + 1, 1, 5, exterior);
+    if (ap.prenda === "buzo") {
+        R(-4, ty - 1, 9, 2, ap.camisa);                              // capota sobre los hombros
+        if (frente) { R(-2, ty + 4, 5, 2, "rgba(0,0,0,.22)"); R(-1, ty + 1, 1, 2, C.blanco); R(1, ty + 1, 1, 2, C.blanco); }
+    }
+    if (frente) {
+        if (ap.prenda === "camisa") R(-1, ty, 3, 1, C.blanco);                       // cuello
+        if (ap.prenda === "camiseta") R(-1, ty, 3, 1, ap.piel);                      // cuello redondo
+        if (ap.prenda === "saco") { R(-1, ty, 3, 6, ap.camisa); R(-1, ty, 3, 1, C.blanco); R(-2, ty, 1, 3, ap.color2); R(2, ty, 1, 3, ap.color2); }
+        if (ap.prenda === "chaqueta") { R(-1, ty, 3, 7, ap.camisa); R(0, ty + 1, 1, 6, "rgba(255,255,255,.35)"); }
+        if (ap.acc.has("corbata")) R(0, ty + 1, 1, 4, a.esJefe ? C.oro : ap.color2 === ap.camisa ? C.oscuro : ap.color2);
+        R(-5, ty + 6, 1, 1, ap.piel); R(5, ty + 6, 1, 1, ap.piel);   // manos
     } else if (tecleando) {
-        R(-5, -12 + dy, 1, 2, ap.piel); R(5, -12 + dy, 1, 2, ap.piel);
+        R(-5, ty, 1, 2, ap.piel); R(5, ty, 1, 2, ap.piel);
     }
     // Cabeza
     const hy = -19 + dy;
     R(-3, hy, 7, 7, ap.piel);
-    if (vista === "frente") {
+    if (frente) {
         if (!parpadeo) { R(-2, hy + 3, 1, 2, C.oscuro); R(2, hy + 3, 1, 2, C.oscuro); }
         else { R(-2, hy + 4, 1, 1, C.oscuro); R(2, hy + 4, 1, 1, C.oscuro); }
         R(0, hy + 6, 1, 1, "#b0705a");
-        if (ap.lentes) { R(-3, hy + 3, 3, 1, C.metal); R(1, hy + 3, 3, 1, C.metal); }
+        if (ap.acc.has("barba")) { R(-3, hy + 5, 7, 2, ap.pelo); R(-1, hy + 5, 3, 1, ap.piel); R(0, hy + 6, 1, 1, "#b0705a"); }
+        if (ap.acc.has("lentes")) { R(-3, hy + 3, 3, 1, C.metal); R(1, hy + 3, 3, 1, C.metal); }
     }
     // Pelo
-    const pelo = ap.pelo;
-    if (vista === "espalda") R(-3, hy, 7, 6, pelo);
-    if (ap.estilo === 0) { R(-3, hy - 1, 7, 3, pelo); R(-4, hy, 1, 3, pelo); R(4, hy, 1, 2, pelo); }
-    if (ap.estilo === 1) { R(-3, hy - 1, 7, 3, pelo); R(-4, hy, 1, 7, pelo); R(4, hy, 1, 7, pelo); if (vista === "espalda") R(-3, hy + 6, 7, 2, pelo); }
-    if (ap.estilo === 2) { R(-3, hy - 1, 7, 3, pelo); R(-1, hy - 3, 3, 2, pelo); R(-4, hy, 1, 3, pelo); R(4, hy, 1, 3, pelo); }
-    if (ap.estilo === 3) { R(-4, hy - 1, 9, 3, ap.camisa); R(vista === "frente" ? 3 : -5, hy + 1, 3, 1, ap.camisa); R(-3, hy + 2, 1, 2, pelo); R(3, hy + 2, 1, 2, pelo); }
+    const pelo = ap.pelo, pz = ap.peinado;
+    if (vista === "espalda" && pz !== "calvo" && pz !== "rapado") R(-3, hy, 7, 6, pelo);
+    if (pz === "corto") { R(-3, hy - 1, 7, 3, pelo); R(-4, hy, 1, 3, pelo); R(4, hy, 1, 2, pelo); }
+    if (pz === "largo") { R(-3, hy - 1, 7, 3, pelo); R(-4, hy, 1, 7, pelo); R(4, hy, 1, 7, pelo); if (!frente) R(-3, hy + 6, 7, 2, pelo); }
+    if (pz === "mono") { R(-3, hy - 1, 7, 3, pelo); R(-1, hy - 3, 3, 2, pelo); R(-4, hy, 1, 3, pelo); R(4, hy, 1, 3, pelo); }
+    if (pz === "crespo") { R(-4, hy - 2, 9, 4, pelo); R(-5, hy - 1, 1, 4, pelo); R(5, hy - 1, 1, 4, pelo); R(-3, hy - 3, 7, 1, pelo); }
+    if (pz === "rapado") { R(-3, hy - 1, 7, 1, pelo); if (!frente) R(-3, hy, 7, 3, pelo); }
+    if (ap.acc.has("gorra")) { R(-4, hy - 2, 9, 3, ap.color2 === "#1e293b" ? ap.camisa : ap.color2); R(frente ? 3 : -6, hy, 4, 1, ap.color2 === "#1e293b" ? ap.camisa : ap.color2); }
+    if (ap.acc.has("audifonos")) { R(-4, hy - 2, 9, 1, C.oscuro); R(-5, hy + 2, 2, 3, C.oscuro); R(4, hy + 2, 2, 3, C.oscuro); R(-5, hy + 3, 1, 1, ap.camisa); R(5, hy + 3, 1, 1, ap.camisa); }
 
     // Contorno y luego relleno
     g.fillStyle = "rgba(4,6,20,.85)";
     for (const [px, py, w, h] of partes) g.fillRect(px - 1, py - 1, w + 2, h + 2);
     for (const [px, py, w, h, c] of partes) { g.fillStyle = c; g.fillRect(px, py, w, h); }
     // Brillo sutil del pelo
-    g.fillStyle = "rgba(255,255,255,.12)"; g.fillRect(x - 2, y + hy - (ap.estilo === 2 ? 3 : 1), 3, 1);
+    if (pz !== "calvo" && !ap.acc.has("gorra")) { g.fillStyle = "rgba(255,255,255,.12)"; g.fillRect(x - 2, y + hy - (pz === "mono" ? 3 : pz === "crespo" ? 3 : 1), 3, 1); }
 }
 
-/* Retrato para tarjetas y chat (canvas pequeño, cuadrado) */
-export function dibujarRetrato(canvas, a) {
+/* Retrato para tarjetas y chat (canvas pequeño, cuadrado). Con cuerpo: true, de cuerpo entero (editor de vestuario). */
+export function dibujarRetrato(canvas, a, { cuerpo = false } = {}) {
     const g = canvas.getContext("2d");
-    const s = Math.max(1, Math.floor(canvas.width / 16));
+    const s = Math.max(1, Math.floor(canvas.width / (cuerpo ? 28 : 16)));
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, canvas.width, canvas.height);
     g.fillStyle = "#1b2552"; g.fillRect(0, 0, canvas.width, canvas.height);
     g.fillStyle = "rgba(250,204,21,.10)"; g.fillRect(0, canvas.height * .55, canvas.width, canvas.height);
     g.setTransform(s, 0, 0, s, 0, 0);
     g.imageSmoothingEnabled = false;
-    dibujarPersona(g, 8, 26, a, { vista: "frente" });
+    if (cuerpo) dibujarPersona(g, 14, 25, a, { vista: "frente" });
+    else dibujarPersona(g, 8, 26, a, { vista: "frente" });
 }
 
 /* ============================================

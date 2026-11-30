@@ -293,3 +293,26 @@
 .of-paso-hecho .of-paso-head em:first-of-type { color: #6ee7b7; }
 .of-paso-error .of-paso-head em:first-of-type { color: #ff8a8a; }
 .of-paso p { overflow-wrap: anywhere; }
+
+/* Editor de vestuario del agente */
+.of-vestuario { display: grid; grid-template-columns: 150px 1fr; gap: 1rem; padding: .9rem; border: 1px solid var(--of-linea); border-radius: 16px; background: rgba(255, 255, 255, .02); }
+.of-vestuario-vista { display: flex; flex-direction: column; align-items: center; gap: .6rem; }
+.of-vestuario-vista canvas { width: 128px; height: 128px; image-rendering: pixelated; border-radius: 14px; border: 1px solid var(--of-linea); }
+.of-vestuario-campos { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .6rem .8rem; }
+.of-vestuario-campos input[type="color"] { width: 100%; height: 38px; padding: 2px; border-radius: 10px; cursor: pointer; }
+.of-accesorios { border: 0; padding: 0; margin: 0; }
+.of-accesorios legend { font-size: .82rem; color: var(--text-muted); margin-bottom: .35rem; }
+.of-accesorios > div { display: flex; flex-wrap: wrap; gap: .4rem; }
+.of-chip { display: inline-flex; align-items: center; gap: .35rem; padding: .35rem .7rem; border-radius: 999px; border: 1px solid var(--of-linea); cursor: pointer; font-size: .85rem; }
+.of-chip:has(input:checked) { border-color: var(--accent-hover); background: rgba(250, 204, 21, .12); }
+.of-chip input { accent-color: var(--accent-hover); }
+@media (max-width: 640px) { .of-vestuario { grid-template-columns: 1fr; } }
+
+/* Horario de producción */
+.of-horas, .of-dias { display: flex; flex-wrap: wrap; gap: .35rem; }
+#oficinaHorarioDialog .adm-subtitle { margin: 1rem 0 .5rem; }
+.of-horas .of-chip, .of-dias .of-chip { position: relative; min-width: 4.2rem; justify-content: center; color: var(--text-muted); background: transparent; }
+.of-horas .of-chip input, .of-dias .of-chip input { position: absolute; opacity: 0; pointer-events: none; }
+.of-horas .of-chip:has(input:checked), .of-dias .of-chip:has(input:checked) { background: var(--accent, #FACC15); border-color: var(--accent, #FACC15); color: #0A0E27; font-weight: 600; }
+.of-horas .of-chip:has(input:focus-visible), .of-dias .of-chip:has(input:focus-visible) { outline: 2px solid var(--accent, #FACC15); outline-offset: 2px; }
+.of-horario-resumen { color: var(--text-muted); font-size: .85rem; }

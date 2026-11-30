@@ -13,10 +13,10 @@ not_found_handling = "none"
 # La API pasa primero por el código; el resto se sirve directo como archivo estático.
 run_worker_first = ["/api/*"]
 
-# La oficina produce sola: cada 3 horas, de 6 a. m. a 9 p. m. de Bogotá (11:00-02:00 UTC).
-# Si ya hay 6 propuestas esperando o se llegó al máximo del día, no hace nada.
+# Un solo turno, cada minuto: avanza la producción por etapas y arranca al equipo según el HORARIO,
+# que ya no está aquí: se edita en la oficina (botón «Horario») y vive en Firestore Oficina/config.produccion.
 [triggers]
-crons = ["7 11,14,17,20,23,2 * * *", "* * * * *"]
+crons = ["* * * * *"]
 
 [vars]
 FIREBASE_PROJECT_ID = "jdttechnologics"

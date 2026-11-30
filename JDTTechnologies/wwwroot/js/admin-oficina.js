@@ -21,7 +21,7 @@ import {
     collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
     onSnapshot, query, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
-import { crearEscena, dibujarRetrato } from "./admin-oficina-escena.js";
+import { crearEscena, dibujarRetrato, VESTUARIO } from "./admin-oficina-escena.js";
 import { iniciarBandeja } from "./admin-oficina-bandeja.js";
 
 const COL_AGENTES = "Agentes";
@@ -120,11 +120,12 @@ async function cargarConfig(ctx) {
         const snap = await ctx.withTimeout(getDoc(doc(ctx.db, ...DOC_CONFIG)));
         if (snap.exists()) {
             const d = snap.data();
-            ctx.config = { endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE };
+            ctx.config = { endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE, produccion: d.produccion || {} };
         }
     } catch (err) {
         console.warn("[oficina] config:", err.code || err.message);
     }
+    pintarResumenHorario(ctx);
     await comprobarEnrutador(ctx);
 }
 
@@ -576,8 +577,7 @@ function abrirEditor(ctx, id) {
     $("ofaNombre").value = a.nombre || "";
     $("ofaRol").value = a.rol || "";
     $("ofaPrompt").value = a.prompt || "";
-    $("ofaColor").value = a.color || "#60a5fa";
-    $("ofaPiel").value = String(a.piel ?? 0);
+    cargarVestuario(ctx, a);
     $("ofaJefe").checked = !!a.esJefe;
     $("ofaActivo").checked = a.activo !== false;
     $("ofaBorrar").hidden = !id;
@@ -608,13 +608,81 @@ async function guardarEditor(ctx) {
         if (esJefe) for (const o of ctx.agentes.filter(x => x.esJefe && x.id !== id)) await guardarAgente(ctx, o.id, { esJefe: false });
         await guardarAgente(ctx, id, {
             nombre, rol: $("ofaRol").value.trim() || "Agente", prompt: $("ofaPrompt").value.trim(),
-            color: $("ofaColor").value, piel: Number($("ofaPiel").value), esJefe, modelos,
+            ...leerVestuario(ctx), esJefe, modelos,
             activo: $("ofaActivo").checked,
             ...(ctx.editando ? {} : { estado: "libre", burbuja: "", orden: ctx.agentes.length })
         });
         $("oficinaAgenteDialog").close();
         if (ctx.seleccionado === id) abrirAgente(ctx, id);
     } catch (err) { ctx.setMsg($("ofaMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
+}
+
+/* ---------- Vestuario del agente (vista previa en vivo) ---------- */
+const PIEL_VIEJA = [1, 3, 4];   // los agentes guardados antes tenían 3 tonos; ahora hay 6
+const PALETA_AZAR = ["#FACC15", "#60a5fa", "#f472b6", "#a78bfa", "#34d399", "#fb923c", "#f87171", "#22d3ee", "#e2e8f0", "#1e293b", "#0f766e", "#7c2d12"];
+const PELO_AZAR = ["#1f1410", "#4a2a17", "#111827", "#7c4a1e", "#b45309", "#d6d3d1", "#facc15", "#7f1d1d"];
+
+function prepararVestuario(ctx) {
+    const $ = ctx.$;
+    if ($("ofaPiel").options.length) return;
+    VESTUARIO.piel.forEach((n, i) => $("ofaPiel").add(new Option(n, String(i))));
+    for (const [k, n] of Object.entries(VESTUARIO.peinado)) $("ofaPeinado").add(new Option(n, k));
+    for (const [k, n] of Object.entries(VESTUARIO.prenda)) $("ofaPrenda").add(new Option(n, k));
+    for (const [k, n] of Object.entries(VESTUARIO.accesorios)) {
+        const l = document.createElement("label");
+        l.className = "of-chip";
+        l.innerHTML = `<input type="checkbox" value="${k}"> <span></span>`;
+        l.querySelector("span").textContent = n;
+        $("ofaAccesorios").appendChild(l);
+    }
+    const repintar = () => pintarVista(ctx);
+    ["ofaPiel", "ofaPeinado", "ofaPelo", "ofaPrenda", "ofaColor", "ofaColor2", "ofaPantalon", "ofaZapatos", "ofaJefe"].forEach(id => $(id).addEventListener("input", repintar));
+    $("ofaAccesorios").addEventListener("change", repintar);
+    $("ofaAzar").addEventListener("click", () => {
+        const azar = (l) => l[Math.floor(Math.random() * l.length)];
+        $("ofaPiel").value = String(Math.floor(Math.random() * VESTUARIO.piel.length));
+        $("ofaPeinado").value = azar(Object.keys(VESTUARIO.peinado));
+        $("ofaPelo").value = azar(PELO_AZAR);
+        $("ofaPrenda").value = azar(Object.keys(VESTUARIO.prenda));
+        $("ofaColor").value = azar(PALETA_AZAR); $("ofaColor2").value = azar(PALETA_AZAR);
+        $("ofaPantalon").value = azar(["#1e293b", "#27324f", "#3f2f22", "#334155", "#1e3a8a", "#52525b"]);
+        $("ofaZapatos").value = azar(["#0a0e27", "#f8fafc", "#7c2d12", "#111827"]);
+        $("ofaAccesorios").querySelectorAll("input").forEach(c => { c.checked = Math.random() < .25; });
+        repintar();
+    });
+}
+
+function cargarVestuario(ctx, a) {
+    const $ = ctx.$;
+    prepararVestuario(ctx);
+    const piel = a.piel == null ? 1 : (a.pielV2 ? a.piel : PIEL_VIEJA[a.piel] ?? a.piel);
+    $("ofaPiel").value = String(piel);
+    $("ofaPeinado").value = a.peinado || "corto";
+    $("ofaPelo").value = a.pelo || "#4a2a17";
+    $("ofaPrenda").value = a.prenda || "camisa";
+    $("ofaColor").value = a.color || "#60a5fa";
+    $("ofaColor2").value = a.color2 || "#1e293b";
+    $("ofaPantalon").value = a.pantalon || "#1e293b";
+    $("ofaZapatos").value = a.zapatos || "#0a0e27";
+    const acc = new Set(a.accesorios || (a.esJefe ? ["corbata"] : []));
+    $("ofaAccesorios").querySelectorAll("input").forEach(c => { c.checked = acc.has(c.value); });
+    ctx.vistaId = a.id || "nuevo";
+    pintarVista(ctx);
+}
+
+function leerVestuario(ctx) {
+    const $ = ctx.$;
+    return {
+        piel: Number($("ofaPiel").value), pielV2: true,
+        peinado: $("ofaPeinado").value, pelo: $("ofaPelo").value, prenda: $("ofaPrenda").value,
+        color: $("ofaColor").value, color2: $("ofaColor2").value,
+        pantalon: $("ofaPantalon").value, zapatos: $("ofaZapatos").value,
+        accesorios: [...$("ofaAccesorios").querySelectorAll("input:checked")].map(c => c.value)
+    };
+}
+
+function pintarVista(ctx) {
+    dibujarRetrato(ctx.$("ofaVista"), { id: ctx.vistaId, nombre: ctx.$("ofaNombre").value, esJefe: ctx.$("ofaJefe").checked, ...leerVestuario(ctx) }, { cuerpo: true });
 }
 
 async function borrarAgente(ctx) {
@@ -627,6 +695,68 @@ async function borrarAgente(ctx) {
         if (ctx.seleccionado === id) cerrarChat(ctx);
         refrescar(ctx);
     } catch (err) { ctx.setMsg(ctx.$("ofaMsg"), "No se pudo quitar: " + (err.code || err.message), "error"); }
+}
+
+/* ---------- Horario de producción ---------- */
+const HORARIO_BASE = { activa: true, horas: [6, 9, 12, 15, 18, 21], dias: [0, 1, 2, 3, 4, 5, 6], maxPorDia: 6, maxPendientes: 6 };
+const DIAS = [[1, "Lun"], [2, "Mar"], [3, "Mié"], [4, "Jue"], [5, "Vie"], [6, "Sáb"], [0, "Dom"]];
+const horaTxt = (h) => h === 0 ? "12 a. m." : h < 12 ? `${h} a. m.` : h === 12 ? "12 m." : `${h - 12} p. m.`;
+const horario = (ctx) => ({ ...HORARIO_BASE, ...(ctx.config.produccion || {}) });
+
+function textoHorario(h) {
+    if (h.activa === false || !h.horas?.length || !h.dias?.length) return "La producción automática está pausada.";
+    const horas = [...h.horas].map(Number).sort((a, b) => a - b).map(horaTxt).join(", ");
+    const dias = h.dias.length === 7 ? "todos los días" : DIAS.filter(([n]) => h.dias.map(Number).includes(n)).map(([, t]) => t).join(", ");
+    return `El equipo produce solo ${dias} a las ${horas}`.replace(/\.?$/, ".");
+}
+function pintarResumenHorario(ctx) {
+    const el = ctx.$("ofBandejaHorario");
+    if (el) el.textContent = textoHorario(horario(ctx));
+}
+
+function abrirHorario(ctx) {
+    const $ = ctx.$, h = horario(ctx);
+    if (!$("ofhHoras").children.length) {
+        for (let n = 0; n < 24; n++) $("ofhHoras").appendChild(chip(String(n), horaTxt(n)));
+        DIAS.forEach(([n, txt]) => $("ofhDias").appendChild(chip(String(n), txt)));
+        const resumen = () => { $("ofhResumen").textContent = textoHorario(leerHorario(ctx)); };
+        ["ofhHoras", "ofhDias", "ofhActiva"].forEach(id => $(id).addEventListener("change", resumen));
+    }
+    $("ofhActiva").checked = h.activa !== false;
+    $("ofhHoras").querySelectorAll("input").forEach(c => { c.checked = h.horas.map(Number).includes(Number(c.value)); });
+    $("ofhDias").querySelectorAll("input").forEach(c => { c.checked = h.dias.map(Number).includes(Number(c.value)); });
+    $("ofhMaxDia").value = h.maxPorDia;
+    $("ofhMaxPend").value = h.maxPendientes;
+    $("ofhResumen").textContent = textoHorario(h);
+    ctx.setMsg($("ofhMsg"), "");
+    $("oficinaHorarioDialog").showModal();
+}
+function chip(valor, texto) {
+    const l = document.createElement("label");
+    l.className = "of-chip";
+    l.innerHTML = `<input type="checkbox" value="${valor}"><span></span>`;
+    l.querySelector("span").textContent = texto;
+    return l;
+}
+function leerHorario(ctx) {
+    const $ = ctx.$;
+    const marcados = (id) => [...$(id).querySelectorAll("input:checked")].map(c => Number(c.value));
+    return {
+        activa: $("ofhActiva").checked, horas: marcados("ofhHoras"), dias: marcados("ofhDias"),
+        maxPorDia: Math.max(1, Math.min(24, Number($("ofhMaxDia").value) || HORARIO_BASE.maxPorDia)),
+        maxPendientes: Math.max(1, Math.min(30, Number($("ofhMaxPend").value) || HORARIO_BASE.maxPendientes))
+    };
+}
+async function guardarHorario(ctx) {
+    const $ = ctx.$, produccion = leerHorario(ctx);
+    if (produccion.activa && (!produccion.horas.length || !produccion.dias.length)) {
+        ctx.setMsg($("ofhMsg"), "Marca al menos una hora y un día, o desactiva la producción automática.", "error"); return;
+    }
+    try {
+        await guardarConfig(ctx, { ...ctx.config, produccion });
+        pintarResumenHorario(ctx);
+        $("oficinaHorarioDialog").close();
+    } catch (err) { ctx.setMsg($("ofhMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
 }
 
 function abrirConfig(ctx) {
@@ -646,7 +776,7 @@ async function guardarConfigUI(ctx) {
         .map(([id, nombre, lim]) => ({ id, nombre: nombre || id, limiteDia: Math.max(0, parseInt(lim, 10) || 0) }));
     if (!modelos.length) { ctx.setMsg($("ofcMsg"), "Agrega al menos un modelo con el formato proveedor:modelo | nombre | límite diario.", "error"); return; }
     try {
-        await guardarConfig(ctx, { endpoint: endpoint || ENDPOINT_BASE, modelos });
+        await guardarConfig(ctx, { ...ctx.config, endpoint: endpoint || ENDPOINT_BASE, modelos });
         $("oficinaConfigDialog").close();
         comprobarEnrutador(ctx);
     } catch (err) { ctx.setMsg($("ofcMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
@@ -657,7 +787,7 @@ async function aplicarRecomendados(ctx) {
     const $ = ctx.$;
     $("ofcModelos").value = MODELOS_BASE.map(m => `${m.id} | ${m.nombre} | ${m.limiteDia}`).join("\n");
     try {
-        await guardarConfig(ctx, { endpoint: $("ofcEndpoint").value.trim() || ENDPOINT_BASE, modelos: MODELOS_BASE });
+        await guardarConfig(ctx, { ...ctx.config, endpoint: $("ofcEndpoint").value.trim() || ENDPOINT_BASE, modelos: MODELOS_BASE });
         const cambiados = [];
         for (const a of ctx.agentes) if (CADENAS[a.id]) { await guardarAgente(ctx, a.id, { modelos: CADENAS[a.id] }); cambiados.push(a.nombre); }
         ctx.setMsg($("ofcMsg"), "Listo: catálogo recomendado" + (cambiados.length ? " y modelos de " + cambiados.join(", ") : "") + ".", "success");
@@ -694,6 +824,11 @@ function wireUI(ctx) {
     $("oficinaSeedBtn").addEventListener("click", () => crearEquipoBase(ctx));
     $("oficinaNuevoBtn").addEventListener("click", () => abrirEditor(ctx, null));
     $("oficinaConfigBtn").addEventListener("click", () => abrirConfig(ctx));
+    $("oficinaHorarioBtn").addEventListener("click", () => abrirHorario(ctx));
+    $("oficinaHorarioBtn").hidden = !ctx.canEdit;
+    $("ofhForm").addEventListener("submit", (e) => { e.preventDefault(); guardarHorario(ctx); });
+    $("ofhCerrar").addEventListener("click", () => $("oficinaHorarioDialog").close());
+    $("ofhCancelar").addEventListener("click", () => $("oficinaHorarioDialog").close());
     $("oficinaNuevoBtn").hidden = !ctx.canEdit;
     $("oficinaConfigBtn").hidden = !ctx.canEdit;
     $("ofEditarBtn").addEventListener("click", () => abrirEditor(ctx, ctx.seleccionado));

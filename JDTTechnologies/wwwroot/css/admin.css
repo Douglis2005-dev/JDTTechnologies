@@ -939,6 +939,7 @@ body.adm-layout::before {
 .adm-field input[type="text"],
 .adm-field input[type="email"],
 .adm-field input[type="password"],
+.adm-field input[type="number"],
 .adm-field select {
     height: 40px;
     padding: 0 12px;

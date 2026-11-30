@@ -78,6 +78,11 @@ Al rechazar, tu motivo queda como lección para las siguientes. Las vistas previ
 Topes (opcionales, en Firestore `Oficina/config` → campo `produccion`):
 `{ "activa": true, "maxPendientes": 6, "maxPorDia": 6 }`. «Producir ahora» en la bandeja ignora los topes, pero no espera: deja una solicitud en `Oficina/produccion.solicitud`.
 
+El horario ya no está en `wrangler.toml`: se edita en la oficina (botón «Horario») y vive en Firestore
+`Oficina/config.produccion` = `{activa, horas: [6, 9, …] (hora de Bogotá), dias: [0 = domingo … 6], maxPorDia,
+maxPendientes}`. El turno de cada minuto lo consulta una vez por hora (en los primeros 30 minutos) y arranca al equipo
+cuando toca. El único cron del worker es `* * * * *`.
+
 La producción va por etapas para no pasar el límite de peticiones del plan gratis (≈50 por ejecución): el cron de cada
 minuto (`* * * * *`) hace UNA etapa y la guarda en la propuesta (`etapa`, `trabajo`): investigar → planear → guion →
 banner → revisar → corregir_guion / corregir_banner (máx. 2 vueltas) → validar en GitHub. Si ningún modelo responde,

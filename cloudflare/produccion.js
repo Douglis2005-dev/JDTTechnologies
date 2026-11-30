@@ -83,7 +83,7 @@ export async function producir(env, { motivo = "cron", forzar = false } = {}) {
     const fs = firestore(env);
     const hoy = diaBogota();
     const config = (await fs.get("Oficina/config")) || {};
-    const prod = { activa: true, maxPendientes: 6, maxPorDia: 6, ...(config.produccion || {}) };
+    const prod = { ...HORARIO_BASE, ...(config.produccion || {}) };
     const contador = (await fs.get("Oficina/produccion")) || {};
     const hechasHoy = contador.dia === hoy ? (contador.hechas || 0) : 0;
 
@@ -427,6 +427,27 @@ export async function renderListo(env, { id, ok, resultado, commit, error, ejecu
 const MIN_COLGADA_PRODUCIENDO = 15;   // el equipo redactando
 const MIN_COLGADA_GITHUB = 45;        // validando / previsualizando / publicando en Actions
 
+/* Horario de producción: se edita desde la oficina (botón «Horario») y vive en Oficina/config.produccion.
+   horas y dias son de Bogotá; dias usa 0 = domingo … 6 = sábado. */
+export const HORARIO_BASE = { activa: true, horas: [6, 9, 12, 15, 18, 21], dias: [0, 1, 2, 3, 4, 5, 6], maxPorDia: 6, maxPendientes: 6 };
+
+function ahoraBogota() {
+    const d = new Date(Date.now() - 5 * 3600e3);   // Bogotá no tiene horario de verano
+    return { fecha: d.toISOString().slice(0, 10), hora: d.getUTCHours(), minuto: d.getUTCMinutes(), dia: d.getUTCDay() };
+}
+
+/** Si a esta hora le toca producir según el horario, abre la producción. Lee la config una sola vez por hora. */
+async function tocaHorario(env, fs, prod) {
+    const b = ahoraBogota();
+    const franja = `${b.fecha}T${b.hora}`;
+    if (prod.enCurso || prod.solicitud?.en || prod.franja === franja || b.minuto >= 30) return null;
+    const config = (await fs.get("Oficina/config")) || {};
+    const h = { ...HORARIO_BASE, ...(config.produccion || {}) };
+    await fs.set("Oficina/produccion", { franja });
+    const toca = h.activa !== false && (h.horas || []).map(Number).includes(b.hora) && (h.dias || []).map(Number).includes(b.dia);
+    return toca ? { franja, resultado: await producir(env, { motivo: `horario ${b.hora}:00` }) } : { franja, toca: false };
+}
+
 /** "Producir ahora": solo deja la solicitud; el turno de cada minuto la atiende en segundo plano. */
 export async function solicitarProduccion(env, quien) {
     const fs = firestore(env);
@@ -449,7 +470,7 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         else if (prod.solicitud?.en) {
             await fs.set("Oficina/produccion", { solicitud: null });
             resumen.produccion = await producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` });
-        }
+        } else resumen.horario = await tocaHorario(env, fs, prod);
         return resumen;
     }
 
@@ -486,6 +507,7 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         await fs.set("Oficina/produccion", { solicitud: null });
         resumen.produccion = await producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` });
     } else if (viva) resumen.etapa = await avanzar(env, fs);
+    else resumen.horario = await tocaHorario(env, fs, { ...prod, enCurso: "" });
     return resumen;
 }
 
