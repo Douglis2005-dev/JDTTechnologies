@@ -11,12 +11,16 @@ import { collection, onSnapshot, query, orderBy, limit } from "https://www.gstat
 const ESTADOS = {
     produciendo: { txt: "El equipo la está armando", clase: "trabajando" },
     validando: { txt: "Revisando con los scripts", clase: "trabajando" },
-    pendiente: { txt: "Esperando tu aprobación", clase: "esperando" },
+    previsualizando: { txt: "Generando el video de muestra", clase: "trabajando" },
+    pendiente: { txt: "Lista para que la veas y apruebes", clase: "esperando" },
+    publicando: { txt: "Subiendo al repositorio", clase: "trabajando" },
     renderizando: { txt: "Generando video y banner", clase: "trabajando" },
     publicada: { txt: "Publicada en el repositorio", clase: "libre" },
     rechazada: { txt: "Rechazada", clase: "rechazada" },
     descartada: { txt: "No pasó la validación", clase: "error" },
     error_render: { txt: "Falló el render", clase: "error" },
+    error_previa: { txt: "No se pudo generar la muestra", clase: "error" },
+    error_publicar: { txt: "No se pudo subir al repositorio", clase: "error" },
     error: { txt: "Falló la producción", clase: "error" }
 };
 const TIPOS = { util: "Útil · se guarda", detras: "Detrás de cámaras", venta: "Venta directa" };
@@ -109,6 +113,22 @@ function tarjeta(ctx, p) {
 
     if (p.guion?.concepto) art.appendChild(el("p", "of-prop-concepto", p.guion.concepto));
 
+    // Vista previa real: el video y el banner ya generados, para verlos antes de aprobar
+    if (p.previa?.video) {
+        const muestra = el("div", "of-muestra");
+        const video = document.createElement("video");
+        video.controls = true; video.preload = "metadata"; video.playsInline = true;
+        video.src = p.previa.video;
+        const img = document.createElement("img");
+        img.src = p.previa.banner; img.alt = "Banner generado"; img.loading = "lazy";
+        const figV = el("figure", "of-muestra-video"); figV.append(video, el("figcaption", "", `Reel${p.previa.duracion ? " · " + Math.round(p.previa.duracion) + " s" : ""} · ${p.previa.voz || ""}`));
+        const figB = el("figure", "of-muestra-banner"); figB.append(img, el("figcaption", "", "Banner" + (p.previa.estiloBanner ? " · estilo " + p.previa.estiloBanner : "")));
+        // Respaldo si el navegador no reproduce el archivo directo de GitHub
+        video.addEventListener("error", () => figV.appendChild(enlace("Abrir el video en otra pestaña", p.previa.video)));
+        muestra.append(figV, figB);
+        art.appendChild(muestra);
+    }
+
     // Cuerpo: guion del Reel y banner
     const cuerpo = el("div", "of-prop-cuerpo");
     const reel = el("section", "of-prop-reel");
@@ -144,7 +164,11 @@ function tarjeta(ctx, p) {
     ban.appendChild(maqueta);
     if (p.caption_banner) ban.appendChild(detalles("Caption del banner", p.caption_banner));
     cuerpo.appendChild(ban);
-    art.appendChild(cuerpo);
+    if (p.previa?.video) {
+        const plegable = el("details", "of-prop-plegable");
+        plegable.append(el("summary", "of-prop-guion-toggle", "Ver guion, captions y textos del banner"), cuerpo);
+        art.appendChild(plegable);
+    } else art.appendChild(cuerpo);
 
     // Quién hizo qué
     if (p.agentes && Object.keys(p.agentes).length) {
@@ -155,7 +179,7 @@ function tarjeta(ctx, p) {
     if (p.revision?.fuertes?.length) art.appendChild(el("p", "of-prop-revision", "Revisor: " + p.revision.fuertes.join(" · ")));
 
     // Errores, enlaces y acciones
-    if ((p.estado === "error_render" || p.estado === "descartada" || p.estado === "error") && (p.error || p.errores?.length)) {
+    if (["error_render", "error_previa", "error_publicar", "descartada", "error"].includes(p.estado) && (p.error || p.errores?.length)) {
         art.appendChild(detalles("Detalle del error", p.error || p.errores.join("\n"), true));
     }
     if (p.estado === "validando" && p.reparaciones) art.appendChild(el("p", "of-prop-nota", `El equipo ya corrigió ${p.reparaciones} vez(es) lo que marcaron los scripts.`));
@@ -167,7 +191,7 @@ function tarjeta(ctx, p) {
         if (p.voz) acciones.appendChild(el("small", "", "Voz: " + p.voz));
     }
     if (p.ejecucion && p.estado !== "publicada") acciones.appendChild(enlace("Ver ejecución en GitHub", p.ejecucion));
-    if (ctx.canEdit && (p.estado === "pendiente" || p.estado === "error_render")) {
+    if (ctx.canEdit && (p.estado === "pendiente" || p.estado === "error_publicar")) {
         const msg = el("p", "adm-msg");
         const rechazo = el("div", "of-rechazo");
         rechazo.hidden = true;
@@ -177,11 +201,11 @@ function tarjeta(ctx, p) {
         const confirmar = boton("Rechazar", "adm-btn adm-btn-ghost of-peligro");
         rechazo.append(motivo, confirmar);
 
-        const aprobarBtn = boton(p.estado === "error_render" ? "Reintentar render" : "Aprobar y publicar", "adm-btn adm-btn-primary");
+        const aprobarBtn = boton(p.estado === "error_publicar" ? "Reintentar subida" : "Aprobar y subir al repositorio", "adm-btn adm-btn-primary");
         const rechazarBtn = boton("Rechazar…", "adm-btn adm-btn-ghost");
         aprobarBtn.addEventListener("click", async () => {
             aprobarBtn.disabled = rechazarBtn.disabled = true;
-            ctx.setMsg(msg, "Enviando a GitHub para generar el video…");
+            ctx.setMsg(msg, "Subiendo a jdt-contenido los mismos archivos que viste…");
             try { await api(ctx, `/propuestas/${p.id}/aprobar`); ctx.setMsg(msg, ""); }
             catch (err) { ctx.setMsg(msg, "No se pudo aprobar: " + err.message, "error"); aprobarBtn.disabled = rechazarBtn.disabled = false; }
         });

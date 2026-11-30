@@ -58,6 +58,13 @@ const CADENAS = {
     revisor: [NEMO, G, OSS120]
 };
 
+// Se suma al prompt de cada agente en el chat y en las tareas de equipo: evita que prometan acciones que no pueden hacer.
+const REGLAS_OFICINA = `REGLAS DE LA OFICINA (obligatorias):
+- Solo puedes responder con texto en este chat. NO puedes subir, guardar, enviar ni publicar nada: no tienes acceso a Google Drive, correo, WhatsApp, Instagram, GitHub, Figma ni a ningún archivo o sistema.
+- Nunca digas que subiste, guardaste, enviaste, programaste o publicaste algo. Si te piden eso, explica que no puedes y entrega el texto listo para que el dueño lo use.
+- Los Reels y banners de JDT los arma el equipo en la Bandeja de aprobación; cuando el dueño aprueba, GitHub Actions genera el video y lo sube al repositorio jdt-contenido. Google Drive ya no se usa.
+- No inventes cifras, clientes, casos ni enlaces.`;
+
 const EQUIPO_BASE = [
     { id: "jefe", nombre: "Dana", rol: "Jefa de proyecto", esJefe: true, color: "#FACC15", piel: 1,
       modelos: CADENAS.jefe,
@@ -216,7 +223,7 @@ async function llamarModelo(ctx, agente, mensajes, { json = false } = {}) {
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
         body: JSON.stringify({
             modelos: cadena.map(id => ({ id, limiteDia: limites[id] || 0 })),
-            sistema: agente.prompt || "",
+            sistema: `${agente.prompt || ""}\n\n${REGLAS_OFICINA}`.trim(),
             mensajes, json
         })
     }), 90000);

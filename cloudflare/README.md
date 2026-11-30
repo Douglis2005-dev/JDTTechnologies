@@ -69,9 +69,11 @@ Sin estas reglas la oficina abre en **modo local** (equipo de ejemplo, sin guard
 
 Cada 3 horas, de 6 a. m. a 9 p. m. (cron en `wrangler.toml`), el equipo arma una propuesta de Reel + banner
 (`produccion.js`). GitHub Actions la valida con las reglas reales de los scripts de `jdt-contenido`
-(`oficina_render.py --validar`); si algo falla, el equipo lo corrige solo. Lista, queda en
-**Oficina → Bandeja de aprobación**. Al aprobar, Actions genera voz, video y banner y los sube a
-`jdt-contenido` (main). Al rechazar, tu motivo queda como lección para las siguientes.
+(`oficina_render.py --validar`); si algo falla, el equipo lo corrige solo. Validada, Actions genera
+voz, video y banner como **vista previa** en la rama `oficina-previas` de `jdt-contenido` (sin tocar
+main) y la propuesta queda en **Oficina → Bandeja de aprobación** con el video para reproducir y el
+banner. Al aprobar, esos mismos archivos pasan a `main` (no se vuelve a renderizar ni a gastar voz).
+Al rechazar, tu motivo queda como lección para las siguientes. Las vistas previas se borran a los 14 días.
 
 Topes (opcionales, en Firestore `Oficina/config` → campo `produccion`):
 `{ "activa": true, "maxPendientes": 6, "maxPorDia": 6 }`. «Producir ahora» en la bandeja ignora los topes.

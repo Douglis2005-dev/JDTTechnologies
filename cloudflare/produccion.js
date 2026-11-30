@@ -8,8 +8,9 @@
  *   Mateo (diseñador)   -> banner (consejo guardable) + caption del banner
  *   Tomás (revisor)     -> nota de 1 a 10; si es baja, Sofi/Mateo corrigen (máx. 2 vueltas)
  * Luego GitHub Actions la valida con las reglas reales de los scripts (oficina-validar); si hay
- * errores el equipo los corrige solo. Lista -> queda "pendiente" en la bandeja de /admin.
- * El dueño aprueba -> GitHub Actions renderiza y sube a jdt-contenido (oficina-aprobada).
+ * errores el equipo los corrige solo. Validada -> Actions genera voz, video y banner como VISTA PREVIA
+ * en la rama oficina-previas (oficina-previa) y queda "pendiente" en la bandeja con el video para verlo.
+ * El dueño aprueba -> Actions pasa esos mismos archivos a main de jdt-contenido (oficina-aprobada).
  *
  * Firestore: Propuestas/{id}, OficinaLecciones/{id}, Oficina/produccion (contador del día).
  */
@@ -99,7 +100,7 @@ export async function producir(env, { motivo = "cron", forzar = false } = {}) {
         const ag = equipo[rol];
         const r = await chatConCadena(env, {
             modelos: cadena(ag).map(id => ({ id, limiteDia: limiteDe(config, id) })),
-            sistema: `${ag?.prompt || ""}\n\n${sistemaExtra}`.trim(),
+            sistema: `${ag?.prompt || ""}\n\n${sistemaExtra}\n\nSolo produces texto/JSON: no subes, publicas ni envías nada, y no tienes acceso a Google Drive ni a otros sistemas.`.trim(),
             mensajes: [{ role: "user", content: pedido }],
             json
         });
@@ -189,9 +190,10 @@ export async function validado(env, { id, ok, errores = [] }) {
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) return { error: "no existe" };
     if (ok) {
-        await fs.set(`Propuestas/${id}`, { estado: "pendiente", errores: [], actualizadaEn: new Date() });
-        await moverEquipo(fs, "jefe", "esperando", "Propuesta lista para tu aprobación");
-        return { estado: "pendiente" };
+        await fs.set(`Propuestas/${id}`, { estado: "previsualizando", errores: [], actualizadaEn: new Date() });
+        await despachar(env, "oficina-previa", { ...p, id });
+        await moverEquipo(fs, "jefe", "trabajando", "Generando el video de muestra…");
+        return { estado: "previsualizando" };
     }
     if ((p.reparaciones || 0) >= MAX_REPARACIONES) {
         await fs.set(`Propuestas/${id}`, { estado: "descartada", errores, actualizadaEn: new Date() });
@@ -204,15 +206,17 @@ export async function validado(env, { id, ok, errores = [] }) {
     return { estado: "validando", reparaciones: (p.reparaciones || 0) + 1 };
 }
 
-/** El dueño aprueba: se manda a renderizar. */
+/** El dueño aprueba lo que vio en la vista previa: se pasa a main tal cual. */
 export async function aprobar(env, id, quien) {
     const fs = firestore(env);
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) throw conEstado("La propuesta no existe", 404);
-    if (p.estado !== "pendiente" && p.estado !== "error_render") throw conEstado(`La propuesta está en estado "${p.estado}"`, 409);
+    if (p.estado !== "pendiente" && p.estado !== "error_publicar") throw conEstado(`La propuesta está en estado "${p.estado}"`, 409);
+    if (!p.previa?.base) throw conEstado("La propuesta no tiene vista previa", 409);
     await despachar(env, "oficina-aprobada", { ...p, id });
-    await fs.set(`Propuestas/${id}`, { estado: "renderizando", aprobadaPor: quien, aprobadaEn: new Date(), renderReparaciones: p.renderReparaciones || 0 });
-    return { estado: "renderizando" };
+    await fs.set(`Propuestas/${id}`, { estado: "publicando", aprobadaPor: quien, aprobadaEn: new Date() });
+    await moverEquipo(fs, "jefe", "trabajando", "Subiendo al repositorio…");
+    return { estado: "publicando" };
 }
 
 /** El dueño rechaza con un motivo: queda como lección para las siguientes. */
@@ -225,7 +229,39 @@ export async function rechazar(env, id, motivo, quien) {
     return { estado: "rechazada" };
 }
 
-/** GitHub Actions avisa que el render terminó (o falló). */
+/** GitHub Actions avisa que la vista previa está lista (o que falló el render). */
+export async function previaLista(env, { id, ok, resultado, commit, error, ejecucion }) {
+    const fs = firestore(env);
+    const p = await fs.get(`Propuestas/${id}`);
+    if (!p) return { error: "no existe" };
+    if (ok) {
+        const raw = (rel) => `https://raw.githubusercontent.com/${REPO_CONTENIDO}/oficina-previas/previas/${id}/${rel}`;
+        await fs.set(`Propuestas/${id}`, {
+            estado: "pendiente", ejecucion, errores: [],
+            previa: {
+                base: resultado.base, commit,
+                video: raw(resultado.video), banner: raw(resultado.banner), guion: raw(resultado.guion),
+                voz: resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local",
+                duracion: resultado.duracion_s || null, estiloBanner: resultado.estilo_banner || ""
+            },
+            listaEn: new Date()
+        });
+        await moverEquipo(fs, "jefe", "esperando", "Propuesta lista para tu aprobación");
+        return { estado: "pendiente" };
+    }
+    if ((p.renderReparaciones || 0) < 2) {
+        const errores = [String(error || "").slice(-1200)];
+        const reparada = await reparar(env, fs, p, errores);
+        await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", ejecucion, errores, renderReparaciones: (p.renderReparaciones || 0) + 1 });
+        await despachar(env, "oficina-validar", { ...p, ...reparada, id });
+        return { estado: "validando", reintento: true };
+    }
+    await fs.set(`Propuestas/${id}`, { estado: "error_previa", error: String(error || "").slice(-1500), ejecucion });
+    await moverEquipo(fs, "jefe", "error", "No se pudo generar el video de muestra");
+    return { estado: "error_previa" };
+}
+
+/** GitHub Actions avisa que pasó a main lo aprobado (o que falló la subida). */
 export async function renderListo(env, { id, ok, resultado, commit, error, ejecucion }) {
     const fs = firestore(env);
     const p = await fs.get(`Propuestas/${id}`);
@@ -240,15 +276,9 @@ export async function renderListo(env, { id, ok, resultado, commit, error, ejecu
         await moverEquipo(fs, "jefe", "libre", "¡Publicada en el repositorio!");
         return { estado: "publicada" };
     }
-    if ((p.renderReparaciones || 0) < 2) {
-        const reparada = await reparar(env, fs, p, [String(error || "").slice(-1200)]);
-        await fs.set(`Propuestas/${id}`, { ...reparada, estado: "renderizando", ejecucion, renderReparaciones: (p.renderReparaciones || 0) + 1, errores: [String(error || "").slice(-1200)] });
-        await despachar(env, "oficina-aprobada", { ...p, ...reparada, id });
-        return { estado: "renderizando", reintento: true };
-    }
-    await fs.set(`Propuestas/${id}`, { estado: "error_render", error: String(error || "").slice(-1500), ejecucion });
-    await moverEquipo(fs, "jefe", "error", "Falló el render; revisa la bandeja");
-    return { estado: "error_render" };
+    await fs.set(`Propuestas/${id}`, { estado: "error_publicar", error: String(error || "").slice(-1500), ejecucion });
+    await moverEquipo(fs, "jefe", "error", "No se pudo subir al repositorio");
+    return { estado: "error_publicar" };
 }
 
 /* ============================================
@@ -345,7 +375,7 @@ export function tipoDeHoy(registros) {
 
 async function despachar(env, evento, propuesta) {
     if (!env.GITHUB_TOKEN) throw new Error("Falta el secreto GITHUB_TOKEN en el worker (permiso Contents: read/write en jdt-contenido)");
-    const limpia = JSON.parse(JSON.stringify(propuesta, (k, v) => (["revision", "errores", "creadaEn", "actualizadaEn", "aprobadaEn"].includes(k) ? undefined : v)));
+    const limpia = JSON.parse(JSON.stringify(propuesta, (k, v) => (["revision", "errores", "creadaEn", "actualizadaEn", "aprobadaEn", "listaEn", "error"].includes(k) ? undefined : v)));
     const r = await fetch(`https://api.github.com/repos/${REPO_CONTENIDO}/dispatches`, {
         method: "POST",
         headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "jdt-oficina", "Content-Type": "application/json" },

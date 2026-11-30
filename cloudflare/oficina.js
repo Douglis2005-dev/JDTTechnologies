@@ -17,7 +17,7 @@
  *        body: { modelos: [{ id: "groq:llama-3.3-70b-versatile", limiteDia: 500 }], sistema, mensajes: [{ role, content }], json }
  */
 
-import { producir, validado, aprobar, rechazar, renderListo } from "./produccion.js";
+import { producir, validado, aprobar, rechazar, renderListo, previaLista } from "./produccion.js";
 import { firestore } from "./firestore.js";
 
 const PROVEEDORES = {
@@ -46,10 +46,10 @@ export async function manejarOficina(request, env, prefijo = "") {
             const ruta = new URL(request.url).pathname.slice(prefijo.length).replace(/\/$/, "");
 
             // Avisos de GitHub Actions (con secreto compartido, sin sesión de Firebase)
-            if (request.method === "POST" && (ruta === "/validado" || ruta === "/render-listo")) {
+            const avisos = { "/validado": validado, "/previa-lista": previaLista, "/render-listo": renderListo };
+            if (request.method === "POST" && avisos[ruta]) {
                 if (!env.OFICINA_SECRETO || request.headers.get("X-Oficina-Secreto") !== env.OFICINA_SECRETO) throw conEstado("Secreto inválido", 401);
-                const body = await request.json();
-                return responder(ruta === "/validado" ? await validado(env, body) : await renderListo(env, body));
+                return responder(await avisos[ruta](env, await request.json()));
             }
 
             const usuario = await verificarFirebase(request, env);
