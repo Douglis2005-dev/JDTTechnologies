@@ -239,7 +239,14 @@ const adminsCache = new Map();
 async function esAdmin(env, uid) {
     const guardado = adminsCache.get(uid);
     if (guardado && guardado.vence > Date.now()) return guardado.ok;
-    const ok = !!(await firestore(env).get(`Admins/${uid}`).catch(() => null));
+    let doc;
+    try {
+        doc = await firestore(env).get(`Admins/${uid}`);
+    } catch (err) {
+        // No se guarda en caché: es un problema de configuración, no de permisos del usuario.
+        throw conEstado("No se pudo revisar la colección Admins en Firestore: " + err.message, 500);
+    }
+    const ok = !!doc && doc.activo !== false;
     adminsCache.set(uid, { ok, vence: Date.now() + 5 * 60 * 1000 });
     return ok;
 }

@@ -17,7 +17,10 @@ export function firestore(env) {
     async function token() {
         if (tokenCache.valor && Date.now() < tokenCache.vence - 60000) return tokenCache.valor;
         if (!env.FIREBASE_SERVICE_ACCOUNT) throw new Error("Falta el secreto FIREBASE_SERVICE_ACCOUNT en el worker");
-        const cuenta = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT);
+        let cuenta;
+        try { cuenta = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT); }
+        catch { throw new Error("el secreto FIREBASE_SERVICE_ACCOUNT no es un JSON válido (pega el archivo completo, de { a })"); }
+        if (!cuenta.client_email || !cuenta.private_key) throw new Error("FIREBASE_SERVICE_ACCOUNT no trae client_email o private_key");
         const ahora = Math.floor(Date.now() / 1000);
         const jwt = await firmarJWT({
             iss: cuenta.client_email, scope: "https://www.googleapis.com/auth/datastore",
