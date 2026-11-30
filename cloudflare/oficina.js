@@ -27,7 +27,9 @@ const PROVEEDORES = {
     gemini: { clave: "GEMINI_API_KEY", tipo: "gemini" },
     anthropic: { clave: "ANTHROPIC_API_KEY", tipo: "anthropic" }
 };
-const TIMEOUT_MS = 45000;
+const TIMEOUT_MS = 90000;          // los modelos grandes gratis (Nemotron 3 Ultra) pueden tardar
+const PAUSA_REINTENTO_MS = 6000;
+const ES_TEMPORAL = /HTTP (429|500|502|503|504)|tiempo de espera|high demand|overloaded|rate-limited/i;
 const MAX_MENSAJES = 20;
 const MAX_CARACTERES = 24000;
 
@@ -96,6 +98,7 @@ async function chat(body, env) {
     const sistema = String(body.sistema || "").slice(0, 8000) + (body.json ? "\n\nResponde únicamente con JSON válido, sin texto adicional." : "");
 
     const intentos = [];
+    const temporales = [];
     for (const { id, limiteDia } of modelos) {
         const [proveedor, ...resto] = id.split(":");
         const modelo = resto.join(":");
@@ -109,6 +112,20 @@ async function chat(body, env) {
             return { texto, modelo: id, intentos };
         } catch (err) {
             intentos.push({ modelo: id, error: err.message });
+            if (ES_TEMPORAL.test(err.message)) temporales.push({ cfg, id, modelo });
+        }
+    }
+    // Saturación pasajera (503, 429 «upstream», tiempo agotado): una segunda vuelta tras una pausa corta.
+    if (temporales.length) {
+        await new Promise(r => setTimeout(r, PAUSA_REINTENTO_MS));
+        for (const { cfg, id, modelo } of temporales) {
+            try {
+                const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json);
+                await sumarUso(env, id);
+                return { texto, modelo: id, intentos };
+            } catch (err) {
+                intentos.push({ modelo: id + " (2.º intento)", error: err.message });
+            }
         }
     }
     const e = conEstado("Ningún modelo respondió. " + intentos.map(i => `${i.modelo}: ${i.error}`).join(" · "), 502);

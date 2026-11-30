@@ -98,7 +98,7 @@ export async function producir(env, { motivo = "cron", forzar = false } = {}) {
     const llamar = async (rol, sistemaExtra, pedido, json = true) => {
         const ag = equipo[rol];
         const r = await chatConCadena(env, {
-            modelos: (ag?.modelos?.length ? ag.modelos : MODELOS_RESPALDO).map(id => ({ id, limiteDia: limiteDe(config, id) })),
+            modelos: cadena(ag).map(id => ({ id, limiteDia: limiteDe(config, id) })),
             sistema: `${ag?.prompt || ""}\n\n${sistemaExtra}`.trim(),
             mensajes: [{ role: "user", content: pedido }],
             json
@@ -264,7 +264,7 @@ async function reparar(env, fs, p, errores) {
     const llamar = async (rol, sistema, pedido) => {
         const ag = equipo[rol];
         const r = await chatConCadena(env, {
-            modelos: (ag?.modelos?.length ? ag.modelos : MODELOS_RESPALDO).map(id => ({ id, limiteDia: limiteDe(config, id) })),
+            modelos: cadena(ag).map(id => ({ id, limiteDia: limiteDe(config, id) })),
             sistema: `${ag?.prompt || ""}\n\n${sistema}`.trim(), mensajes: [{ role: "user", content: pedido }], json: true
         });
         return leerJSON(r.texto);
@@ -360,6 +360,12 @@ export function leerJSON(texto) {
     const m = limpio.match(/\{[\s\S]*\}/);
     if (!m) throw new Error("El modelo no devolvió JSON");
     return JSON.parse(m[0]);
+}
+
+/** La cadena del agente y, al final, los respaldos de otros proveedores que no tenga (máx. 6). */
+function cadena(ag) {
+    const propia = ag?.modelos?.length ? ag.modelos : [];
+    return [...new Set([...propia, ...MODELOS_RESPALDO])].slice(0, 6);
 }
 
 function limiteDe(config, id) {
