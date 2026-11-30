@@ -364,14 +364,14 @@ export async function atender(env) {
         }
     }
 
-    // 2) Agentes que se quedaron "trabajando" sin una producción viva.
+    // 2) Agentes que se quedaron "trabajando" sin una producción viva, o con un error de hace más de 30 minutos.
     const prod = (await fs.get("Oficina/produccion")) || {};
     const viva = prod.enCurso && minutosDesde(prod.enCursoDesde) < MIN_COLGADA_PRODUCIENDO;
     if (prod.enCurso && !viva) await fs.set("Oficina/produccion", { enCurso: "" }).catch(() => {});
     if (!viva) {
         const agentes = await fs.list("Agentes").catch(() => []);
         const cambios = agentes
-            .filter(a => a.estado === "trabajando" && minutosDesde(a.actualizadoEn) >= 10)
+            .filter(a => (a.estado === "trabajando" && minutosDesde(a.actualizadoEn) >= 10) || (a.estado === "error" && minutosDesde(a.actualizadoEn) >= 30))
             .map(a => ({ ruta: `Agentes/${a.id}`, datos: { estado: "libre", burbuja: "", actualizadoEn: ahora } }));
         if (cambios.length) { await fs.lote(cambios).catch(() => {}); resumen.agentesLiberados = cambios.length; }
     }

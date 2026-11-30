@@ -146,22 +146,37 @@ async function chat(body, env) {
 async function llamar(cfg, clave, modelo, sistema, mensajes, json, timeout = TIMEOUT_MS) {
     if (cfg.tipo === "openai") {
         const inicio = Date.now();
+        // GPT-OSS razona antes de responder: con poco presupuesto gasta todo pensando y devuelve el texto vacío.
+        // Se le pide razonar poco y se le da espacio de sobra para el JSON largo de un guion.
+        let razonador = /^openai\/gpt-oss/.test(modelo) && cfg.url.includes("groq");
         const enviar = (modoJson, ms) => pedir(ms, cfg.url, {
             Authorization: "Bearer " + clave,
             ...(cfg.url.includes("openrouter") ? { "HTTP-Referer": "https://jdt.technologicsjdt.workers.dev", "X-Title": "JDT Oficina" } : {})
         }, {
             model: modelo,
             messages: [...(sistema ? [{ role: "system", content: sistema }] : []), ...mensajes],
-            ...(modoJson ? { response_format: { type: "json_object" } } : {})
+            ...(modoJson ? { response_format: { type: "json_object" } } : {}),
+            ...(razonador ? { reasoning_effort: "low", max_completion_tokens: 8192 } : {})
         });
+        const contenido = (data) => {
+            const c = data?.choices?.[0];
+            if (!c?.message?.content?.trim()) throw new Error(`respuesta vacía${c?.finish_reason ? " (fin: " + c.finish_reason + ")" : ""}`);
+            return c.message.content;
+        };
         try {
-            return texto((await enviar(json, timeout))?.choices?.[0]?.message?.content);
+            try { return texto(contenido(await enviar(json, timeout))); }
+            catch (err) {
+                // Si el proveedor no acepta esos parámetros, se repite sin ellos.
+                if (!razonador || !/HTTP 400.*(reasoning_effort|max_completion_tokens)/i.test(err.message)) throw err;
+                razonador = false;
+                return texto(contenido(await enviar(json, timeout - (Date.now() - inicio))));
+            }
         } catch (err) {
             // Groq rechaza la respuesta si su propio JSON sale mal formado (HTTP 400 json_validate_failed).
             // Se repite una vez sin modo JSON: el texto se lee luego con leerJSON, que tolera ```json y texto alrededor.
             const resta = timeout - (Date.now() - inicio);
             if (!json || !/HTTP 400.*(json_validate|validate JSON)/i.test(err.message) || resta < 5000) throw err;
-            return texto((await enviar(false, resta))?.choices?.[0]?.message?.content);
+            return texto(contenido(await enviar(false, resta)));
         }
     }
     if (cfg.tipo === "gemini") {
