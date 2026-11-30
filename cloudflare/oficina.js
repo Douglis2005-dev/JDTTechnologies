@@ -8,7 +8,7 @@
  * proveedores distintos y el modelo de pago queda solo como respaldo.
  *
  * Seguridad: solo atiende a usuarios con sesión de Firebase (token verificado) cuyo
- * correo esté en ALLOWED_EMAILS. Las claves de los proveedores son secretos del worker.
+ * correo esté en ALLOWED_EMAILS o que tenga su documento en la colección Admins (igual que /admin). Las claves de los proveedores son secretos del worker.
  *
  * Rutas (bajo /api/oficina):
  *   GET  /salud  -> { ok, proveedores: [...] }   (proveedores que tienen clave)
@@ -18,6 +18,7 @@
  */
 
 import { producir, validado, aprobar, rechazar, renderListo } from "./produccion.js";
+import { firestore } from "./firestore.js";
 
 const PROVEEDORES = {
     openrouter: { clave: "OPENROUTER_API_KEY", tipo: "openai", url: "https://openrouter.ai/api/v1/chat/completions" },
@@ -228,8 +229,19 @@ async function verificarFirebase(request, env) {
     const permitidos = (env.ALLOWED_EMAILS || "").toLowerCase().split(",").map(s => s.trim()).filter(Boolean);
     const correo = String(payload.email || "").toLowerCase();
     if (!payload.email_verified && env.REQUIRE_VERIFIED === "true") throw conEstado("Correo sin verificar", 403);
-    if (!permitidos.includes(correo)) throw conEstado("Este usuario no tiene acceso a la oficina", 403);
-    return { uid: payload.user_id, email: correo };
+    if (permitidos.includes(correo)) return { uid: payload.user_id, email: correo };
+    // Mismo criterio que el panel /admin: el usuario debe tener su documento en la colección Admins.
+    if (env.FIREBASE_SERVICE_ACCOUNT && await esAdmin(env, payload.user_id)) return { uid: payload.user_id, email: correo };
+    throw conEstado(`Este usuario (${correo || payload.user_id}) no tiene acceso a la oficina: no está en la colección Admins`, 403);
+}
+
+const adminsCache = new Map();
+async function esAdmin(env, uid) {
+    const guardado = adminsCache.get(uid);
+    if (guardado && guardado.vence > Date.now()) return guardado.ok;
+    const ok = !!(await firestore(env).get(`Admins/${uid}`).catch(() => null));
+    adminsCache.set(uid, { ok, vence: Date.now() + 5 * 60 * 1000 });
+    return ok;
 }
 
 function b64bytes(s) {
