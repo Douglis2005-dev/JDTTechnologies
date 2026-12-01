@@ -40,7 +40,8 @@ export const ARCHIVOS = {
     "iconos.py": "Iconos dibujados en código (ICONOS, NOMBRES).",
     "caption.py": "Reglas y validación de los captions de Instagram.",
     "sincronia.py": "Sincronía voz-texto y marcas de terceros prohibidas.",
-    "oficina_render.py": "Validación (revisar_propuesta) y render de las propuestas de la oficina.",
+    "oficina_render.py": "Validación (revisar_propuesta) y render de las propuestas de la oficina; aquí se pide la voz a ElevenLabs.",
+    "voz_local.py": "Voz en off LOCAL de respaldo (motor Piper) cuando no hay ElevenLabs: frecuencia de muestreo, velocidad, pausas y normalización del MP3.",
     "calidad.py": "Controles de calidad del video final.",
     "mezcla.py": "Mezcla de tipos de contenido (útil / detrás de cámaras / venta).",
     "musica.py": "Música de fondo del Reel."
@@ -182,12 +183,19 @@ async function analizar(env, fs, c, dev) {
     const inicio = new Date().toISOString();
     const lecciones = (await fs.where("OficinaLecciones", "tipo", "codigo", 8).catch(() => [])).map(l => `- ${l.texto}`).join("\n");
     const lista = Object.entries(ARCHIVOS).map(([a, d]) => `- ${a}: ${d}`).join("\n");
+    // Mapa del código real: funciones de cada archivo y las líneas que coinciden con el pedido. Así elige los
+    // archivos donde de verdad está lo que se pide, en vez de suponerlo.
+    const todos = await leerTodos();
+    const mapa = mapaCodigo(todos, `${c.pedido} ${c.contexto || ""}`);
     const pedido = `Pedido (${TXT_ORIGEN[c.origen] || c.origen}): ${c.pedido}
 ${c.contexto ? `\nContexto:\n${c.contexto}\n` : ""}${c.origen === "rechazo" ? "\nOjo: el motivo de un rechazo puede ser de contenido (tema, tono, texto), que lo arregla el equipo de contenido y NO es trabajo tuyo. Solo propón cambio de código si el problema está en cómo los scripts dibujan, validan o arman la pieza.\n" : ""}${c.origen === "tendencias" ? "\nRevisa el catálogo de estilos frente a lo que se está usando ahora en Reels y posts de Instagram para negocios. Propón UNA plantilla nueva (estilo de banner o recurso de video) solo si de verdad falta y encaja con la marca (azul marino, dorado, blanco).\n" : ""}
 Archivos que puedes tocar:
 ${lista}
+
+${mapa}
 ${lecciones ? `\nCosas que el dueño ya te rechazó antes:\n${lecciones}\n` : ""}
-Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases", "archivos": ["máx. 3 de la lista"], "plan": "qué vas a cambiar en cada archivo, concreto"}.`;
+Elige los archivos por lo que muestra el mapa del código real, no por suposición. Si el pedido da por hecho algo que no aparece en el código (por ejemplo un valor o una función que no existe), dilo en "razon" y planea sobre lo que sí hay.
+Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases", "archivos": ["máx. 3 de la lista"], "plan": "qué vas a cambiar en cada archivo, concreto, citando funciones o líneas del mapa"}.`;
     const r = await llamar(env, fs, dev, SIS_DEV, pedido);
     const archivos = [...new Set((r.json.archivos || []).map(String))].filter(permitido).slice(0, 3);
     const paso = { rol: "desarrollador", agente: dev.nombre, agenteId: dev.id, paso: "Analizar el pedido", inicio, fin: new Date().toISOString(), modelo: r.modelo };
@@ -199,6 +207,7 @@ Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases
     }
     await fs.set(`Propuestas/${c.id}`, {
         etapa: "proponer", archivos, plan: recortar(r.json.plan || "", 2000), razon: recortar(r.json.razon || "", 600), fallosEtapa: 0,
+        mapa: recortar(lineasDe(mapa, archivos), 4000),
         progreso: [...(c.progreso || []), { ...paso, estado: "hecho", detalle: `Va a tocar ${archivos.join(", ")}. ${recortar(r.json.plan || "", 400)}` }], actualizadaEn: new Date()
     });
     await estadoDev(fs, "trabajando", "Escribiendo el cambio…", dev);
@@ -221,6 +230,7 @@ async function proponer(env, fs, c, dev) {
     if (codigo.length > MAX_CODIGO) throw new Error(`Los archivos elegidos suman ${codigo.length} caracteres; es demasiado para una sola pasada.`);
     const pedido = `Pedido: ${c.pedido}
 ${c.contexto ? `Contexto:\n${c.contexto}\n` : ""}Plan acordado: ${c.plan || "(sin plan)"}
+${c.mapa ? `Líneas del código que tienen que ver con el pedido:\n${c.mapa}\n` : ""}Si el plan da por hecho algo que no está en estos archivos, no lo inventes: trabaja sobre el código real y explícalo en el resumen.
 ${c.ultimoError ? `\nTu intento anterior falló. Corrígelo:\n${c.ultimoError}\n${c.cambios?.length ? `Cambios que habías propuesto: ${recortar(JSON.stringify(c.cambios), 6000)}\n` : ""}
 Ojo: ese intento NO quedó guardado. Vuelve a escribir la lista COMPLETA de cambios contra los archivos de main que ves abajo (una prueba que creaste antes se crea otra vez con "buscar": ""). Si una prueba vieja choca con lo que pidió el dueño, ajústala.\n` : ""}
 Archivos actuales (rama main):
@@ -270,10 +280,65 @@ export function revisarCambios(cambios, textos) {
         const texto = textos[x.archivo];
         if (texto === undefined) { problemas.push(`${n}: no leíste ese archivo; agrégalo al plan.`); continue; }
         const veces = texto.split(x.buscar).length - 1;
-        if (veces !== 1) problemas.push(`${n}: el texto de "buscar" aparece ${veces} veces; debe aparecer exactamente una (cópialo tal cual, con sus espacios).`);
+        if (veces !== 1) problemas.push(`${n}: el texto de "buscar" aparece ${veces} veces; debe aparecer exactamente una (cópialo tal cual, con sus espacios).` + (veces === 0 ? pista(texto, x.buscar) : " Agrega líneas vecinas para que sea único."));
         if (x.buscar === x.reemplazar) problemas.push(`${n}: "buscar" y "reemplazar" son iguales.`);
     }
     return problemas;
+}
+
+/* ---------- Leer el código real ---------- */
+async function leerTodos() {
+    const pares = await Promise.all(Object.keys(ARCHIVOS).map(async a => {
+        try { const r = await fetch(RAW + a); return [a, r.ok ? await r.text() : ""]; } catch { return [a, ""]; }
+    }));
+    return Object.fromEntries(pares);
+}
+const VACIAS = new Set("que los las del con por una para mas más como este esta esto pero sus son hay sin sobre entre cuando donde todo toda todos cada debe hace hacer tiene ser están esta está desde hasta muy también tambien porque archivo archivos script scripts codigo código cambio cambios agrega agregar ajusta ajustar revisar revisa equipo dueño jdt contenido the and for with".split(" "));
+const sinTilde = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+/** Funciones de cada archivo + las líneas que comparten palabras con el pedido (archivo:línea). */
+export function mapaCodigo(textos, consulta) {
+    const palabras = [...new Set((sinTilde(String(consulta).toLowerCase()).match(/[a-z]{3,}|\d{2,}/g) || []).filter(w => !VACIAS.has(w)))].slice(0, 30);
+    const funciones = [], filas = [], cuenta = Object.fromEntries(palabras.map(w => [w, 0]));
+    for (const [a, t] of Object.entries(textos)) {
+        if (!t) continue;
+        const defs = [...t.matchAll(/^(?:def|class) (\w+)/gm)].map(m => m[1]);
+        funciones.push(`- ${a} (${t.split("\n").length} líneas): ${defs.slice(0, 60).join(", ")}${defs.length > 60 ? "…" : ""}`);
+        t.split("\n").forEach((l, i) => {
+            if (!l.trim()) return;
+            // Palabras completas (también partes de nombres_con_guion_bajo); con 6+ letras basta la misma raíz.
+            const fichas = sinTilde(l.toLowerCase()).match(/[a-z]+|\d+/g) || [];
+            const ws = palabras.filter(w => fichas.some(f => f === w || (w.length >= 6 && f.length >= 6 && f.slice(0, 6) === w.slice(0, 6))));
+            ws.forEach(w => cuenta[w]++);
+            if (ws.length) filas.push({ ws, txt: `${a}:${i + 1}: ${l.trim().slice(0, 150)}` });
+        });
+    }
+    // Las palabras raras pesan más que las que salen en todas partes (p. ej. "24" o "voz").
+    const hallazgos = filas.map(f => ({ ...f, n: f.ws.reduce((x, w) => x + 1 / Math.log(2 + cuenta[w]), 0) }));
+    hallazgos.sort((x, y) => y.n - x.n);
+    return `Funciones de cada archivo (código real de main):\n${funciones.join("\n")}\n\nLíneas que coinciden con el pedido (archivo:línea):\n${hallazgos.slice(0, 45).map(h => h.txt).join("\n") || "(ninguna: lo que pide puede no existir todavía)"}`;
+}
+function lineasDe(mapa, archivos) {
+    return mapa.split("\n").filter(l => archivos.some(a => l.startsWith(a + ":"))).join("\n");
+}
+/** Cuando "buscar" no aparece: le muestra lo más parecido que sí hay en el archivo. */
+export function pista(texto, buscar) {
+    const ref = buscar.split("\n").map(l => l.trim()).filter(l => l.length > 3);
+    const fichas = (l) => new Set(sinTilde(l.toLowerCase()).match(/[a-z_]{3,}|\d+/g) || []);
+    const lineas = texto.split("\n");
+    let mejor = -1, puntos = 0;
+    for (const r of ref.slice(0, 3)) {
+        const f = fichas(r);
+        if (!f.size) continue;
+        lineas.forEach((l, i) => {
+            const g = fichas(l); let n = 0;
+            f.forEach(w => { if (g.has(w)) n++; });
+            const p = n / f.size;
+            if (p > puntos) { puntos = p; mejor = i; }
+        });
+    }
+    if (mejor < 0 || puntos < 0.5) return " Eso no parece existir en el archivo: no lo inventes; ajusta el cambio al código que sí está (o explícalo en el resumen si no hay nada que tocar).";
+    const ini = Math.max(0, mejor - 3), fin = Math.min(lineas.length, mejor + 6);
+    return ` Lo más parecido que sí hay (líneas ${ini + 1}-${fin}); si es eso, cópialo tal cual:\n${lineas.slice(ini, fin).join("\n")}`;
 }
 
 /** Vigilante (cada 5 min): cambios que GitHub no devolvió. */

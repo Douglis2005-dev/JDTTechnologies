@@ -427,7 +427,7 @@ const FORMATO_DESARROLLADOR = `TU CHAT CREA TAREAS DE CÓDIGO:
 Devuelve SOLO JSON: {"respuesta": "lo que le contestas al dueño, corto", "crear_tarea": true|false, "pedido": "instrucción para la tarea o vacío"}`;
 
 // Scripts de jdt-contenido que el desarrollador puede leer y tocar (igual que ARCHIVOS en cloudflare/desarrollo.js).
-const SCRIPTS = ["render_video.py", "render_banner_html.py", "render_banner.py", "estilos.py", "iconos.py", "caption.py", "sincronia.py", "oficina_render.py", "calidad.py", "mezcla.py", "musica.py"];
+const SCRIPTS = ["render_video.py", "render_banner_html.py", "render_banner.py", "estilos.py", "iconos.py", "caption.py", "sincronia.py", "oficina_render.py", "voz_local.py", "calidad.py", "mezcla.py", "musica.py"];
 const RAW_CONTENIDO = "https://raw.githubusercontent.com/Douglis2005-dev/jdt-contenido/main/";
 const MAX_MATERIAL = 21000;   // el worker corta cada mensaje en 24 000 caracteres
 
