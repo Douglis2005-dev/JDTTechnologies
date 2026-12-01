@@ -22,7 +22,7 @@ import {
     onSnapshot, query, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { crearEscena, dibujarRetrato, VESTUARIO } from "./admin-oficina-escena.js";
-import { iniciarBandeja, resumenBandeja, api } from "./admin-oficina-bandeja.js";
+import { iniciarBandeja, resumenBandeja, api, lineasCambios } from "./admin-oficina-bandeja.js";
 
 const COL_AGENTES = "Agentes";
 const COL_TAREAS = "OficinaTareas";
@@ -244,12 +244,14 @@ function estadoReal(ctx, agente) {
         const plan = t.plan || [];
         return `- «${recortar(t.objetivo || "", 80)}»: ${t.estado || "?"}${plan.length ? `, ${plan.filter(p => p.estado === "hecho").length} de ${plan.length} pasos` : ""}`;
     });
+    const cambios = lineasCambios(ctx);
     return [`ESTADO REAL DE LA OFICINA (${ahora}, hora de Bogotá). Es lo único que sabes del trabajo del equipo:`,
         textoHorario(horario(ctx)),
         "Equipo ahora:", ...equipo,
         "Bandeja de aprobación (Reels y banners):", resumenBandeja(ctx),
-        tareas.length ? "Tareas de equipo recientes:" : "No hay tareas de equipo registradas.", ...tareas
-    ].join("\n").slice(0, 4000);
+        tareas.length ? "Tareas de equipo recientes:" : "No hay tareas de equipo registradas.", ...tareas,
+        ...(cambios.length ? ["Tareas de código del desarrollador (más nuevas primero):", ...cambios] : ["El desarrollador no tiene tareas de código registradas."])
+    ].join("\n").slice(0, 5000);
 }
 
 function respuestaDemo(agente, mensajes, json) {

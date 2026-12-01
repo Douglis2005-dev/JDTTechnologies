@@ -378,6 +378,11 @@ const ESTADOS_CAMBIO = {
 const ORIGEN_CAMBIO = { chat: "Le pediste al desarrollador en su chat", manual: "Pedido tuyo", rechazo: "Por un rechazo", error: "Falló un script", tendencias: "Tendencias de la semana" };
 const REPO_CONTENIDO = "https://github.com/Douglis2005-dev/jdt-contenido";
 
+/** Una línea por cambio de código, para el estado real que ven los agentes en el chat. */
+export function lineasCambios(ctx, n = 6) {
+    return (ctx.cambios || []).slice(0, n).map(c => `- «${String(c.pedido || "").slice(0, 80)}» (${ORIGEN_CAMBIO[c.origen] || c.origen}): ${(ESTADOS_CAMBIO[c.estado]?.txt || c.estado || "").toLowerCase()}`);
+}
+
 const abierto = (c) => /en_curso|probando|listo|aplicando/.test(c.estado || "");
 /** Cambios de código ligados a una propuesta, el más nuevo primero. */
 function cambiosDe(ctx, propuestaId) {
