@@ -25,7 +25,7 @@ const ESTADOS = {
     error: { txt: "Falló la producción", clase: "error" }
 };
 // Estados en los que el progreso se muestra abierto por defecto.
-const PROGRESO_ABIERTO = new Set(["produciendo", "validando", "previsualizando", "publicando", "renderizando", "error", "error_previa", "error_publicar", "descartada"]);
+const PROGRESO_ABIERTO = new Set(["cambio_en_curso", "cambio_probando", "cambio_aplicando", "cambio_error", "produciendo", "validando", "previsualizando", "publicando", "renderizando", "error", "error_previa", "error_publicar", "descartada"]);
 const TXT_PASO = { trabajando: "trabajando", hecho: "listo", error: "falló" };
 const TIPOS = { util: "Útil · se guarda", detras: "Detrás de cámaras", venta: "Venta directa" };
 
@@ -52,6 +52,8 @@ export function resumenBandeja(ctx) {
     const antes = lista.filter(p => dia(p.creadaEn) !== hoy).slice(0, 4);
     if (antes.length) { out.push("Últimas propuestas de días anteriores:"); antes.forEach(p => out.push(linea(p))); }
     if (ctx.ultimoTurno?.en) out.push(`Último turno automático (${fecha(ctx.ultimoTurno.en)}): ${ctx.ultimoTurno.iniciada ? "el equipo arrancó" : "no arrancó: " + (ctx.ultimoTurno.motivo || "sin motivo")}.`);
+    const abiertos = (ctx.cambios || []).filter(c => /en_curso|probando|listo|aplicando/.test(c.estado));
+    if (abiertos.length) out.push(`Cambios de código abiertos del desarrollador: ${abiertos.map(c => `«${String(c.pedido || "").slice(0, 60)}» (${(ESTADOS_CAMBIO[c.estado]?.txt || c.estado).toLowerCase()})`).join("; ")}.`);
     out.push(`En las últimas ${lista.length}: ${cuenta("pendiente")} esperan aprobación, ${cuenta("publicada")} publicadas, ${cuenta("rechazada")} rechazadas, ${lista.filter(p => /error|descartada/.test(p.estado || "")).length} con error.`);
     return out.join("\n");
 }
@@ -90,16 +92,21 @@ export function iniciarBandeja(ctx) {
         $("ofBandejaVacio").textContent = "La bandeja necesita Firestore (reglas de la colección Propuestas).";
         return { detener() {} };
     }
-    const q = query(collection(ctx.db, "Propuestas"), orderBy("creadaEn", "desc"), limit(30));
+    // Los cambios de código del desarrollador viven en la misma colección (clase "cambio") y van en su propia sección.
+    const q = query(collection(ctx.db, "Propuestas"), orderBy("creadaEn", "desc"), limit(40));
     const unsub = onSnapshot(q, (snap) => {
-        propuestas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const todos = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        propuestas = todos.filter(p => p.clase !== "cambio");
         ctx.propuestas = propuestas;   // el chat la usa para contar el estado real (resumenBandeja)
+        ctx.cambios = todos.filter(p => p.clase === "cambio");
         pintar();
+        pintarCambios(ctx);
     }, (err) => {
         $("ofBandejaVacio").hidden = false;
         $("ofBandejaVacio").textContent = "No se pudo leer la bandeja (" + (err.code || err.message) + "). Revisa las reglas de Firestore para Propuestas.";
     });
     const unsubTurno = escucharTurno(ctx);
+    iniciarCambios(ctx);
     return { detener() { unsub(); unsubTurno(); clearInterval(reloj); } };
 }
 
@@ -341,6 +348,123 @@ function duracion(desde, hasta) {
     if (!(ms >= 0)) return "";
     const s = Math.round(ms / 1000);
     return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
+}
+
+/* ---------- Cambios de código (agente desarrollador) ---------- */
+const ESTADOS_CAMBIO = {
+    cambio_en_curso: { txt: "El desarrollador está trabajando", clase: "trabajando" },
+    cambio_probando: { txt: "Probando en GitHub", clase: "trabajando" },
+    cambio_listo: { txt: "Listo para que lo revises", clase: "esperando" },
+    cambio_aplicando: { txt: "Pasando a main", clase: "trabajando" },
+    cambio_aplicado: { txt: "Aplicado en main", clase: "libre" },
+    cambio_rechazado: { txt: "Rechazado", clase: "rechazada" },
+    cambio_descartado: { txt: "No hacía falta tocar código", clase: "libre" },
+    cambio_error: { txt: "No se pudo", clase: "error" }
+};
+const ORIGEN_CAMBIO = { manual: "Pedido tuyo", rechazo: "Por un rechazo", error: "Falló un script", tendencias: "Tendencias de la semana" };
+const REPO_CONTENIDO = "https://github.com/Douglis2005-dev/jdt-contenido";
+
+function iniciarCambios(ctx) {
+    const form = ctx.$("ofCambioForm");
+    if (!form) return;
+    form.hidden = !ctx.canEdit;
+    form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const caja = ctx.$("ofCambioPedido"), btn = ctx.$("ofCambioBtn"), msg = ctx.$("ofCambioMsg");
+        if (!caja.value.trim()) return;
+        btn.disabled = true;
+        ctx.setMsg(msg, "Enviando el pedido…");
+        try {
+            const r = await api(ctx, "/cambios", { pedido: caja.value });
+            ctx.setMsg(msg, r.omitido || r.mensaje || "Listo.", r.omitido ? "error" : "success");
+            if (!r.omitido) caja.value = "";
+        } catch (err) { ctx.setMsg(msg, "No se pudo enviar: " + err.message, "error"); }
+        finally { btn.disabled = false; }
+    });
+}
+
+function pintarCambios(ctx) {
+    const cont = ctx.$("ofCambios");
+    if (!cont) return;
+    const lista = ctx.cambios || [];
+    cont.innerHTML = "";
+    lista.slice(0, 12).forEach(c => cont.appendChild(tarjetaCambio(ctx, c)));
+    ctx.$("ofCambiosVacio").hidden = lista.length > 0;
+    const pend = lista.filter(c => c.estado === "cambio_listo").length;
+    ctx.$("ofCambiosPend").textContent = pend;
+    ctx.$("ofCambiosPend").hidden = pend === 0;
+}
+
+function tarjetaCambio(ctx, c) {
+    const est = ESTADOS_CAMBIO[c.estado] || { txt: c.estado, clase: "" };
+    const art = el("article", "of-prop of-cambio of-prop-" + (c.estado || ""));
+    const head = el("header", "of-prop-head");
+    const titulos = el("div", "of-prop-titulos");
+    titulos.append(el("small", "", [ORIGEN_CAMBIO[c.origen] || c.origen, c.creadaEn && fecha(c.creadaEn)].filter(Boolean).join(" · ")),
+        el("h3", "", String(c.pedido || "Cambio").slice(0, 160)));
+    const lado = el("div", "of-prop-lado");
+    lado.appendChild(el("span", "of-pill of-pill-" + est.clase, est.txt));
+    head.append(titulos, lado);
+    art.appendChild(head);
+    const texto = c.resumen || c.razon;
+    if (texto) art.appendChild(el("p", "of-prop-concepto", texto));
+    if (c.archivos?.length) {
+        const chips = el("div", "of-cambio-archivos");
+        c.archivos.forEach(a => chips.appendChild(el("code", "", a)));
+        art.appendChild(chips);
+    }
+    if (Array.isArray(c.progreso) && c.progreso.length) art.appendChild(lineaProgreso(ctx, c));
+    if (c.prueba?.diff) art.appendChild(detallesDiff("Ver los cambios en el código", c.prueba.diff, c.estado === "cambio_listo"));
+    if (c.prueba?.salida) art.appendChild(detalles("Resultado de las pruebas", c.prueba.salida));
+    if (c.estado === "cambio_error" && c.error) art.appendChild(detalles("Detalle del error", c.error, true));
+    if (c.estado === "cambio_rechazado" && c.motivo) art.appendChild(el("p", "of-prop-nota", "Tu motivo: " + c.motivo));
+
+    const acciones = el("footer", "of-prop-acciones");
+    if (c.rama && c.estado === "cambio_listo") acciones.appendChild(enlace("Comparar en GitHub", `${REPO_CONTENIDO}/compare/main...${c.rama}`));
+    if (c.estado === "cambio_aplicado" && c.commit) acciones.appendChild(enlace("Ver el commit en main", `${REPO_CONTENIDO}/commit/${c.commit}`));
+    if (c.ejecucion) acciones.appendChild(enlace("Ver ejecución en GitHub", c.ejecucion));
+    if (ctx.canEdit && c.estado === "cambio_listo") {
+        const msg = el("p", "adm-msg");
+        const rechazo = el("div", "of-rechazo"); rechazo.hidden = true;
+        const motivo = document.createElement("textarea");
+        motivo.rows = 2; motivo.maxLength = 500;
+        motivo.placeholder = "¿Qué no te gustó del cambio? El desarrollador lo tendrá en cuenta (opcional)";
+        const confirmar = boton("Rechazar", "adm-btn adm-btn-ghost of-peligro");
+        rechazo.append(motivo, confirmar);
+        const aprobar = boton("Aprobar y pasar a main", "adm-btn adm-btn-primary");
+        const rechazar = boton("Rechazar…", "adm-btn adm-btn-ghost");
+        aprobar.addEventListener("click", async () => {
+            aprobar.disabled = rechazar.disabled = true;
+            ctx.setMsg(msg, "Pasando el cambio a Claude-testing, main y SandBox…");
+            try { await api(ctx, `/cambios/${c.id}/aprobar`); ctx.setMsg(msg, ""); }
+            catch (err) { ctx.setMsg(msg, "No se pudo aprobar: " + err.message, "error"); aprobar.disabled = rechazar.disabled = false; }
+        });
+        rechazar.addEventListener("click", () => { rechazo.hidden = !rechazo.hidden; if (!rechazo.hidden) motivo.focus(); });
+        confirmar.addEventListener("click", async () => {
+            confirmar.disabled = true;
+            try { await api(ctx, `/cambios/${c.id}/rechazar`, { motivo: motivo.value }); }
+            catch (err) { ctx.setMsg(msg, "No se pudo rechazar: " + err.message, "error"); confirmar.disabled = false; }
+        });
+        acciones.append(aprobar, rechazar);
+        art.append(acciones, rechazo, msg);
+        return art;
+    }
+    if (acciones.children.length) art.appendChild(acciones);
+    return art;
+}
+
+/** Diff con las líneas agregadas y quitadas en color. */
+function detallesDiff(titulo, diff, abierto) {
+    const d = el("details", "of-prop-detalle of-diff");
+    d.open = abierto;
+    const pre = el("pre");
+    String(diff).split("\n").forEach(l => {
+        const clase = l.startsWith("+++") || l.startsWith("---") || l.startsWith("diff ") || l.startsWith("index ") ? "is-meta"
+            : l.startsWith("@@") ? "is-hunk" : l.startsWith("+") ? "is-mas" : l.startsWith("-") ? "is-menos" : "";
+        pre.appendChild(el("span", clase, l + "\n"));
+    });
+    d.append(el("summary", "", titulo), pre);
+    return d;
 }
 
 /* ---------- utilidades ---------- */

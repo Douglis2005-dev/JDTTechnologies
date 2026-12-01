@@ -18,6 +18,7 @@
  */
 
 import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion } from "./produccion.js";
+import { pedirCambio, aprobarCambio, rechazarCambio, cambioProbado, cambioAplicado } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
 
 const PROVEEDORES = {
@@ -47,7 +48,7 @@ export async function manejarOficina(request, env, prefijo = "") {
             const ruta = new URL(request.url).pathname.slice(prefijo.length).replace(/\/$/, "");
 
             // Avisos de GitHub Actions (con secreto compartido, sin sesión de Firebase)
-            const avisos = { "/validado": validado, "/previa-lista": previaLista, "/render-listo": renderListo };
+            const avisos = { "/validado": validado, "/previa-lista": previaLista, "/render-listo": renderListo, "/cambio-probado": cambioProbado, "/cambio-aplicado": cambioAplicado };
             if (request.method === "POST" && avisos[ruta]) {
                 if (!env.OFICINA_SECRETO || request.headers.get("X-Oficina-Secreto") !== env.OFICINA_SECRETO) throw conEstado("Secreto inválido", 401);
                 return responder(await avisos[ruta](env, await request.json()));
@@ -67,6 +68,19 @@ export async function manejarOficina(request, env, prefijo = "") {
                 return responder(await rechazar(env, id, String(body.motivo || ""), usuario.email));
             }
 
+            // Agente desarrollador: pedir, aprobar o rechazar cambios de código de jdt-contenido
+            if (ruta === "/cambios" && request.method === "POST") {
+                const body = await request.json().catch(() => ({}));
+                return responder(await pedirCambio(env, { pedido: body.pedido, origen: "manual", quien: usuario.email }));
+            }
+            const cambio = ruta.match(/^\/cambios\/([A-Za-z0-9_-]+)\/(aprobar|rechazar)$/);
+            if (cambio && request.method === "POST") {
+                const [, id, que] = cambio;
+                if (que === "aprobar") return responder(await aprobarCambio(env, id, usuario.email));
+                const body = await request.json().catch(() => ({}));
+                return responder(await rechazarCambio(env, id, String(body.motivo || ""), usuario.email));
+            }
+
             if (ruta === "/salud" && request.method === "GET") {
                 return responder({ ok: true, usuario: usuario.email, proveedores: Object.keys(PROVEEDORES).filter(p => env[PROVEEDORES[p].clave]) });
             }
@@ -75,7 +89,7 @@ export async function manejarOficina(request, env, prefijo = "") {
             }
             if (ruta === "/chat" && request.method === "POST") {
                 const body = await request.json();
-                return responder(await chat({ ...body, limiteMs: LIMITE_CHAT_MS }, env));
+                return responder(await chat({ ...body, maxCaracteres: undefined, limiteMs: LIMITE_CHAT_MS }, env));
             }
             return responder({ error: "Ruta no encontrada" }, 404);
         } catch (err) {
@@ -95,7 +109,7 @@ async function chat(body, env) {
     let mensajes = (body.mensajes || [])
         .filter(m => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
         .slice(-MAX_MENSAJES)
-        .map(m => ({ role: m.role, content: m.content.slice(0, MAX_CARACTERES) }));
+        .map(m => ({ role: m.role, content: m.content.slice(0, Math.min(body.maxCaracteres || MAX_CARACTERES, 250000)) }));   // el desarrollador manda scripts enteros
     if (!mensajes.length || mensajes[mensajes.length - 1].role !== "user") throw conEstado("El último mensaje debe ser del usuario", 400);
     const sistema = String(body.sistema || "").slice(0, 8000) + (body.json ? "\n\nResponde únicamente con JSON válido, sin texto adicional." : "");
 

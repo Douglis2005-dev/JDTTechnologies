@@ -1,0 +1,347 @@
+/**
+ * JDT TECHNOLOGICS — Agente desarrollador de la Oficina (soporte a los scripts de jdt-contenido).
+ *
+ * Cuándo trabaja:
+ *   - rechazo:    el dueño rechaza una propuesta con un motivo (puede ser de contenido o de los scripts; él decide).
+ *   - error:      la vista previa se cae por un fallo de los scripts después de los reintentos.
+ *   - tendencias: una vez por semana revisa si a los estilos les falta una plantilla de moda.
+ *   - manual:     el dueño le pide algo desde «Cambios de código» en /admin.
+ *
+ * Flujo (una etapa por turno de cron, solo cuando la producción de contenido está quieta):
+ *   analizar  -> decide si hace falta tocar código y qué archivos (máx. 3) de la lista permitida.
+ *   proponer  -> lee esos archivos de main y devuelve cambios {archivo, buscar, reemplazar}; el worker
+ *                comprueba que cada "buscar" aparezca exactamente una vez antes de mandarlo a GitHub.
+ *   GitHub    -> oficina-cambio-probar: rama oficina/cambio-<id> desde Claude-testing (con main traído),
+ *                aplica los cambios y corre las pruebas. Si fallan, el desarrollador corrige (máx. 3 vueltas).
+ *   Dueño     -> aprueba: oficina-cambio-aplicar lo pasa a Claude-testing, main y SandBox (nunca a
+ *                ChatGPT-testing). Rechaza: se borra la rama y el motivo queda como lección.
+ *
+ * Firestore: los cambios viven en Propuestas/{id} con clase "cambio" y estados "cambio_*" (así usan las
+ * mismas reglas de lectura que la bandeja). Oficina/desarrollo guarda el turno en curso.
+ */
+import { chatConCadena } from "./oficina.js";
+import { firestore } from "./firestore.js";
+import { leerJSON, cadena, limiteDe } from "./produccion.js";
+
+const REPO = "Douglis2005-dev/jdt-contenido";
+const RAW = `https://raw.githubusercontent.com/${REPO}/main/`;
+const MAX_VUELTAS = 3;          // propuestas de código que fallan (validación local o pruebas) antes de rendirse
+const MIN_PASO = 10;            // una etapa colgada más de esto se retoma
+const LIMITE_ETAPA_MS = 8 * 60000;
+const MAX_CODIGO = 180000;      // caracteres de código que se le pasan al modelo (unos 50k tokens)
+const MIN_COLGADO_GITHUB = 45;
+
+// Lo único que el desarrollador puede tocar. Nada de flujos de GitHub, secretos ni datos.
+export const ARCHIVOS = {
+    "render_video.py": "Motor del Reel: tipos de escena, look, transiciones, cámara, fx y la validación del guion (validar, revisar_repeticion).",
+    "render_banner_html.py": "Banner principal: una plantilla HTML/CSS por estilo (FUNCIONES, COLOR_ICONO) y su validación.",
+    "render_banner.py": "Banner de respaldo dibujado con Pillow (se usa si falla el HTML).",
+    "estilos.py": "Catálogo de estilos de moda para video y banner, la rotación y las notas de tendencia.",
+    "iconos.py": "Iconos dibujados en código (ICONOS, NOMBRES).",
+    "caption.py": "Reglas y validación de los captions de Instagram.",
+    "sincronia.py": "Sincronía voz-texto y marcas de terceros prohibidas.",
+    "oficina_render.py": "Validación (revisar_propuesta) y render de las propuestas de la oficina.",
+    "calidad.py": "Controles de calidad del video final.",
+    "mezcla.py": "Mezcla de tipos de contenido (útil / detrás de cámaras / venta).",
+    "musica.py": "Música de fondo del Reel."
+};
+const permitido = (a) => Object.hasOwn(ARCHIVOS, a) || /^tests\/test_[a-z0-9_]+\.py$/.test(a);
+
+const SIS_DEV = `Eres el desarrollador de la oficina de JDT TECHNOLOGICS y das soporte a los scripts de Python del repositorio jdt-contenido, que generan los Reels (render_video.py) y los banners (render_banner_html.py) de Instagram.
+Reglas:
+- Solo puedes tocar estos archivos: ${Object.keys(ARCHIVOS).join(", ")}, y pruebas nuevas o existentes en tests/test_*.py.
+- Cambios mínimos y seguros: no reescribas archivos enteros, no cambies firmas que otros scripts usan, no agregues dependencias nuevas, no hagas llamadas de red ni leas variables de entorno.
+- Si agregas una plantilla o un tipo nuevo, regístralo donde el script lo busca (diccionarios, listas de validación) y agrega una prueba en tests/.
+- Todo cambio se prueba en una rama y el dueño lo aprueba antes de llegar a main: explica en el resumen qué cambia y por qué, en español sencillo.
+Respondes SOLO JSON.`;
+
+/* ============================================
+   API (rutas del worker)
+   ============================================ */
+/** Crea un pedido para el desarrollador. Devuelve { id } o { omitido }. */
+export async function pedirCambio(env, { pedido, origen = "manual", contexto = "", propuestaId = "", quien = "" }, fs = firestore(env)) {
+    pedido = String(pedido || "").trim().slice(0, 1500);
+    if (!pedido) throw conEstado("Escribe qué necesitas cambiar", 400);
+    const dev = await cargarDev(fs);
+    if (!dev) return { omitido: "No hay un agente desarrollador activo (crea uno con el rol «Desarrollador de software»)." };
+    if (propuestaId) {
+        const abiertos = await fs.where("Propuestas", "propuestaId", propuestaId, 5).catch(() => []);
+        if (abiertos.some(c => c.clase === "cambio" && /en_curso|probando|listo|aplicando/.test(c.estado))) return { omitido: "Ya hay un cambio abierto para esa propuesta." };
+    }
+    const ahora = new Date();
+    const id = await fs.add("Propuestas", {
+        clase: "cambio", estado: "cambio_en_curso", etapa: "analizar", origen, pedido, contexto: String(contexto || "").slice(0, 4000),
+        propuestaId, pedidoPor: quien, creadaEn: ahora, actualizadaEn: ahora, vueltas: 0, fallosEtapa: 0,
+        progreso: [{ rol: "dueño", agente: origen === "manual" ? "Tú" : "Oficina", paso: TXT_ORIGEN[origen] || "Pedido", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: pedido.slice(0, 400) }]
+    });
+    return { id, mensaje: `Listo: ${dev.nombre} lo revisa en los próximos minutos.` };
+}
+const TXT_ORIGEN = { manual: "Pidió un cambio", rechazo: "Rechazaste una propuesta", error: "Falló un script", tendencias: "Revisión semanal de tendencias" };
+
+export async function aprobarCambio(env, id, quien) {
+    const fs = firestore(env);
+    const c = await fs.get(`Propuestas/${id}`);
+    if (!c || c.clase !== "cambio") throw conEstado("El cambio no existe", 404);
+    if (c.estado !== "cambio_listo") throw conEstado(`El cambio está en estado "${c.estado}"`, 409);
+    await despachar(env, "oficina-cambio-aplicar", { id, modo: "aplicar", rama: c.rama });
+    const progreso = avance(c, { agregar: [{ rol: "github", agente: "GitHub", paso: "Pasar a Claude-testing, main y SandBox" }], cerrar: { rol: "dueño", estado: "hecho", detalle: "Aprobado" } });
+    await fs.set(`Propuestas/${id}`, { estado: "cambio_aplicando", aprobadaPor: quien, aprobadaEn: new Date(), progreso, actualizadaEn: new Date() });
+    return { estado: "cambio_aplicando" };
+}
+
+export async function rechazarCambio(env, id, motivo, quien) {
+    const fs = firestore(env);
+    const c = await fs.get(`Propuestas/${id}`);
+    if (!c || c.clase !== "cambio") throw conEstado("El cambio no existe", 404);
+    motivo = String(motivo || "").trim().slice(0, 500);
+    const progreso = avance(c, { cerrar: { rol: "dueño", estado: "error", detalle: "Rechazado" + (motivo ? ": " + motivo : "") } });
+    await fs.set(`Propuestas/${id}`, { estado: "cambio_rechazado", motivo, rechazadaPor: quien, rechazadaEn: new Date(), progreso, actualizadaEn: new Date() });
+    if (motivo) await fs.add("OficinaLecciones", { tipo: "codigo", texto: motivo, cambio: id, pedido: c.pedido || "", fecha: new Date() }).catch(() => {});
+    if (c.rama) await despachar(env, "oficina-cambio-aplicar", { id, modo: "borrar", rama: c.rama }).catch(() => {});
+    return { estado: "cambio_rechazado" };
+}
+
+/** GitHub avisa el resultado de las pruebas en la rama del cambio. */
+export async function cambioProbado(env, { id, ok, salida = "", diff = "", rama = "", ejecucion = "" }) {
+    const fs = firestore(env);
+    const c = await fs.get(`Propuestas/${id}`);
+    if (!c || c.clase !== "cambio") return { error: "no existe" };
+    const prueba = { ok: !!ok, salida: String(salida).slice(-6000), diff: String(diff).slice(0, 30000), ejecucion };
+    if (ok) {
+        const progreso = avance(c, { cerrar: { rol: "github", estado: "hecho", detalle: "Las pruebas pasaron en la rama " + rama },
+            agregar: [{ rol: "dueño", agente: "Tú", paso: "Revisar el cambio y aprobar o rechazar" }] });
+        await fs.set(`Propuestas/${id}`, { estado: "cambio_listo", prueba, rama, ejecucion, progreso, actualizadaEn: new Date() });
+        await estadoDev(fs, "esperando", "Un cambio espera tu revisión");
+        return { estado: "cambio_listo" };
+    }
+    const vueltas = (c.vueltas || 0) + 1;
+    const fallo = recortar(String(salida).split("\n").filter(Boolean).slice(-25).join("\n"), 2500);
+    if (vueltas >= MAX_VUELTAS) {
+        const progreso = avance(c, { cerrar: { rol: "github", estado: "error", detalle: fallo } });
+        await fs.set(`Propuestas/${id}`, { estado: "cambio_error", error: fallo, prueba, ejecucion, vueltas, progreso, actualizadaEn: new Date() });
+        await estadoDev(fs, "error", "No logré que pasaran las pruebas");
+        return { estado: "cambio_error" };
+    }
+    const progreso = avance(c, { cerrar: { rol: "github", estado: "error", detalle: fallo } });
+    await fs.set(`Propuestas/${id}`, { estado: "cambio_en_curso", etapa: "proponer", ultimoError: fallo, prueba, ejecucion, vueltas, fallosEtapa: 0, progreso, actualizadaEn: new Date() });
+    return { estado: "cambio_en_curso", vueltas };
+}
+
+/** GitHub avisa que el cambio aprobado ya está en las ramas. */
+export async function cambioAplicado(env, { id, ok, commit = "", error = "", ejecucion = "" }) {
+    const fs = firestore(env);
+    const c = await fs.get(`Propuestas/${id}`);
+    if (!c || c.clase !== "cambio") return { error: "no existe" };
+    const progreso = avance(c, { cerrar: { rol: "github", estado: ok ? "hecho" : "error", detalle: ok ? `En main (${String(commit).slice(0, 7)}), Claude-testing y SandBox` : String(error).slice(-800) } });
+    await fs.set(`Propuestas/${id}`, ok
+        ? { estado: "cambio_aplicado", commit, ejecucion, progreso, aplicadoEn: new Date(), actualizadaEn: new Date() }
+        : { estado: "cambio_error", error: String(error).slice(-1500), ejecucion, progreso, actualizadaEn: new Date() });
+    await estadoDev(fs, ok ? "libre" : "error", ok ? "Cambio aplicado en main" : "No se pudo aplicar el cambio");
+    return { estado: ok ? "cambio_aplicado" : "cambio_error" };
+}
+
+/* ============================================
+   Turno del cron (una etapa por vez)
+   ============================================ */
+export async function avanzarDesarrollo(env, fs = firestore(env)) {
+    const d = (await fs.get("Oficina/desarrollo")) || {};
+    if (d.paso?.en && minutosDesde(d.paso.en) < MIN_PASO) return { ocupado: d.paso.etapa };
+    let id = d.enCurso;
+    let c = id ? await fs.get(`Propuestas/${id}`) : null;
+    if (!c || c.estado !== "cambio_en_curso") {
+        const cola = (await fs.where("Propuestas", "estado", "cambio_en_curso", 10).catch(() => []))
+            .sort((a, b) => new Date(a.creadaEn) - new Date(b.creadaEn));
+        c = cola[0];
+        if (!c) { if (d.enCurso) await fs.set("Oficina/desarrollo", { enCurso: "", paso: null }); return null; }
+        id = c.id;
+    }
+    const etapa = c.etapa === "proponer" ? "proponer" : "analizar";
+    await fs.set("Oficina/desarrollo", { enCurso: id, paso: { etapa, en: new Date() } });
+    const dev = await cargarDev(fs);
+    try {
+        if (!dev) throw new Error("No hay un agente desarrollador activo (crea uno con el rol «Desarrollador de software»).");
+        const r = etapa === "analizar" ? await analizar(env, fs, c, dev) : await proponer(env, fs, c, dev);
+        await fs.set("Oficina/desarrollo", { paso: null, ...(r.libre ? { enCurso: "" } : {}) });
+        return { id, etapa, ...r };
+    } catch (err) {
+        const fallos = (c.fallosEtapa || 0) + 1;
+        const msg = recortar(err.message || String(err), 1200);
+        const final = !dev || fallos >= 2;
+        const progreso = avance(c, { cerrar: { rol: "desarrollador", estado: "error", detalle: msg } });
+        await fs.set(`Propuestas/${id}`, final
+            ? { estado: "cambio_error", error: msg, progreso, actualizadaEn: new Date() }
+            : { fallosEtapa: fallos, progreso, actualizadaEn: new Date() });
+        await fs.set("Oficina/desarrollo", { paso: null, ...(final ? { enCurso: "" } : {}) });
+        if (dev) await estadoDev(fs, final ? "error" : "libre", final ? "No pude con un cambio" : "");
+        return { id, etapa, error: msg, final };
+    }
+}
+
+async function analizar(env, fs, c, dev) {
+    await estadoDev(fs, "trabajando", "Analizando un pedido…", dev);
+    const inicio = new Date().toISOString();
+    const lecciones = (await fs.where("OficinaLecciones", "tipo", "codigo", 8).catch(() => [])).map(l => `- ${l.texto}`).join("\n");
+    const lista = Object.entries(ARCHIVOS).map(([a, d]) => `- ${a}: ${d}`).join("\n");
+    const pedido = `Pedido (${TXT_ORIGEN[c.origen] || c.origen}): ${c.pedido}
+${c.contexto ? `\nContexto:\n${c.contexto}\n` : ""}${c.origen === "rechazo" ? "\nOjo: el motivo de un rechazo puede ser de contenido (tema, tono, texto), que lo arregla el equipo de contenido y NO es trabajo tuyo. Solo propón cambio de código si el problema está en cómo los scripts dibujan, validan o arman la pieza.\n" : ""}${c.origen === "tendencias" ? "\nRevisa el catálogo de estilos frente a lo que se está usando ahora en Reels y posts de Instagram para negocios. Propón UNA plantilla nueva (estilo de banner o recurso de video) solo si de verdad falta y encaja con la marca (azul marino, dorado, blanco).\n" : ""}
+Archivos que puedes tocar:
+${lista}
+${lecciones ? `\nCosas que el dueño ya te rechazó antes:\n${lecciones}\n` : ""}
+Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases", "archivos": ["máx. 3 de la lista"], "plan": "qué vas a cambiar en cada archivo, concreto"}.`;
+    const r = await llamar(env, fs, dev, SIS_DEV, pedido);
+    const archivos = [...new Set((r.json.archivos || []).map(String))].filter(permitido).slice(0, 3);
+    const paso = { rol: "desarrollador", agente: dev.nombre, agenteId: dev.id, paso: "Analizar el pedido", inicio, fin: new Date().toISOString(), modelo: r.modelo };
+    if (!r.json.necesita_cambio || !archivos.length) {
+        const razon = recortar(r.json.razon || "No hace falta tocar código.", 600);
+        await fs.set(`Propuestas/${c.id}`, { estado: "cambio_descartado", razon, progreso: [...(c.progreso || []), { ...paso, estado: "hecho", detalle: "Sin cambio de código: " + razon }], actualizadaEn: new Date() });
+        await estadoDev(fs, "libre", "No hacía falta tocar código", dev);
+        return { libre: true, necesitaCambio: false };
+    }
+    await fs.set(`Propuestas/${c.id}`, {
+        etapa: "proponer", archivos, plan: recortar(r.json.plan || "", 2000), razon: recortar(r.json.razon || "", 600), fallosEtapa: 0,
+        progreso: [...(c.progreso || []), { ...paso, estado: "hecho", detalle: `Va a tocar ${archivos.join(", ")}. ${recortar(r.json.plan || "", 400)}` }], actualizadaEn: new Date()
+    });
+    await estadoDev(fs, "trabajando", "Escribiendo el cambio…", dev);
+    return { archivos };
+}
+
+async function proponer(env, fs, c, dev) {
+    await estadoDev(fs, "trabajando", "Escribiendo el cambio…", dev);
+    const inicio = new Date().toISOString();
+    const archivos = (c.archivos || []).filter(permitido);
+    const textos = {};
+    for (const a of archivos) {
+        const r = await fetch(RAW + a);
+        if (r.ok) textos[a] = await r.text();
+        else if (!a.startsWith("tests/")) throw new Error(`No pude leer ${a} de main (${r.status})`);
+    }
+    const codigo = Object.entries(textos).map(([a, t]) => `===== ${a} =====\n${t}`).join("\n\n");
+    if (codigo.length > MAX_CODIGO) throw new Error(`Los archivos elegidos suman ${codigo.length} caracteres; es demasiado para una sola pasada.`);
+    const pedido = `Pedido: ${c.pedido}
+${c.contexto ? `Contexto:\n${c.contexto}\n` : ""}Plan acordado: ${c.plan || "(sin plan)"}
+${c.ultimoError ? `\nTu intento anterior falló. Corrígelo:\n${c.ultimoError}\n${c.cambios?.length ? `Cambios que habías propuesto: ${recortar(JSON.stringify(c.cambios), 6000)}\n` : ""}` : ""}
+Archivos actuales (rama main):
+${codigo || "(ninguno: solo pruebas nuevas)"}
+
+Devuelve {"resumen": "qué cambia y por qué, para el dueño, máx. 5 líneas", "cambios": [{"archivo": "render_banner_html.py", "buscar": "texto EXACTO que hoy está en el archivo y aparece UNA sola vez (incluye líneas vecinas si hace falta)", "reemplazar": "el texto nuevo"}], "pruebas": "qué valida la prueba que agregaste"}.
+Para crear un archivo de prueba nuevo usa "buscar": "" y pon el archivo completo en "reemplazar" (solo en tests/test_*.py). Respeta la indentación exacta de Python.`;
+    const r = await llamar(env, fs, dev, SIS_DEV, pedido);
+    const cambios = (Array.isArray(r.json.cambios) ? r.json.cambios : []).slice(0, 12)
+        .map(x => ({ archivo: String(x.archivo || ""), buscar: String(x.buscar ?? ""), reemplazar: String(x.reemplazar ?? "") }));
+    const problemas = revisarCambios(cambios, textos);
+    const paso = { rol: "desarrollador", agente: dev.nombre, agenteId: dev.id, paso: c.ultimoError ? "Corregir el cambio" : "Escribir el cambio", inicio, fin: new Date().toISOString(), modelo: r.modelo };
+    const vueltas = c.vueltas || 0;
+    if (problemas.length) {
+        const detalle = problemas.join("\n");
+        if (vueltas + 1 >= MAX_VUELTAS) {
+            await fs.set(`Propuestas/${c.id}`, { estado: "cambio_error", error: detalle, cambios, progreso: [...(c.progreso || []), { ...paso, estado: "error", detalle }], actualizadaEn: new Date() });
+            await estadoDev(fs, "error", "No logré escribir el cambio", dev);
+            return { libre: true, error: detalle };
+        }
+        await fs.set(`Propuestas/${c.id}`, { ultimoError: detalle, cambios, vueltas: vueltas + 1, fallosEtapa: 0, progreso: [...(c.progreso || []), { ...paso, estado: "error", detalle }], actualizadaEn: new Date() });
+        return { reintento: vueltas + 1, problemas };
+    }
+    const rama = `oficina/cambio-${c.id}`;
+    await despachar(env, "oficina-cambio-probar", { id: c.id, rama, cambios });
+    const progreso = [...(c.progreso || []), { ...paso, estado: "hecho", detalle: recortar(r.json.resumen || "", 600) },
+        { rol: "github", agente: "GitHub", paso: "Probar en una rama aparte", estado: "trabajando", inicio: new Date().toISOString() }];
+    await fs.set(`Propuestas/${c.id}`, { estado: "cambio_probando", resumen: recortar(r.json.resumen || "", 1200), pruebas: recortar(r.json.pruebas || "", 600), cambios, rama, ultimoError: "", progreso, actualizadaEn: new Date() });
+    await estadoDev(fs, "trabajando", "Probando el cambio en GitHub…", dev);
+    return { libre: true, rama, cambios: cambios.length };
+}
+
+/** Lo mismo que revisa GitHub antes de aplicar, para no gastar una ejecución en un cambio que no encaja. */
+export function revisarCambios(cambios, textos) {
+    const problemas = [];
+    if (!cambios.length) problemas.push("No propusiste ningún cambio.");
+    for (const [i, x] of cambios.entries()) {
+        const n = `Cambio ${i + 1} (${x.archivo || "sin archivo"})`;
+        if (!permitido(x.archivo)) { problemas.push(`${n}: ese archivo no se puede tocar.`); continue; }
+        if (!x.buscar) {
+            if (!x.archivo.startsWith("tests/")) problemas.push(`${n}: "buscar" vacío solo sirve para crear pruebas en tests/.`);
+            else if (Object.hasOwn(textos, x.archivo)) problemas.push(`${n}: esa prueba ya existe; edítala con un "buscar".`);
+            continue;
+        }
+        const texto = textos[x.archivo];
+        if (texto === undefined) { problemas.push(`${n}: no leíste ese archivo; agrégalo al plan.`); continue; }
+        const veces = texto.split(x.buscar).length - 1;
+        if (veces !== 1) problemas.push(`${n}: el texto de "buscar" aparece ${veces} veces; debe aparecer exactamente una (cópialo tal cual, con sus espacios).`);
+        if (x.buscar === x.reemplazar) problemas.push(`${n}: "buscar" y "reemplazar" son iguales.`);
+    }
+    return problemas;
+}
+
+/** Vigilante (cada 5 min): cambios que GitHub no devolvió. */
+export async function vigilarDesarrollo(fs) {
+    const colgados = [];
+    for (const est of ["cambio_probando", "cambio_aplicando"]) {
+        for (const c of await fs.where("Propuestas", "estado", est, 10).catch(() => [])) {
+            if (minutosDesde(c.actualizadaEn) < MIN_COLGADO_GITHUB) continue;
+            const motivo = `GitHub Actions no respondió en ${MIN_COLGADO_GITHUB} minutos (revisa el flujo oficina-cambio en jdt-contenido).`;
+            await fs.set(`Propuestas/${c.id}`, { estado: "cambio_error", error: motivo, progreso: avance(c, { cerrar: { estado: "error", detalle: motivo } }), actualizadaEn: new Date() }).catch(() => {});
+            colgados.push(c.id);
+        }
+    }
+    return colgados;
+}
+
+/** Una vez por semana (lunes 10 a. m. de Bogotá), si está activo en Oficina/config.desarrollo. */
+export async function revisarTendencias(env, fs) {
+    const b = new Date(Date.now() - 5 * 3600 * 1000);
+    const config = (await fs.get("Oficina/config")) || {};
+    const cfg = { tendencias: true, dia: 1, hora: 10, ...(config.desarrollo || {}) };
+    if (!cfg.tendencias || b.getUTCDay() !== Number(cfg.dia) || b.getUTCHours() !== Number(cfg.hora)) return null;
+    const semana = b.toISOString().slice(0, 10);
+    const d = (await fs.get("Oficina/desarrollo")) || {};
+    if (d.tendencias === semana) return null;
+    await fs.set("Oficina/desarrollo", { tendencias: semana });
+    return pedirCambio(env, { origen: "tendencias", pedido: "Revisión semanal: ¿falta alguna plantilla de moda (estilo de banner o recurso de video) en los scripts?" }, fs);
+}
+
+/* ============================================
+   Internos
+   ============================================ */
+async function cargarDev(fs) {
+    const agentes = (await fs.list("Agentes").catch(() => [])).filter(a => a.activo !== false);
+    return agentes.find(a => a.id === "desarrollador") || agentes.find(a => /desarroll/i.test(a.rol || "")) || null;
+}
+
+async function estadoDev(fs, estado, burbuja, dev) {
+    dev = dev || await cargarDev(fs);
+    if (dev) await fs.set(`Agentes/${dev.id}`, { estado, burbuja: burbuja || "", actualizadoEn: new Date() }).catch(() => {});
+}
+
+async function llamar(env, fs, dev, sistema, pedido) {
+    const config = (await fs.get("Oficina/config")) || {};
+    const r = await chatConCadena(env, {
+        modelos: cadena(dev).map(id => ({ id, limiteDia: limiteDe(config, id) })),
+        sistema: `${dev.prompt || ""}\n\n${sistema}`.trim(),
+        mensajes: [{ role: "user", content: pedido }],
+        json: true, limiteMs: LIMITE_ETAPA_MS, maxCaracteres: MAX_CODIGO + 20000
+    });
+    return { json: leerJSON(r.texto), modelo: r.modelo + (r.intentos?.length ? ` (tras ${r.intentos.length} fallido${r.intentos.length > 1 ? "s" : ""})` : "") };
+}
+
+async function despachar(env, evento, cambio) {
+    if (!env.GITHUB_TOKEN) throw new Error("Falta el secreto GITHUB_TOKEN en el worker");
+    const r = await fetch(`https://api.github.com/repos/${REPO}/dispatches`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "jdt-oficina", "Content-Type": "application/json" },
+        body: JSON.stringify({ event_type: evento, client_payload: { cambio } })
+    });
+    if (!r.ok) throw new Error(`GitHub no aceptó el envío (${r.status}): ${(await r.text()).slice(0, 200)}`);
+}
+
+function avance(c, { cerrar, agregar = [] }) {
+    const lista = Array.isArray(c.progreso) ? c.progreso.map(x => ({ ...x })) : [];
+    const ahora = new Date().toISOString();
+    if (cerrar) {
+        const x = [...lista].reverse().find(q => q.estado === "trabajando" && (!cerrar.rol || q.rol === cerrar.rol));
+        if (x) Object.assign(x, { estado: cerrar.estado, fin: ahora, detalle: recortar(cerrar.detalle || "", 800) });
+    }
+    for (const n of agregar) lista.push({ inicio: ahora, estado: "trabajando", ...n });
+    return lista.slice(-40);
+}
+const minutosDesde = (f) => { const t = f ? new Date(f).getTime() : NaN; return Number.isFinite(t) ? (Date.now() - t) / 60000 : Infinity; };
+const recortar = (t, n) => { t = String(t || ""); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
+function conEstado(msg, status) { const e = new Error(msg); e.status = status; return e; }

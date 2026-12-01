@@ -17,6 +17,7 @@
  */
 import { chatConCadena } from "./oficina.js";
 import { firestore } from "./firestore.js";
+import { pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias } from "./desarrollo.js";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO_CONTENIDO}/main/`;
@@ -362,6 +363,8 @@ export async function rechazar(env, id, motivo, quien) {
     const progreso = avance(p, { cerrar: { rol: "dueño", estado: "error", detalle: "Rechazada" + (motivo?.trim() ? ": " + motivo.trim() : "") } });
     await fs.set(`Propuestas/${id}`, { estado: "rechazada", motivo: motivo || "", rechazadaPor: quien, rechazadaEn: new Date(), progreso, actualizadaEn: new Date() });
     if (motivo?.trim()) await fs.add("OficinaLecciones", { texto: motivo.trim().slice(0, 500), propuesta: id, tema: p.tema?.titulo || "", fecha: new Date() });
+    // El desarrollador decide si el motivo es de los scripts (y lo arregla) o de contenido (y no hace nada).
+    if (motivo?.trim()) await pedirCambio(env, { origen: "rechazo", pedido: motivo.trim(), contexto: resumenPieza(p), propuestaId: id, quien }, fs).catch(() => {});
     return { estado: "rechazada" };
 }
 
@@ -398,6 +401,8 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
     }
     await fs.set(`Propuestas/${id}`, { estado: "error_previa", error: String(error || "").slice(-1500), ejecucion, progreso: avance(p, { cerrar: { rol: "render", estado: "error", detalle: String(error || "").slice(-600) } }), actualizadaEn: new Date() });
     await moverEquipo(fs, "jefe", "error", "No se pudo generar el video de muestra");
+    // Si se cayó un script (no el contenido), el desarrollador lo revisa.
+    if (/Traceback|Error:|falló/.test(String(error || ""))) await pedirCambio(env, { origen: "error", pedido: "La vista previa falló tres veces por un error de los scripts. Revisa si es un fallo del código y corrígelo.", contexto: `${resumenPieza(p)}\n\nError:\n${String(error || "").slice(-2500)}`, propuestaId: id }, fs).catch(() => {});
     return { estado: "error_previa" };
 }
 
@@ -478,6 +483,12 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
             await fs.set("Oficina/produccion", { solicitud: null });
             resumen.produccion = await producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` });
         } else resumen.horario = await tocaHorario(env, fs, prod);
+        // El desarrollador solo trabaja cuando el contenido no gastó el turno (límite de peticiones por invocación).
+        const ocupado = resumen.etapa || resumen.produccion || resumen.horario?.resultado;
+        if (!ocupado) {
+            resumen.tendencias = await revisarTendencias(env, fs).catch(err => ({ error: err.message }));
+            resumen.desarrollo = await avanzarDesarrollo(env, fs).catch(err => ({ error: err.message }));
+        }
         return resumen;
     }
 
@@ -496,6 +507,8 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
             resumen.colgadas.push(p.id);
         }
     }
+
+    resumen.cambiosColgados = await vigilarDesarrollo(fs).catch(() => []);
 
     // 2) Agentes que se quedaron "trabajando" sin una producción viva, o con un error de hace más de 30 minutos.
     const prod = (await fs.get("Oficina/produccion")) || {};
@@ -533,6 +546,13 @@ function avance(p, { cerrar, agregar = [] }) {
     return lista.slice(-40);
 }
 const GITHUB = (rol, paso) => ({ rol, agente: "GitHub", paso });
+
+/** Lo esencial de una propuesta para que el desarrollador entienda de qué pieza hablan. */
+function resumenPieza(p) {
+    const escenas = (p.guion?.escenas || []).map((e, i) => `${i + 1}. ${e.tipo}${e.look ? " · " + e.look : ""}${e.transicion ? " · transición " + e.transicion : ""}${e.fx ? " · fx " + [].concat(e.fx).join("/") : ""}`).join("\n");
+    return recortar([`Propuesta «${p.tema?.titulo || "sin tema"}» (${p.tipo || "?"})`, escenas && `Escenas del Reel:\n${escenas}`,
+        p.banner && `Banner: ${JSON.stringify(p.banner)}`, p.previa?.estiloBanner && `Estilo de banner usado: ${p.previa.estiloBanner}`].filter(Boolean).join("\n"), 3500);
+}
 async function reparar(env, fs, p, errores) {
     const equipo = await cargarEquipo(fs);
     const config = (await fs.get("Oficina/config")) || {};
@@ -658,12 +678,12 @@ export function leerJSON(texto) {
 }
 
 /** La cadena del agente y, al final, los respaldos de otros proveedores que no tenga (máx. 6). */
-function cadena(ag) {
+export function cadena(ag) {
     const propia = ag?.modelos?.length ? ag.modelos : [];
     return [...new Set([...propia, ...MODELOS_RESPALDO])].slice(0, 6);
 }
 
-function limiteDe(config, id) {
+export function limiteDe(config, id) {
     return (config.modelos || []).find(m => m.id === id)?.limiteDia || 0;
 }
 const diaBogota = () => new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);

@@ -118,3 +118,20 @@ oficina escribiendo en `Agentes/{id}` los campos `estado` (`libre`, `trabajando`
 
 ---
 Primer despliegue automático desde GitHub: 2026-11-29.
+
+## Agente desarrollador (cambios de código de jdt-contenido)
+
+`desarrollo.js`. Un agente con rol «Desarrollador de software» (o id `desarrollador`) da soporte a los scripts:
+
+- **Cuándo trabaja:** cuando rechazas una propuesta con motivo (él decide si es de código o de contenido),
+  cuando la vista previa se cae por un error de los scripts, los lunes a las 10 a. m. (revisión de tendencias;
+  se cambia o apaga con `Oficina/config.desarrollo = { tendencias, dia, hora }`) y cuando le pides algo en
+  **Cambios de código** del admin.
+- **Cómo:** una etapa por turno del cron, solo si la producción de contenido no gastó ese turno.
+  Analiza → propone cambios `{archivo, buscar, reemplazar}` sobre una lista cerrada de scripts y `tests/test_*.py`
+  (el worker comprueba que cada `buscar` exista una sola vez) → GitHub (`oficina-cambio.yml`) lo prueba en la
+  rama `oficina/cambio-<id>` → tú apruebas o rechazas. Si las pruebas fallan, corrige solo (máx. 3 vueltas).
+- **Al aprobar:** pasa a Claude-testing, main y SandBox. ChatGPT-testing nunca se toca. Al rechazar se borra la rama
+  y el motivo queda como lección (`OficinaLecciones`, tipo `codigo`).
+- Los cambios se guardan en `Propuestas` con `clase: "cambio"` y estados `cambio_*`: no necesitan reglas nuevas de Firestore.
+- Rutas: `POST /cambios`, `POST /cambios/:id/aprobar|rechazar`; avisos de GitHub: `/cambio-probado`, `/cambio-aplicado`.

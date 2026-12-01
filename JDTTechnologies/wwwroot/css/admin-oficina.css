@@ -320,3 +320,18 @@
 /* Último turno automático, debajo del horario de la bandeja */
 .of-turno { display: block; margin-top: .25rem; font-size: .8rem; color: var(--muted, #94a3b8); }
 .of-turno.is-error { color: #fca5a5; }
+
+/* ---------- Cambios de código (agente desarrollador) ---------- */
+.of-cambios { margin-top: 1.25rem; }
+.of-cambio-form { display: flex; gap: .6rem; align-items: stretch; margin: .75rem 0 .25rem; }
+.of-cambio-form textarea { flex: 1; min-height: 2.75rem; resize: vertical; padding: .6rem .8rem; border-radius: 10px; background: var(--bg-alt); color: var(--text); border: 1px solid var(--border); font: .9rem 'Inter', sans-serif; }
+.of-cambio-form textarea:focus { outline: none; border-color: var(--border-hover); box-shadow: 0 0 0 3px rgba(250, 204, 21, .12); }
+@media (max-width: 640px) { .of-cambio-form { flex-direction: column; } }
+.of-cambio-archivos { display: flex; flex-wrap: wrap; gap: .35rem; margin: .25rem 0 .5rem; }
+.of-cambio-archivos code { font-size: .75rem; padding: .15rem .45rem; border-radius: 6px; background: rgba(148, 163, 184, .14); }
+.of-diff pre { max-height: 420px; overflow: auto; font-size: .75rem; line-height: 1.45; }
+.of-diff pre span { display: block; white-space: pre; }
+.of-diff .is-mas { background: rgba(62, 207, 142, .14); color: #a7f3d0; }
+.of-diff .is-menos { background: rgba(255, 107, 107, .14); color: #fecaca; }
+.of-diff .is-hunk { color: #93c5fd; }
+.of-diff .is-meta { color: var(--muted, #94a3b8); }
