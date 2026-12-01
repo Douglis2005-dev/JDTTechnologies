@@ -137,4 +137,5 @@ Primer despliegue automático desde GitHub: 2026-11-29.
 - **Al aprobar:** pasa a Claude-testing, main y SandBox. ChatGPT-testing nunca se toca. Al rechazar se borra la rama
   y el motivo queda como lección (`OficinaLecciones`, tipo `codigo`).
 - Los cambios se guardan en `Propuestas` con `clase: "cambio"` y estados `cambio_*`: no necesitan reglas nuevas de Firestore.
+- Las reglas generales de los agentes y las extra del desarrollador se editan en el botón «Reglas» del admin (`Oficina/config.reglas`); vacías = las de fábrica.
 - Rutas: `POST /cambios`, `POST /cambios/:id/aprobar|rechazar`; avisos de GitHub: `/cambio-probado`, `/cambio-aplicado`.

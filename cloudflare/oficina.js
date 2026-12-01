@@ -111,7 +111,7 @@ async function chat(body, env) {
         .slice(-MAX_MENSAJES)
         .map(m => ({ role: m.role, content: m.content.slice(0, Math.min(body.maxCaracteres || MAX_CARACTERES, 250000)) }));   // el desarrollador manda scripts enteros
     if (!mensajes.length || mensajes[mensajes.length - 1].role !== "user") throw conEstado("El último mensaje debe ser del usuario", 400);
-    const sistema = String(body.sistema || "").slice(0, 8000) + (body.json ? "\n\nResponde únicamente con JSON válido, sin texto adicional." : "");
+    const sistema = String(body.sistema || "").slice(0, 12000) + (body.json ? "\n\nResponde únicamente con JSON válido, sin texto adicional." : "");
 
     const intentos = [];
     const temporales = [];

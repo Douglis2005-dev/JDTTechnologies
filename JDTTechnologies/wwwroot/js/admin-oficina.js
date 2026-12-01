@@ -122,7 +122,7 @@ async function cargarConfig(ctx) {
         const snap = await ctx.withTimeout(getDoc(doc(ctx.db, ...DOC_CONFIG)));
         if (snap.exists()) {
             const d = snap.data();
-            ctx.config = { endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE, produccion: d.produccion || {} };
+            ctx.config = { endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE, produccion: d.produccion || {}, reglas: d.reglas || {} };
         }
     } catch (err) {
         console.warn("[oficina] config:", err.code || err.message);
@@ -226,7 +226,7 @@ async function llamarModelo(ctx, agente, mensajes, { json = false, extra = "" } 
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
         body: JSON.stringify({
             modelos: cadena.map(id => ({ id, limiteDia: limites[id] || 0 })),
-            sistema: `${agente.prompt || ""}\n\n${REGLAS_OFICINA}${extra ? "\n\n" + extra : ""}\n\n${estadoReal(ctx, agente)}`.trim(),
+            sistema: `${agente.prompt || ""}\n\n${reglas(ctx).generales}${extra ? "\n\n" + extra : ""}\n\n${estadoReal(ctx, agente)}`.trim(),
             mensajes, json
         })
     }), 90000);
@@ -410,12 +410,13 @@ async function enviarMensaje(ctx, texto) {
 /* ---------- Chat con el desarrollador: lo que le pidas queda como tarea ---------- */
 function esDesarrollador(a) { return a.id === "desarrollador" || /desarroll/i.test(a.rol || ""); }
 
-const INSTRUCCION_DESARROLLADOR = `EXCEPCIÓN PARA TI (DESARROLLADOR), por encima de las reglas de la oficina:
+// Reglas extra del desarrollador (editables en «Reglas»). El formato JSON de abajo es fijo: el código depende de él.
+const REGLAS_DESARROLLADOR = `EXCEPCIÓN PARA TI (DESARROLLADOR), por encima de las reglas de la oficina:
 - Tú SÍ ves el código y los errores: con cada mensaje del dueño te llega un bloque «MATERIAL DE TRABAJO» con los errores reales que guardó la oficina (trazas completas de los scripts) y el contenido de los scripts de jdt-contenido (rama main) que se nombran en la conversación o en esos errores. Úsalo para explicar qué pasó y qué hay que cambiar. Nunca digas que no tienes acceso a GitHub o al repositorio.
 - Si te falta un archivo, pide su nombre (lista en el material). Lo que no ves son los logs completos de GitHub Actions: solo los errores que guardó la oficina.
-- Tus tareas (las que creas aquí) sí leen los archivos que necesiten de main, escriben el cambio y lo prueban en GitHub en una rama aparte.
+- Tus tareas (las que creas aquí) sí leen los archivos que necesiten de main, escriben el cambio y lo prueban en GitHub en una rama aparte.`;
 
-TU CHAT CREA TAREAS DE CÓDIGO:
+const FORMATO_DESARROLLADOR = `TU CHAT CREA TAREAS DE CÓDIGO:
 - Si en su último mensaje el dueño te pide un cambio concreto a los scripts de jdt-contenido (arreglar algo, agregar un icono, estilo, plantilla, escena, validación, etc.), crea la tarea: "crear_tarea": true y en "pedido" escribe la instrucción completa y autocontenida (con los detalles que dio antes en este chat), como se la dirías a otro programador.
 - Si solo pregunta, conversa, o no está claro qué cambiar, "crear_tarea": false y pregunta lo que falte.
 - Nunca digas que ya cambiaste el código: la tarea la trabajas en los próximos minutos, se prueba en una rama aparte y el dueño la aprueba en «Tareas del equipo».
@@ -475,7 +476,7 @@ async function materialDesarrollador(ctx, mensajes) {
 async function responderDesarrollador(ctx, a, mensajes) {
     const material = await materialDesarrollador(ctx, mensajes);
     const conMaterial = mensajes.map((m, i) => i === mensajes.length - 1 ? { ...m, content: `${material.texto}\n\nMENSAJE DEL DUEÑO:\n${m.content}` } : m);
-    const r = await llamarModelo(ctx, a, conMaterial, { json: true, extra: INSTRUCCION_DESARROLLADOR });
+    const r = await llamarModelo(ctx, a, conMaterial, { json: true, extra: `${reglas(ctx).desarrollador}\n\n${FORMATO_DESARROLLADOR}` });
     let d;
     try { d = JSON.parse(String(r.texto).replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return r; }
     let texto = String(d.respuesta || "").trim() || "Listo.";
@@ -865,6 +866,32 @@ async function guardarHorario(ctx) {
     } catch (err) { ctx.setMsg($("ofhMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
 }
 
+/* ---------- Reglas de los agentes (Oficina/config.reglas) ---------- */
+// Si no se han editado, valen las de fábrica (REGLAS_OFICINA y REGLAS_DESARROLLADOR).
+function reglas(ctx) {
+    const r = ctx.config.reglas || {};
+    return { generales: (r.generales || "").trim() || REGLAS_OFICINA, desarrollador: (r.desarrollador || "").trim() || REGLAS_DESARROLLADOR };
+}
+function abrirReglas(ctx) {
+    const $ = ctx.$, r = reglas(ctx);
+    $("ofrGenerales").value = r.generales;
+    $("ofrDesarrollador").value = r.desarrollador;
+    ctx.setMsg($("ofrMsg"), "");
+    $("oficinaReglasDialog").showModal();
+}
+async function guardarReglas(ctx, deFabrica = false) {
+    const $ = ctx.$;
+    const generales = deFabrica ? "" : $("ofrGenerales").value.trim();
+    const desarrollador = deFabrica ? "" : $("ofrDesarrollador").value.trim();
+    // Guardar el texto de fábrica tal cual equivale a no haberlo editado: así futuras mejoras de fábrica sí llegan.
+    const valor = { generales: generales === REGLAS_OFICINA ? "" : generales, desarrollador: desarrollador === REGLAS_DESARROLLADOR ? "" : desarrollador };
+    try {
+        await guardarConfig(ctx, { ...ctx.config, reglas: valor });
+        if (deFabrica) { $("ofrGenerales").value = REGLAS_OFICINA; $("ofrDesarrollador").value = REGLAS_DESARROLLADOR; ctx.setMsg($("ofrMsg"), "Se restauraron las reglas de fábrica.", "success"); }
+        else $("oficinaReglasDialog").close();
+    } catch (err) { ctx.setMsg($("ofrMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
+}
+
 function abrirConfig(ctx) {
     const $ = ctx.$;
     $("ofcEndpoint").value = ctx.config.endpoint || "";
@@ -932,6 +959,12 @@ function wireUI(ctx) {
     $("oficinaConfigBtn").addEventListener("click", () => abrirConfig(ctx));
     $("oficinaHorarioBtn").addEventListener("click", () => abrirHorario(ctx));
     $("oficinaHorarioBtn").hidden = !ctx.canEdit;
+    $("oficinaReglasBtn").addEventListener("click", () => abrirReglas(ctx));
+    $("oficinaReglasBtn").hidden = !ctx.canEdit;
+    $("ofrForm").addEventListener("submit", (e) => { e.preventDefault(); guardarReglas(ctx); });
+    $("ofrFabrica").addEventListener("click", () => { if (confirm("¿Volver a las reglas de fábrica? Se pierde lo que editaste.")) guardarReglas(ctx, true); });
+    $("ofrCerrar").addEventListener("click", () => $("oficinaReglasDialog").close());
+    $("ofrCancelar").addEventListener("click", () => $("oficinaReglasDialog").close());
     $("ofhForm").addEventListener("submit", (e) => { e.preventDefault(); guardarHorario(ctx); });
     $("ofhCerrar").addEventListener("click", () => $("oficinaHorarioDialog").close());
     $("ofhCancelar").addEventListener("click", () => $("oficinaHorarioDialog").close());
