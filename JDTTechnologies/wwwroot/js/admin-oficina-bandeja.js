@@ -6,7 +6,7 @@
    aprobarlas o rechazarlas. Aprobar -> el worker manda a GitHub Actions a renderizar
    y subir el Reel y el banner a jdt-contenido. Rechazar -> el motivo queda como lección.
    ============================================ */
-import { collection, onSnapshot, query, orderBy, limit } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { collection, doc, onSnapshot, query, orderBy, limit } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { dibujarRetrato } from "./admin-oficina-escena.js";
 
 const ESTADOS = {
@@ -51,6 +51,7 @@ export function resumenBandeja(ctx) {
     deHoy.slice(0, 8).forEach(p => out.push(linea(p)));
     const antes = lista.filter(p => dia(p.creadaEn) !== hoy).slice(0, 4);
     if (antes.length) { out.push("Últimas propuestas de días anteriores:"); antes.forEach(p => out.push(linea(p))); }
+    if (ctx.ultimoTurno?.en) out.push(`Último turno automático (${fecha(ctx.ultimoTurno.en)}): ${ctx.ultimoTurno.iniciada ? "el equipo arrancó" : "no arrancó: " + (ctx.ultimoTurno.motivo || "sin motivo")}.`);
     out.push(`En las últimas ${lista.length}: ${cuenta("pendiente")} esperan aprobación, ${cuenta("publicada")} publicadas, ${cuenta("rechazada")} rechazadas, ${lista.filter(p => /error|descartada/.test(p.estado || "")).length} con error.`);
     return out.join("\n");
 }
@@ -98,7 +99,28 @@ export function iniciarBandeja(ctx) {
         $("ofBandejaVacio").hidden = false;
         $("ofBandejaVacio").textContent = "No se pudo leer la bandeja (" + (err.code || err.message) + "). Revisa las reglas de Firestore para Propuestas.";
     });
-    return { detener() { unsub(); clearInterval(reloj); } };
+    const unsubTurno = escucharTurno(ctx);
+    return { detener() { unsub(); unsubTurno(); clearInterval(reloj); } };
+}
+
+// Último turno automático (Oficina/produccion.ultimoHorario, lo escribe el worker): así se ve si el horario
+// arrancó al equipo o por qué se lo saltó, sin adivinar.
+function escucharTurno(ctx) {
+    const cab = ctx.$("ofBandejaHorario");
+    if (!cab) return () => {};
+    let nodo = document.getElementById("ofBandejaTurno");
+    if (!nodo) { nodo = el("small", "of-turno"); nodo.id = "ofBandejaTurno"; nodo.hidden = true; cab.after(nodo); }
+    return onSnapshot(doc(ctx.db, "Oficina", "produccion"), (snap) => {
+        const u = snap.data()?.ultimoHorario;
+        ctx.ultimoTurno = u || null;
+        if (!u?.en) { nodo.hidden = true; return; }
+        const cuando = fecha(u.en);
+        nodo.textContent = u.iniciada
+            ? `Último turno automático: ${cuando}, el equipo arrancó.`
+            : `Último turno automático: ${cuando}, no arrancó (${u.motivo || "sin motivo registrado"}).`;
+        nodo.classList.toggle("is-error", !u.iniciada);
+        nodo.hidden = false;
+    }, () => { nodo.hidden = true; });
 }
 
 async function api(ctx, ruta, body) {

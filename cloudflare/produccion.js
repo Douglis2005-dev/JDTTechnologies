@@ -101,7 +101,8 @@ export async function producir(env, { motivo = "cron", forzar = false } = {}) {
     const progreso = [{ rol: "investigador", agente: leo?.nombre || "Leo", agenteId: leo?.id || "", paso: "Buscar tendencias y temas", estado: "trabajando", inicio: new Date().toISOString() }];
     const id = await fs.add("Propuestas", { estado: "produciendo", etapa: "investigar", vuelta: 0, fallosEtapa: 0, creadaEn: new Date(), actualizadaEn: new Date(), dia: hoy, motivo, progreso, trabajo: {}, agentes: {} });
     await fs.lote([
-        { ruta: "Oficina/produccion", datos: { dia: hoy, hechas: hechasHoy + 1, ultima: new Date(), motivo, enCurso: id, enCursoDesde: new Date(), paso: null } },
+        // Solo las automáticas cuentan para el máximo diario: «Producir ahora» no le quita turnos al horario.
+        { ruta: "Oficina/produccion", datos: { dia: hoy, hechas: forzar ? hechasHoy : hechasHoy + 1, manuales: (contador.dia === hoy ? (contador.manuales || 0) : 0) + (forzar ? 1 : 0), ultima: new Date(), motivo, enCurso: id, enCursoDesde: new Date(), paso: null } },
         ...(leo ? [{ ruta: `Agentes/${leo.id}`, datos: { estado: "trabajando", burbuja: "Buscando tendencias…", actualizadoEn: new Date() } }] : [])
     ]);
     return { id, iniciada: true };
@@ -440,12 +441,18 @@ function ahoraBogota() {
 async function tocaHorario(env, fs, prod) {
     const b = ahoraBogota();
     const franja = `${b.fecha}T${b.hora}`;
-    if (prod.enCurso || prod.solicitud?.en || prod.franja === franja || b.minuto >= 30) return null;
+    // Toda la hora sirve: si el equipo está ocupado al empezar la hora, el turno espera a que se libere
+    // (antes solo se miraban los primeros 30 minutos y una producción larga hacía perder el turno).
+    if (prod.enCurso || prod.solicitud?.en || prod.franja === franja) return null;
     const config = (await fs.get("Oficina/config")) || {};
     const h = { ...HORARIO_BASE, ...(config.produccion || {}) };
-    await fs.set("Oficina/produccion", { franja });
     const toca = h.activa !== false && (h.horas || []).map(Number).includes(b.hora) && (h.dias || []).map(Number).includes(b.dia);
-    return toca ? { franja, resultado: await producir(env, { motivo: `horario ${b.hora}:00` }) } : { franja, toca: false };
+    if (!toca) { await fs.set("Oficina/produccion", { franja }); return { franja, toca: false }; }
+    await fs.set("Oficina/produccion", { franja });
+    const resultado = await producir(env, { motivo: `horario ${b.hora}:00` });
+    // Queda registrado qué pasó en el último turno automático: el panel lo muestra en la bandeja.
+    await fs.set("Oficina/produccion", { ultimoHorario: { franja, hora: b.hora, en: new Date(), iniciada: !!resultado.iniciada, motivo: resultado.saltado || "" } }).catch(() => {});
+    return { franja, resultado };
 }
 
 /** "Producir ahora": solo deja la solicitud; el turno de cada minuto la atiende en segundo plano. */
@@ -530,8 +537,11 @@ async function reparar(env, fs, p, errores) {
     const equipo = await cargarEquipo(fs);
     const config = (await fs.get("Oficina/config")) || {};
     const lista = errores.map(e => `- ${e}`).join("\n");
-    const delBanner = errores.some(e => /^(banner|caption_banner)/.test(e));
-    const delGuion = errores.some(e => !/^(banner|caption_banner)/.test(e));
+    // Un error es del banner si el validador lo marca así o si falló el script del banner en el render
+    // (antes los errores de render_banner.py le llegaban a la guionista y el banner nunca se corregía).
+    const esBanner = (e) => /^(banner|caption_banner)/.test(e) || /render_banner|El icono '/.test(e);
+    const delBanner = errores.some(esBanner);
+    const delGuion = errores.some(e => !esBanner(e));
     const salida = { _modelos: {} };
     const llamar = async (rol, sistema, pedido) => {
         const ag = equipo[rol];

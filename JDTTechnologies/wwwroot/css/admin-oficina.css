@@ -316,3 +316,7 @@
 .of-horas .of-chip:has(input:checked), .of-dias .of-chip:has(input:checked) { background: var(--accent, #FACC15); border-color: var(--accent, #FACC15); color: #0A0E27; font-weight: 600; }
 .of-horas .of-chip:has(input:focus-visible), .of-dias .of-chip:has(input:focus-visible) { outline: 2px solid var(--accent, #FACC15); outline-offset: 2px; }
 .of-horario-resumen { color: var(--text-muted); font-size: .85rem; }
+
+/* Último turno automático, debajo del horario de la bandeja */
+.of-turno { display: block; margin-top: .25rem; font-size: .8rem; color: var(--muted, #94a3b8); }
+.of-turno.is-error { color: #fca5a5; }
