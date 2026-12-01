@@ -687,27 +687,12 @@
                     <p class="of-vacio" id="ofBandejaVacio">No hay propuestas por ahora. El equipo deja la siguiente en el próximo turno, o pulsa «Producir ahora».</p>
                 </section>
 
-                <section class="of-bandeja of-cambios">
-                    <div class="of-bandeja-top">
-                        <div>
-                            <h2>Cambios de código <span class="of-contador" id="ofCambiosPend" hidden>0</span></h2>
-                            <small>El desarrollador ajusta los scripts de jdt-contenido cuando rechazas una propuesta, cuando un script falla o cuando hay tendencias nuevas. Todo se prueba en una rama aparte y solo pasa a main si lo apruebas.</small>
-                        </div>
-                    </div>
-                    <form class="of-cambio-form" id="ofCambioForm">
-                        <textarea id="ofCambioPedido" rows="2" maxlength="1500" placeholder="Pídele algo al desarrollador: «Agrega un estilo de banner tipo ticket de compra»"></textarea>
-                        <button type="submit" class="adm-btn adm-btn-primary" id="ofCambioBtn">Pedir cambio</button>
-                    </form>
-                    <p class="adm-msg" id="ofCambioMsg" role="status"></p>
-                    <div class="of-props" id="ofCambios"></div>
-                    <p class="of-vacio" id="ofCambiosVacio">Aún no hay cambios de código.</p>
-                </section>
-
                 <section class="of-tablero">
-                    <div class="of-panel-top"><h2>Tareas del equipo</h2><small>Lo que el jefe repartió y lo que entregó cada uno</small></div>
+                    <div class="of-panel-top"><h2>Tareas del equipo <span class="of-contador" id="ofCambiosPend" hidden>0</span></h2><small>Lo que el jefe repartió, lo que le pediste al desarrollador en su chat y lo que entregó cada uno</small></div>
                     <div id="ofTareaActiva" hidden></div>
+                    <div class="of-props" id="ofCambios"></div>
                     <div id="ofTareas"></div>
-                    <p class="of-vacio" id="ofTareasVacio">Aún no hay tareas. Escribe un objetivo arriba y el jefe lo reparte.</p>
+                    <p class="of-vacio" id="ofTareasVacio">Aún no hay tareas. Escribe un objetivo arriba y el jefe lo reparte, o pídele un cambio al desarrollador en su chat.</p>
                 </section>
             </div>
 

@@ -77,13 +77,14 @@ export function iniciarBandeja(ctx) {
     ctx.progresoAbierto = ctx.progresoAbierto || new Map();
     const reloj = setInterval(() => document.querySelectorAll("[data-of-desde]").forEach(n => { n.textContent = duracion(n.dataset.ofDesde); }), 1000);
     const pintar = () => {
+        // Una propuesta rechazada sigue "activa" mientras el desarrollador trabaja en el código que la arregla.
         const visibles = propuestas.filter(p => filtro === "todas" ? true
-            : filtro === "activas" ? !["publicada", "rechazada", "descartada"].includes(p.estado)
+            : filtro === "activas" ? !["publicada", "rechazada", "descartada"].includes(p.estado) || cambiosDe(ctx, p.id).some(abierto)
             : p.estado === filtro);
         lista.innerHTML = "";
         visibles.forEach(p => lista.appendChild(tarjeta(ctx, p)));
         $("ofBandejaVacio").hidden = visibles.length > 0;
-        const pend = propuestas.filter(p => p.estado === "pendiente").length;
+        const pend = propuestas.filter(p => p.estado === "pendiente" || cambiosDe(ctx, p.id).some(c => c.estado === "cambio_listo")).length;
         $("ofBandejaPend").textContent = pend;
         $("ofBandejaPend").hidden = pend === 0;
     };
@@ -92,7 +93,8 @@ export function iniciarBandeja(ctx) {
         $("ofBandejaVacio").textContent = "La bandeja necesita Firestore (reglas de la colección Propuestas).";
         return { detener() {} };
     }
-    // Los cambios de código del desarrollador viven en la misma colección (clase "cambio") y van en su propia sección.
+    // Los cambios de código del desarrollador viven en la misma colección (clase "cambio"): los que salen de una
+    // propuesta (rechazo o script que falló) se ven dentro de esa propuesta; los demás, como tareas del equipo.
     const q = query(collection(ctx.db, "Propuestas"), orderBy("creadaEn", "desc"), limit(40));
     const unsub = onSnapshot(q, (snap) => {
         const todos = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -106,7 +108,6 @@ export function iniciarBandeja(ctx) {
         $("ofBandejaVacio").textContent = "No se pudo leer la bandeja (" + (err.code || err.message) + "). Revisa las reglas de Firestore para Propuestas.";
     });
     const unsubTurno = escucharTurno(ctx);
-    iniciarCambios(ctx);
     return { detener() { unsub(); unsubTurno(); clearInterval(reloj); } };
 }
 
@@ -130,7 +131,7 @@ function escucharTurno(ctx) {
     }, () => { nodo.hidden = true; });
 }
 
-async function api(ctx, ruta, body) {
+export async function api(ctx, ruta, body) {
     const token = await ctx.currentUser.getIdToken();
     const r = await fetch(ctx.config.endpoint.replace(/\/$/, "") + ruta, {
         method: "POST",
@@ -156,6 +157,18 @@ async function producirAhora(ctx) {
 }
 
 function tarjeta(ctx, p) {
+    const art = tarjetaPropuesta(ctx, p);
+    // Lo que el desarrollador hace en el código por esta propuesta (rechazo o script que falló), con su propio progreso.
+    const cambios = cambiosDe(ctx, p.id);
+    if (cambios.length) {
+        const caja = el("div", "of-prop-cambios");
+        cambios.slice(0, 3).forEach(c => caja.appendChild(tarjetaCambio(ctx, c, true)));
+        art.appendChild(caja);
+    }
+    return art;
+}
+
+function tarjetaPropuesta(ctx, p) {
     const est = ESTADOS[p.estado] || { txt: p.estado, clase: "" };
     const art = document.createElement("article");
     art.className = "of-prop of-prop-" + (p.estado || "");
@@ -178,6 +191,7 @@ function tarjeta(ctx, p) {
     if (p.guion?.concepto) art.appendChild(el("p", "of-prop-concepto", p.guion.concepto));
     if (Array.isArray(p.progreso) && p.progreso.length) art.appendChild(lineaProgreso(ctx, p));
     else if (p.estado === "produciendo") art.appendChild(el("p", "of-prop-concepto", "El equipo está arrancando…"));
+
 
     // Vista previa real: el video y el banner ya generados, para verlos antes de aprobar
     if (p.previa?.video) {
@@ -361,47 +375,38 @@ const ESTADOS_CAMBIO = {
     cambio_descartado: { txt: "No hacía falta tocar código", clase: "libre" },
     cambio_error: { txt: "No se pudo", clase: "error" }
 };
-const ORIGEN_CAMBIO = { manual: "Pedido tuyo", rechazo: "Por un rechazo", error: "Falló un script", tendencias: "Tendencias de la semana" };
+const ORIGEN_CAMBIO = { chat: "Le pediste al desarrollador en su chat", manual: "Pedido tuyo", rechazo: "Por un rechazo", error: "Falló un script", tendencias: "Tendencias de la semana" };
 const REPO_CONTENIDO = "https://github.com/Douglis2005-dev/jdt-contenido";
 
-function iniciarCambios(ctx) {
-    const form = ctx.$("ofCambioForm");
-    if (!form) return;
-    form.hidden = !ctx.canEdit;
-    form.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const caja = ctx.$("ofCambioPedido"), btn = ctx.$("ofCambioBtn"), msg = ctx.$("ofCambioMsg");
-        if (!caja.value.trim()) return;
-        btn.disabled = true;
-        ctx.setMsg(msg, "Enviando el pedido…");
-        try {
-            const r = await api(ctx, "/cambios", { pedido: caja.value });
-            ctx.setMsg(msg, r.omitido || r.mensaje || "Listo.", r.omitido ? "error" : "success");
-            if (!r.omitido) caja.value = "";
-        } catch (err) { ctx.setMsg(msg, "No se pudo enviar: " + err.message, "error"); }
-        finally { btn.disabled = false; }
-    });
+const abierto = (c) => /en_curso|probando|listo|aplicando/.test(c.estado || "");
+/** Cambios de código ligados a una propuesta, el más nuevo primero. */
+function cambiosDe(ctx, propuestaId) {
+    return propuestaId ? (ctx.cambios || []).filter(c => c.propuestaId === propuestaId) : [];
 }
 
+/** Los cambios que no vienen de una propuesta (pedidos en el chat del desarrollador o por tendencias) son tareas del equipo. */
 function pintarCambios(ctx) {
     const cont = ctx.$("ofCambios");
     if (!cont) return;
-    const lista = ctx.cambios || [];
+    const ids = new Set((ctx.propuestas || []).map(p => p.id));
+    const lista = (ctx.cambios || []).filter(c => !c.propuestaId || !ids.has(c.propuestaId));
+    ctx.cambiosTarea = lista;
     cont.innerHTML = "";
-    lista.slice(0, 12).forEach(c => cont.appendChild(tarjetaCambio(ctx, c)));
-    ctx.$("ofCambiosVacio").hidden = lista.length > 0;
+    lista.slice(0, 10).forEach(c => cont.appendChild(tarjetaCambio(ctx, c)));
+    if (lista.length) ctx.$("ofTareasVacio").hidden = true;
     const pend = lista.filter(c => c.estado === "cambio_listo").length;
     ctx.$("ofCambiosPend").textContent = pend;
     ctx.$("ofCambiosPend").hidden = pend === 0;
 }
 
-function tarjetaCambio(ctx, c) {
+function tarjetaCambio(ctx, c, anidado = false) {
     const est = ESTADOS_CAMBIO[c.estado] || { txt: c.estado, clase: "" };
-    const art = el("article", "of-prop of-cambio of-prop-" + (c.estado || ""));
+    const art = el(anidado ? "section" : "article", (anidado ? "of-cambio of-cambio-anidado " : "of-prop of-cambio ") + "of-prop-" + (c.estado || ""));
     const head = el("header", "of-prop-head");
     const titulos = el("div", "of-prop-titulos");
-    titulos.append(el("small", "", [ORIGEN_CAMBIO[c.origen] || c.origen, c.creadaEn && fecha(c.creadaEn)].filter(Boolean).join(" · ")),
-        el("h3", "", String(c.pedido || "Cambio").slice(0, 160)));
+    const quien = (ctx.agentes || []).find(a => a.id === "desarrollador" || /desarroll/i.test(a.rol || ""))?.nombre || "El desarrollador";
+    titulos.append(el("small", "", [anidado ? `${quien} · cambio de código` : ORIGEN_CAMBIO[c.origen] || c.origen, c.creadaEn && fecha(c.creadaEn)].filter(Boolean).join(" · ")),
+        el(anidado ? "h4" : "h3", "", anidado ? (c.origen === "error" ? "Arreglar el script que falló" : "Ajustar el código por tu rechazo") : String(c.pedido || "Cambio").slice(0, 160)));
     const lado = el("div", "of-prop-lado");
     lado.appendChild(el("span", "of-pill of-pill-" + est.clase, est.txt));
     head.append(titulos, lado);

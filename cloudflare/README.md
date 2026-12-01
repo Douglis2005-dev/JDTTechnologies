@@ -126,7 +126,10 @@ Primer despliegue automático desde GitHub: 2026-11-29.
 - **Cuándo trabaja:** cuando rechazas una propuesta con motivo (él decide si es de código o de contenido),
   cuando la vista previa se cae por un error de los scripts, los lunes a las 10 a. m. (revisión de tendencias;
   se cambia o apaga con `Oficina/config.desarrollo = { tendencias, dia, hora }`) y cuando le pides algo en
-  **Cambios de código** del admin.
+  su chat (el chat responde en JSON y, si es un cambio concreto, llama `POST /cambios` con `origen: "chat"`).
+- **Dónde se ve:** si el cambio viene de una propuesta (rechazo o script que falló) aparece dentro de esa
+  propuesta en la bandeja, y la propuesta sigue en «Activas» mientras el cambio está abierto. Si se pidió en
+  el chat o por tendencias, aparece como tarea en «Tareas del equipo».
 - **Cómo:** una etapa por turno del cron, solo si la producción de contenido no gastó ese turno.
   Analiza → propone cambios `{archivo, buscar, reemplazar}` sobre una lista cerrada de scripts y `tests/test_*.py`
   (el worker comprueba que cada `buscar` exista una sola vez) → GitHub (`oficina-cambio.yml`) lo prueba en la

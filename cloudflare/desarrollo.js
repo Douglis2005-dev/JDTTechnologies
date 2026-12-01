@@ -5,7 +5,7 @@
  *   - rechazo:    el dueño rechaza una propuesta con un motivo (puede ser de contenido o de los scripts; él decide).
  *   - error:      la vista previa se cae por un fallo de los scripts después de los reintentos.
  *   - tendencias: una vez por semana revisa si a los estilos les falta una plantilla de moda.
- *   - manual:     el dueño le pide algo desde «Cambios de código» en /admin.
+ *   - chat:       el dueño le pide algo en el chat del desarrollador (queda como tarea del equipo).
  *
  * Flujo (una etapa por turno de cron, solo cuando la producción de contenido está quieta):
  *   analizar  -> decide si hace falta tocar código y qué archivos (máx. 3) de la lista permitida.
@@ -72,11 +72,11 @@ export async function pedirCambio(env, { pedido, origen = "manual", contexto = "
     const id = await fs.add("Propuestas", {
         clase: "cambio", estado: "cambio_en_curso", etapa: "analizar", origen, pedido, contexto: String(contexto || "").slice(0, 4000),
         propuestaId, pedidoPor: quien, creadaEn: ahora, actualizadaEn: ahora, vueltas: 0, fallosEtapa: 0,
-        progreso: [{ rol: "dueño", agente: origen === "manual" ? "Tú" : "Oficina", paso: TXT_ORIGEN[origen] || "Pedido", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: pedido.slice(0, 400) }]
+        progreso: [{ rol: "dueño", agente: ["manual", "chat"].includes(origen) ? "Tú" : "Oficina", paso: TXT_ORIGEN[origen] || "Pedido", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: pedido.slice(0, 400) }]
     });
     return { id, mensaje: `Listo: ${dev.nombre} lo revisa en los próximos minutos.` };
 }
-const TXT_ORIGEN = { manual: "Pidió un cambio", rechazo: "Rechazaste una propuesta", error: "Falló un script", tendencias: "Revisión semanal de tendencias" };
+const TXT_ORIGEN = { chat: "Lo pidió en el chat", manual: "Pidió un cambio", rechazo: "Rechazaste una propuesta", error: "Falló un script", tendencias: "Revisión semanal de tendencias" };
 
 export async function aprobarCambio(env, id, quien) {
     const fs = firestore(env);

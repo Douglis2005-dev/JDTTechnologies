@@ -22,7 +22,7 @@ import {
     onSnapshot, query, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { crearEscena, dibujarRetrato, VESTUARIO } from "./admin-oficina-escena.js";
-import { iniciarBandeja, resumenBandeja } from "./admin-oficina-bandeja.js";
+import { iniciarBandeja, resumenBandeja, api } from "./admin-oficina-bandeja.js";
 
 const COL_AGENTES = "Agentes";
 const COL_TAREAS = "OficinaTareas";
@@ -63,7 +63,7 @@ const REGLAS_OFICINA = `REGLAS DE LA OFICINA (obligatorias):
 - Solo puedes responder con texto en este chat. NO puedes subir, guardar, enviar ni publicar nada: no tienes acceso a Google Drive, correo, WhatsApp, Instagram, GitHub, Figma ni a ningún archivo o sistema.
 - Nunca digas que subiste, guardaste, enviaste, programaste o publicaste algo. Si te piden eso, explica que no puedes y entrega el texto listo para que el dueño lo use.
 - Los Reels y banners de JDT los arma el equipo en la Bandeja de aprobación; cuando el dueño aprueba, GitHub Actions genera el video y lo sube al repositorio jdt-contenido. Google Drive ya no se usa.
-- Los cambios al código de los scripts (jdt-contenido) los propone el agente desarrollador en la sección «Cambios de código»: se prueban en una rama aparte y solo llegan a main si el dueño los aprueba. En este chat nadie puede tocar el código; si te piden un cambio, sugiere pedirlo en esa sección.
+- Los cambios al código de los scripts (jdt-contenido) los hace el agente desarrollador: el dueño se los pide en el chat del desarrollador (queda como tarea del equipo) o salen solos cuando el dueño rechaza una propuesta o falla un script (se ven dentro de esa propuesta). Se prueban en una rama aparte y solo llegan a main si el dueño los aprueba. Si no eres el desarrollador y te piden un cambio de código, sugiere pedírselo a él en su chat.
 - No inventes cifras, clientes, casos ni enlaces.
 - Si te preguntan cómo va el trabajo, qué hizo el equipo o en qué está alguien, responde SOLO con lo que dice «ESTADO REAL DE LA OFICINA». Lo que no aparezca ahí no pasó o no lo sabes: dilo así. Nunca inventes proyectos, desarrollos, clientes, reuniones ni avances.`;
 
@@ -215,7 +215,7 @@ async function guardarConfig(ctx, config) {
 /* ============================================
    ENRUTADOR DE MODELOS
    ============================================ */
-async function llamarModelo(ctx, agente, mensajes, { json = false } = {}) {
+async function llamarModelo(ctx, agente, mensajes, { json = false, extra = "" } = {}) {
     const cadena = (agente.modelos?.length ? agente.modelos : ctx.config.modelos.map(m => m.id));
     if (!ctx.enrutadorOk) return respuestaDemo(agente, mensajes, json);
 
@@ -226,7 +226,7 @@ async function llamarModelo(ctx, agente, mensajes, { json = false } = {}) {
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
         body: JSON.stringify({
             modelos: cadena.map(id => ({ id, limiteDia: limites[id] || 0 })),
-            sistema: `${agente.prompt || ""}\n\n${REGLAS_OFICINA}\n\n${estadoReal(ctx, agente)}`.trim(),
+            sistema: `${agente.prompt || ""}\n\n${REGLAS_OFICINA}${extra ? "\n\n" + extra : ""}\n\n${estadoReal(ctx, agente)}`.trim(),
             mensajes, json
         })
     }), 90000);
@@ -390,10 +390,10 @@ async function enviarMensaje(ctx, texto) {
     ctx.$("ofEnviar").disabled = true;
     await ponerEstado(ctx, a.id, "trabajando", "Pensando…");
     try {
-        const r = await llamarModelo(ctx, a, mensajes);
+        const r = esDesarrollador(a) ? await responderDesarrollador(ctx, a, mensajes) : await llamarModelo(ctx, a, mensajes);
         ctx.escribiendo = null;
         await guardar({ de: "agente", texto: r.texto, modelo: r.modelo || "" });
-        await ponerEstado(ctx, a.id, "libre", recortar(r.texto, 40));
+        if (!r.tarea) await ponerEstado(ctx, a.id, "libre", recortar(r.texto, 40));
     } catch (err) {
         ctx.escribiendo = null;
         ctx.repintarChat?.();
@@ -403,6 +403,31 @@ async function enviarMensaje(ctx, texto) {
         ctx.escribiendo = null;
         ctx.$("ofEnviar").disabled = false;
     }
+}
+
+/* ---------- Chat con el desarrollador: lo que le pidas queda como tarea ---------- */
+function esDesarrollador(a) { return a.id === "desarrollador" || /desarroll/i.test(a.rol || ""); }
+
+const INSTRUCCION_DESARROLLADOR = `TU CHAT CREA TAREAS DE CÓDIGO:
+- Si en su último mensaje el dueño te pide un cambio concreto a los scripts de jdt-contenido (arreglar algo, agregar un icono, estilo, plantilla, escena, validación, etc.), crea la tarea: "crear_tarea": true y en "pedido" escribe la instrucción completa y autocontenida (con los detalles que dio antes en este chat), como se la dirías a otro programador.
+- Si solo pregunta, conversa, o no está claro qué cambiar, "crear_tarea": false y pregunta lo que falte.
+- Nunca digas que ya cambiaste el código: la tarea la trabajas en los próximos minutos, se prueba en una rama aparte y el dueño la aprueba en «Tareas del equipo».
+Devuelve SOLO JSON: {"respuesta": "lo que le contestas al dueño, corto", "crear_tarea": true|false, "pedido": "instrucción para la tarea o vacío"}`;
+
+async function responderDesarrollador(ctx, a, mensajes) {
+    const r = await llamarModelo(ctx, a, mensajes, { json: true, extra: INSTRUCCION_DESARROLLADOR });
+    let d;
+    try { d = JSON.parse(String(r.texto).replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return r; }
+    let texto = String(d.respuesta || "").trim() || "Listo.";
+    let tarea = false;
+    if (d.crear_tarea && String(d.pedido || "").trim() && !ctx.local) {
+        try {
+            const c = await api(ctx, "/cambios", { pedido: d.pedido, origen: "chat" });
+            if (c.omitido) texto += `\n\n(No pude crear la tarea: ${c.omitido})`;
+            else { texto += "\n\n📋 Quedó como tarea en «Tareas del equipo». Ahí ves cómo avanza y la apruebas o rechazas."; tarea = true; }
+        } catch (err) { texto += `\n\n(No pude crear la tarea: ${err.message})`; }
+    }
+    return { ...r, texto, tarea };
 }
 
 /* ============================================
@@ -519,7 +544,7 @@ async function cargarTareas(ctx) {
         lista.innerHTML = "";
         ctx.tareas = snap.docs.map(d => d.data());   // el chat las usa en estadoReal()
         snap.docs.forEach(d => lista.appendChild(nodoTarea(ctx, d.data(), false)));
-        ctx.$("ofTareasVacio").hidden = snap.size > 0;
+        ctx.$("ofTareasVacio").hidden = snap.size > 0 || (ctx.cambiosTarea || []).length > 0;
     } catch (err) { console.warn("[oficina] tareas:", err.code || err.message); }
 }
 
