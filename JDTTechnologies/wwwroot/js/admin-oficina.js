@@ -520,7 +520,7 @@ async function asignarAlEquipo(ctx, objetivo) {
         // 1) El jefe planea
         await ponerEstado(ctx, jefe.id, "trabajando", "Repartiendo tareas…");
         ctx.escena.reunion(true);
-        const lista = equipo.map(a => `- ${a.id}: ${a.nombre}, ${a.rol}`).join("\n");
+        const lista = equipo.map(a => `- ${a.id}: ${a.nombre}, ${a.rol}${esDesarrollador(a) ? " (ve los errores reales y el código de los scripts de jdt-contenido, y crea tareas de código que se prueban en GitHub: asígnale todo lo que sea errores, fallos de ejecución o cambios a los scripts y plantillas)" : ""}`).join("\n");
         const plan = await llamarModelo(ctx, { ...jefe, _equipo: equipo }, [{
             role: "user",
             content: `Objetivo: ${objetivo}\n\nEquipo disponible:\n${lista}\n\nDevuelve SOLO JSON con la forma {"pasos":[{"agente":"id","tarea":"instrucción concreta"}]}, de 1 a ${Math.min(5, equipo.length)} pasos, en el orden en que deben hacerse. Usa solo los id de la lista.`
@@ -542,13 +542,14 @@ async function asignarAlEquipo(ctx, objetivo) {
             pintarTareaActiva(ctx, tarea);
             await ponerEstado(ctx, a.id, "trabajando", recortar(paso.tarea, 40));
             try {
-                const r = await llamarModelo(ctx, a, [{
-                    role: "user",
-                    content: `Objetivo del equipo: ${objetivo}\nTu tarea: ${paso.tarea}` + (contexto ? `\n\nLo que ya entregaron tus compañeros:\n${contexto}` : "")
-                }]);
+                const pedido = `Objetivo del equipo: ${objetivo}\nTu tarea: ${paso.tarea}` + (contexto ? `\n\nLo que ya entregaron tus compañeros:\n${contexto}` : "");
+                // El desarrollador trabaja de verdad: ve errores y código, y si hay que cambiar algo crea la tarea de código.
+                const r = esDesarrollador(a)
+                    ? await responderDesarrollador(ctx, a, [{ role: "user", content: `(Esto te lo asigna tu jefe en una tarea de equipo, en nombre del dueño: trátalo como un pedido del dueño. Si hay que cambiar o arreglar código, crea la tarea.)\n${pedido}` }])
+                    : await llamarModelo(ctx, a, [{ role: "user", content: pedido }]);
                 paso.resultado = r.texto; paso.modelo = r.modelo || ""; paso.estado = "hecho";
                 contexto += `\n[${a.nombre}] ${recortar(r.texto, 1200)}`;
-                await ponerEstado(ctx, a.id, "libre", "¡Listo!");
+                await ponerEstado(ctx, a.id, "libre", r.tarea ? "Tarea de código creada" : "¡Listo!");
             } catch (err) {
                 paso.estado = "error"; paso.resultado = err.message;
                 await ponerEstado(ctx, a.id, "error", "Falló el modelo");
