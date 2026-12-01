@@ -334,3 +334,17 @@
 .of-diff .is-menos { background: rgba(255, 107, 107, .14); color: #fecaca; }
 .of-diff .is-hunk { color: #93c5fd; }
 .of-diff .is-meta { color: var(--muted, #94a3b8); }
+
+/* ---------- Flujo de producción ---------- */
+.of-flujo { list-style: none; margin: .75rem 0; padding: 0; display: grid; gap: .5rem; counter-reset: paso; }
+.of-flujo-paso { position: relative; display: flex; align-items: center; gap: .7rem; padding: .6rem .75rem; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-alt); }
+.of-flujo-paso:not(:last-child)::after { content: ""; position: absolute; left: 1.6rem; bottom: -.55rem; height: .5rem; border-left: 2px dashed var(--border); }
+.of-flujo-paso.is-extra { border-color: rgba(96, 165, 250, .55); background: rgba(96, 165, 250, .07); }
+.of-flujo-paso.is-fin { opacity: .75; }
+.of-flujo-avatar { width: 32px; height: 32px; border-radius: 8px; image-rendering: pixelated; flex: none; background: rgba(255, 255, 255, .04); }
+.of-flujo-txt { display: grid; gap: .1rem; flex: 1; min-width: 0; }
+.of-flujo-txt small { color: var(--text-muted, #94a3b8); }
+.of-flujo-acciones { display: flex; gap: .3rem; flex: none; }
+.of-flujo-acciones .adm-btn { padding: .3rem .55rem; min-width: 0; }
+.of-flujo-agregar { display: flex; gap: .5rem; }
+.of-flujo-agregar select { flex: 1; min-width: 0; padding: .55rem .7rem; border-radius: 10px; background: var(--bg-alt); color: var(--text); border: 1px solid var(--border); }

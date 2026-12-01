@@ -122,7 +122,7 @@ async function cargarConfig(ctx) {
         const snap = await ctx.withTimeout(getDoc(doc(ctx.db, ...DOC_CONFIG)));
         if (snap.exists()) {
             const d = snap.data();
-            ctx.config = { endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE, produccion: d.produccion || {}, reglas: d.reglas || {} };
+            ctx.config = { endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE, produccion: d.produccion || {}, reglas: d.reglas || {}, flujo: d.flujo || null };
         }
     } catch (err) {
         console.warn("[oficina] config:", err.code || err.message);
@@ -866,6 +866,78 @@ async function guardarHorario(ctx) {
     } catch (err) { ctx.setMsg($("ofhMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
 }
 
+/* ---------- Flujo de producción (Oficina/config.flujo; el worker lo lee en produccion.js) ---------- */
+// Los 5 pasos base van siempre y en este orden; entre ellos se pueden meter otros agentes que dejan notas.
+const ETAPAS_FLUJO = {
+    investigar: { id: "investigador", rx: /investig/i, txt: "Busca tendencias y propone temas" },
+    planear: { id: "jefe", rx: /jef/i, jefe: true, txt: "Elige tema, tipo y brief" },
+    guion: { id: "guionista", rx: /guion/i, txt: "Escribe el guion y el caption del Reel" },
+    banner: { id: "disenador", rx: /diseñ/i, txt: "Diseña el banner y su caption" },
+    revisar: { id: "revisor", rx: /revis/i, txt: "Califica la pieza y pide correcciones" }
+};
+const BASE_FLUJO = Object.keys(ETAPAS_FLUJO);
+function flujoActual(ctx) {
+    const pasos = (ctx.config.flujo?.pasos || []).filter(x => x?.etapa || x?.agente);
+    const base = pasos.filter(x => x.etapa).map(x => x.etapa);
+    return base.join() === BASE_FLUJO.join() && pasos[0]?.etapa === "investigar" ? pasos : BASE_FLUJO.map(etapa => ({ etapa }));
+}
+function agenteDeEtapa(ctx, etapa) {
+    const e = ETAPAS_FLUJO[etapa], ags = ctx.agentes || [];
+    return (e.jefe && ags.find(a => a.esJefe)) || ags.find(a => a.id === e.id) || ags.find(a => e.rx.test(a.rol || ""));
+}
+function abrirFlujo(ctx) {
+    const $ = ctx.$;
+    ctx.flujoEdit = flujoActual(ctx).map(x => ({ ...x }));
+    const sel = $("offAgente");
+    sel.innerHTML = "";
+    (ctx.agentes || []).filter(a => a.activo !== false).forEach(a => {
+        const o = document.createElement("option"); o.value = a.id; o.textContent = `${a.nombre} · ${a.rol}`; sel.appendChild(o);
+    });
+    ctx.setMsg($("offMsg"), "");
+    pintarFlujo(ctx);
+    $("oficinaFlujoDialog").showModal();
+}
+function pintarFlujo(ctx) {
+    const ol = ctx.$("offPasos"), pasos = ctx.flujoEdit;
+    ol.innerHTML = "";
+    const fila = (a, nombre, txt, clase) => {
+        const li = document.createElement("li"); li.className = "of-flujo-paso " + clase;
+        const av = document.createElement("canvas"); av.width = av.height = 32; av.className = "of-flujo-avatar";
+        if (a) dibujarRetrato(av, a);
+        const cuerpo = document.createElement("div"); cuerpo.className = "of-flujo-txt";
+        const b = document.createElement("b"); b.textContent = nombre;
+        const sm = document.createElement("small"); sm.textContent = txt;
+        cuerpo.append(b, sm); li.append(av, cuerpo); ol.appendChild(li);
+        return li;
+    };
+    pasos.forEach((x, i) => {
+        if (x.etapa) {
+            const a = agenteDeEtapa(ctx, x.etapa);
+            fila(a, a?.nombre || "(sin agente para este paso)", ETAPAS_FLUJO[x.etapa].txt, "is-base");
+            return;
+        }
+        const a = (ctx.agentes || []).find(g => g.id === x.agente);
+        const li = fila(a, a?.nombre || "Agente borrado", `${a?.rol || ""} · revisa la pieza desde su rol y deja notas para los siguientes`, "is-extra");
+        const acciones = document.createElement("div"); acciones.className = "of-flujo-acciones";
+        const btn = (txt, titulo, fn, off) => {
+            const b = document.createElement("button"); b.type = "button"; b.className = "adm-btn adm-btn-ghost"; b.textContent = txt; b.title = titulo; b.disabled = !!off;
+            b.addEventListener("click", () => { fn(); pintarFlujo(ctx); }); acciones.appendChild(b);
+        };
+        btn("↑", "Subir", () => { [pasos[i - 1], pasos[i]] = [pasos[i], pasos[i - 1]]; }, i <= 1);
+        btn("↓", "Bajar", () => { [pasos[i + 1], pasos[i]] = [pasos[i], pasos[i + 1]]; }, i >= pasos.length - 1);
+        btn("✕", "Quitar del flujo", () => { pasos.splice(i, 1); });
+        li.appendChild(acciones);
+    });
+    fila(null, "GitHub", "Valida con los scripts y genera el video y el banner de muestra; luego tú apruebas", "is-fin");
+}
+async function guardarFlujo(ctx) {
+    const $ = ctx.$;
+    try {
+        await guardarConfig(ctx, { ...ctx.config, flujo: { pasos: ctx.flujoEdit } });
+        $("oficinaFlujoDialog").close();
+    } catch (err) { ctx.setMsg($("offMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
+}
+
 /* ---------- Reglas de los agentes (Oficina/config.reglas) ---------- */
 // Si no se han editado, valen las de fábrica (REGLAS_OFICINA y REGLAS_DESARROLLADOR).
 function reglas(ctx) {
@@ -959,6 +1031,13 @@ function wireUI(ctx) {
     $("oficinaConfigBtn").addEventListener("click", () => abrirConfig(ctx));
     $("oficinaHorarioBtn").addEventListener("click", () => abrirHorario(ctx));
     $("oficinaHorarioBtn").hidden = !ctx.canEdit;
+    $("oficinaFlujoBtn").addEventListener("click", () => abrirFlujo(ctx));
+    $("oficinaFlujoBtn").hidden = !ctx.canEdit;
+    $("offForm").addEventListener("submit", (e) => { e.preventDefault(); guardarFlujo(ctx); });
+    $("offAgregar").addEventListener("click", () => { if ($("offAgente").value) { ctx.flujoEdit.push({ agente: $("offAgente").value }); pintarFlujo(ctx); } });
+    $("offFabrica").addEventListener("click", () => { ctx.flujoEdit = BASE_FLUJO.map(etapa => ({ etapa })); pintarFlujo(ctx); });
+    $("offCerrar").addEventListener("click", () => $("oficinaFlujoDialog").close());
+    $("offCancelar").addEventListener("click", () => $("oficinaFlujoDialog").close());
     $("oficinaReglasBtn").addEventListener("click", () => abrirReglas(ctx));
     $("oficinaReglasBtn").hidden = !ctx.canEdit;
     $("ofrForm").addEventListener("submit", (e) => { e.preventDefault(); guardarReglas(ctx); });

@@ -237,6 +237,29 @@
             </form>
         </dialog>
 
+        <!-- Modal: flujo de producción (Oficina/config.flujo) -->
+        <dialog id="oficinaFlujoDialog" class="adm-dialog adm-dialog-wide">
+            <form id="offForm" method="dialog">
+                <div class="adm-dialog-head">
+                    <h2>Flujo de producción</h2>
+                    <button type="button" class="adm-close" id="offCerrar" aria-label="Cerrar">×</button>
+                </div>
+                <p class="adm-hint">Así se arma cada Reel y banner, de arriba abajo. Los pasos base van siempre y en este orden porque cada uno usa lo del anterior. Puedes meter otros agentes entre ellos: revisan la pieza desde su rol y dejan notas que leen los pasos siguientes.</p>
+                <ol class="of-flujo" id="offPasos"></ol>
+                <div class="of-flujo-agregar">
+                    <select id="offAgente" aria-label="Agente para agregar"></select>
+                    <button type="button" class="adm-btn adm-btn-ghost" id="offAgregar">Agregar al flujo</button>
+                </div>
+                <p class="adm-hint">Se agrega al final, antes de GitHub; muévelo con las flechas. Aplica desde la siguiente propuesta.</p>
+                <p class="adm-msg" id="offMsg" role="alert"></p>
+                <div class="adm-dialog-actions">
+                    <button type="button" class="adm-btn adm-btn-ghost" id="offFabrica">Flujo de fábrica</button>
+                    <button type="button" class="adm-btn adm-btn-ghost" id="offCancelar">Cancelar</button>
+                    <button type="submit" class="adm-btn adm-btn-primary">Guardar flujo</button>
+                </div>
+            </form>
+        </dialog>
+
         <!-- Modal: reglas de los agentes (Oficina/config.reglas) -->
         <dialog id="oficinaReglasDialog" class="adm-dialog adm-dialog-wide">
             <form id="ofrForm" method="dialog">
@@ -635,6 +658,7 @@
                     </div>
                     <div class="of-head-actions">
                         <button type="button" class="adm-btn adm-btn-ghost" id="oficinaHorarioBtn" data-perm="oficina_editar">Horario</button>
+                        <button type="button" class="adm-btn adm-btn-ghost" id="oficinaFlujoBtn" data-perm="oficina_editar">Flujo</button>
                         <button type="button" class="adm-btn adm-btn-ghost" id="oficinaReglasBtn" data-perm="oficina_editar">Reglas</button>
                         <button type="button" class="adm-btn adm-btn-ghost" id="oficinaConfigBtn" data-perm="oficina_editar">Modelos</button>
                         <button type="button" class="adm-btn adm-btn-ghost" id="oficinaNuevoBtn" data-perm="oficina_editar">Nuevo agente</button>

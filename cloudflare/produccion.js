@@ -100,7 +100,8 @@ export async function producir(env, { motivo = "cron", forzar = false } = {}) {
     const equipo = await cargarEquipo(fs);
     const leo = equipo.investigador;
     const progreso = [{ rol: "investigador", agente: leo?.nombre || "Leo", agenteId: leo?.id || "", paso: "Buscar tendencias y temas", estado: "trabajando", inicio: new Date().toISOString() }];
-    const id = await fs.add("Propuestas", { estado: "produciendo", etapa: "investigar", vuelta: 0, fallosEtapa: 0, creadaEn: new Date(), actualizadaEn: new Date(), dia: hoy, motivo, progreso, trabajo: {}, agentes: {} });
+    // El flujo se congela al abrir la propuesta: si lo editas a mitad de camino, aplica desde la siguiente.
+    const id = await fs.add("Propuestas", { estado: "produciendo", etapa: "investigar", vuelta: 0, fallosEtapa: 0, creadaEn: new Date(), actualizadaEn: new Date(), dia: hoy, motivo, progreso, trabajo: {}, agentes: {}, flujo: flujoNormal(config.flujo) });
     await fs.lote([
         // Solo las automáticas cuentan para el máximo diario: «Producir ahora» no le quita turnos al horario.
         { ruta: "Oficina/produccion", datos: { dia: hoy, hechas: forzar ? hechasHoy : hechasHoy + 1, manuales: (contador.dia === hoy ? (contador.manuales || 0) : 0) + (forzar ? 1 : 0), ultima: new Date(), motivo, enCurso: id, enCursoDesde: new Date(), paso: null } },
@@ -130,7 +131,9 @@ export async function avanzar(env, fs = firestore(env)) {
     const [equipo, config] = await Promise.all([cargarEquipo(fs), fs.get("Oficina/config").then(c => c || {})]);
     const h = herramientas(env, p, equipo, config);
     try {
-        const siguiente = await ETAPAS[etapa](h, p, env, fs);
+        const siguiente = etapa.startsWith("extra:") ? await pasoExtra(h, p, Number(etapa.slice(6)))
+            : etapa === "cerrar" ? await cerrar(h, p, env, fs)
+            : await ETAPAS[etapa](h, p, env, fs);
         if (siguiente === "fin") return { id, etapa, terminada: true };
         await fs.lote([...h.cambios, { ruta: `Propuestas/${id}`, datos: { etapa: siguiente, fallosEtapa: 0, vuelta: p.vuelta || 0, trabajo: p.trabajo, progreso: h.progreso, agentes: p.agentes || {}, actualizadaEn: new Date(), ...h.extra } }]);
         await fs.set("Oficina/produccion", { paso: null, enCursoDesde: new Date() });
@@ -149,7 +152,7 @@ export async function avanzar(env, fs = firestore(env)) {
         for (const x of h.progreso) if (x.estado === "trabajando") Object.assign(x, { estado: "error", fin: new Date().toISOString(), detalle: recortar(msg, 600) });
         await fs.lote([
             { ruta: `Propuestas/${id}`, datos: { estado: "error", error: msg.slice(0, 1500), progreso: h.progreso, agentes: p.agentes || {}, actualizadaEn: new Date() } },
-            ...["investigador", "jefe", "guionista", "disenador", "revisor"].map(r => equipo[r] && { ruta: `Agentes/${equipo[r].id}`, datos: { estado: r === "jefe" ? "error" : "libre", burbuja: r === "jefe" ? "La producción falló" : "", actualizadoEn: new Date() } }).filter(Boolean),
+            ...["investigador", "jefe", "guionista", "disenador", "revisor", ...new Set(h.progreso.map(x => x.rol).filter(r => String(r).startsWith("agente:")))].map(r => equipo[r] && { ruta: `Agentes/${equipo[r].id}`, datos: { estado: r === "jefe" ? "error" : "libre", burbuja: r === "jefe" ? "La producción falló" : "", actualizadoEn: new Date() } }).filter(Boolean),
             { ruta: "Oficina/produccion", datos: { enCurso: "", paso: null } }
         ]).catch(() => {});
         return { id, etapa, error: msg.slice(0, 300) };
@@ -162,8 +165,19 @@ function herramientas(env, p, equipo, config) {
     const cambios = [], ultimoModelo = {}, extra = {};
     p.agentes = p.agentes || {};
     const estado = (rol, e, burbuja) => { if (equipo[rol]) cambios.push({ ruta: `Agentes/${equipo[rol].id}`, datos: { estado: e, burbuja: burbuja || "", actualizadoEn: new Date() } }); };
+    const flujo = Array.isArray(p.flujo) && p.flujo.length ? p.flujo : flujoNormal(null);
     return {
-        progreso, cambios, extra, estado,
+        progreso, cambios, extra, estado, equipo,
+        /** Paso que sigue según el flujo de la propuesta; marca al agente que arranca. */
+        siguiente(actual) {
+            const i = actual.startsWith("extra:") ? Number(actual.slice(6)) : flujo.findIndex(x => x.etapa === actual);
+            const x = flujo[i + 1];
+            if (!x) return "cerrar";
+            if (x.etapa) { this.empieza(ETAPA_INFO[x.etapa].rol, ETAPA_INFO[x.etapa].paso); return x.etapa; }
+            const ag = equipo["agente:" + x.agente];
+            this.empieza("agente:" + x.agente, "Revisar la pieza desde su rol", ag ? "Revisando la pieza…" : "");
+            return "extra:" + (i + 1);
+        },
         empieza(rol, paso, burbuja) {
             progreso.push({ rol, agente: equipo[rol]?.nombre || rol, agenteId: equipo[rol]?.id || "", paso, estado: "trabajando", inicio: new Date().toISOString() });
             estado(rol, "trabajando", burbuja || paso + "…");
@@ -212,8 +226,7 @@ Devuelve {"candidatos":[{"titulo":"...","url":"jdt:slug o https://...","servicio
         t.candidatos = (r.candidatos || r || []).slice?.(0, 5) || [];
         const lista = t.candidatos.map(c => c.titulo).filter(Boolean);
         h.termina("investigador", lista.length ? "Propuso: " + lista.join(" · ") : "Entregó candidatos", "Listo: temas");
-        h.empieza("jefe", "Elegir tema, tipo y brief");
-        return "planear";
+        return h.siguiente("investigar");
     },
     // 2) Dana: tema, tipo, banner y brief
     async planear(h, p) {
@@ -221,36 +234,33 @@ Devuelve {"candidatos":[{"titulo":"...","url":"jdt:slug o https://...","servicio
         const plan = await h.llamar("jefe", "Respondes SOLO JSON.", `Hoy toca una pieza de tipo "${tipo}": ${MEZCLA[tipo].que}
 Candidatos de Leo: ${JSON.stringify(t.candidatos).slice(0, 2500)}
 Temas propios para el BANNER (debe ser un tema DISTINTO al del Reel): ${t.ctx.temas.slice(0, 8).map(x => `${x.titulo} (${x.url})`).join(" | ")}
-Lecciones del dueño (cúmplelas): ${t.ctx.lecciones || "ninguna aún"}
+Lecciones del dueño (cúmplelas): ${t.ctx.lecciones || "ninguna aún"}${notasTxt(t)}
 
 Devuelve {"tema":{"titulo":"...","url":"...","servicio":"..."},"slug":"3-5 palabras en minúsculas con guiones","banner_tema":{"titulo":"...","url":"jdt:..."},"brief_guion":"instrucciones concretas para la guionista: ángulo, gancho de los primeros 2 segundos, formato narrativo, metáfora visual","brief_banner":"instrucciones para el diseñador"}`);
         t.plan = plan;
         Object.assign(h.extra, { tema: plan.tema || {}, tipo, banner_tema: plan.banner_tema || {} });   // la bandeja ya muestra el título
         h.termina("jefe", `Tema: ${plan.tema?.titulo || "?"} · tipo ${tipo} · banner: ${plan.banner_tema?.titulo || "?"}. Brief: ${plan.brief_guion || ""}`, `Tema: ${recortar(plan.tema?.titulo, 30)}`);
-        h.empieza("guionista", "Escribir guion y caption");
-        return "guion";
+        return h.siguiente("planear");
     },
     // 3) Sofi: guion + caption
     async guion(h, p) {
         const t = p.trabajo, tipo = t.ctx.tipo;
         t.guion = await h.llamar("guionista", SIS_GUION(), `Tema: ${t.plan.tema?.titulo} · Servicio: ${t.plan.tema?.servicio} · Tipo: ${tipo} (${MEZCLA[tipo].que})
 Brief de Dana: ${t.plan.brief_guion}
-Lecciones del dueño: ${t.ctx.lecciones || "ninguna aún"}
+Lecciones del dueño: ${t.ctx.lecciones || "ninguna aún"}${notasTxt(t)}
 Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
         const g = t.guion.guion || t.guion;
         h.termina("guionista", `${(g.escenas || []).length} escenas · ${g.concepto || g.formato || ""}`, "Guion entregado");
-        h.empieza("disenador", "Diseñar banner y caption");
-        return "banner";
+        return h.siguiente("guion");
     },
     // 4) Mateo: banner + caption
     async banner(h, p) {
         const t = p.trabajo;
         t.banner = await h.llamar("disenador", SIS_BANNER(), `Tema del banner: ${t.plan.banner_tema?.titulo}
-Brief de Dana: ${t.plan.brief_banner}
+Brief de Dana: ${t.plan.brief_banner}${notasTxt(t)}
 Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
         h.termina("disenador", `Banner: ${(t.banner.banner || t.banner).titulo || "?"}`, "Banner entregado");
-        h.empieza("revisor", "Calificar la pieza");
-        return "revisar";
+        return h.siguiente("banner");
     },
     // 5) Tomás califica; con nota baja corrigen Sofi y/o Mateo (máx. 2 vueltas)
     async revisar(h, p, env, fs) {
@@ -258,7 +268,7 @@ Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
         // Tomás conoce las mismas reglas que Sofi y Mateo: así no pide cambios que los scripts prohíben
         // (p. ej. quitar el look amarillo/azul, que es obligatorio, o el "24/7" del contador, que está permitido).
         const rev = t.revision = await h.llamar("revisor", `${FORMATO_GUION}\n\n${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\n\nEstas son las reglas que validan los scripts. Tus correcciones deben cumplirlas: nunca pidas algo que las rompa ni quitar algo que exigen. Respondes SOLO JSON.`, `Califica de 1 a 10 esta pieza para Instagram de JDT TECHNOLOGICS (objetivo: conseguir clientes). Criterios: gancho en 2 s, claridad, valor real para un dueño de negocio, tipo "${tipo}" bien cumplido, JDT como solución al final, sobrio y creativo (no recargado), sin cifras inventadas ni marcas de terceros, español natural de Colombia.
-Lecciones del dueño: ${t.ctx.lecciones || "ninguna"}
+Lecciones del dueño: ${t.ctx.lecciones || "ninguna"}${notasTxt(t, "Notas de otros agentes del flujo (tenlas en cuenta al calificar y pedir correcciones)")}
 REEL: ${JSON.stringify(t.guion).slice(0, 5000)}
 BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
 Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, concretas"], "correcciones_banner": ["máx. 2"]}`);
@@ -266,7 +276,8 @@ Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, con
         const pideGuion = !!rev.correcciones_guion?.length, pideBanner = !!rev.correcciones_banner?.length;
         if ((rev.nota || 0) >= 8 || vuelta >= 2 || (!pideGuion && !pideBanner)) {
             h.termina("revisor", notaTxt, `Nota ${rev.nota}/10`);
-            return cerrar(h, p, env, fs);
+            const sig = h.siguiente("revisar");
+            return sig === "cerrar" ? cerrar(h, p, env, fs) : sig;
         }
         h.termina("revisor", notaTxt, `Nota ${rev.nota}: a corregir`, "esperando");
         if (pideGuion) { h.empieza("guionista", `Corregir el guion (vuelta ${vuelta + 1})`); return "corregir_guion"; }
@@ -294,6 +305,45 @@ Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, con
     }
 };
 
+/* ---------- Flujo editable (Oficina/config.flujo) ---------- */
+// Los 5 pasos base siempre van y en este orden (cada uno necesita lo del anterior). Entre ellos se pueden
+// meter otros agentes: aportan desde su rol y dejan notas que leen los pasos siguientes.
+export const ETAPA_INFO = {
+    investigar: { rol: "investigador", paso: "Buscar tendencias y temas" },
+    planear: { rol: "jefe", paso: "Elegir tema, tipo y brief" },
+    guion: { rol: "guionista", paso: "Escribir guion y caption" },
+    banner: { rol: "disenador", paso: "Diseñar banner y caption" },
+    revisar: { rol: "revisor", paso: "Calificar la pieza" }
+};
+const BASE_FLUJO = Object.keys(ETAPA_INFO);
+export function flujoNormal(f) {
+    const pasos = (Array.isArray(f?.pasos) ? f.pasos : []).map(x => x?.etapa ? { etapa: String(x.etapa) } : x?.agente ? { agente: String(x.agente) } : null).filter(Boolean);
+    const base = pasos.filter(x => x.etapa).map(x => x.etapa);
+    if (base.join() !== BASE_FLUJO.join() || pasos[0]?.etapa !== "investigar") return BASE_FLUJO.map(etapa => ({ etapa }));
+    return pasos.slice(0, 15);
+}
+function notasTxt(t, titulo = "Notas de otros agentes del flujo (aplícalas si no rompen las reglas)") {
+    const n = (t.notas || []).filter(x => x.notas?.length);
+    return n.length ? `\n${titulo}:\n${n.map(x => `- ${x.agente}: ${x.notas.join(" | ")}`).join("\n").slice(0, 2500)}` : "";
+}
+
+/** Paso de un agente agregado al flujo: revisa lo que hay desde su rol y deja notas. */
+async function pasoExtra(h, p, i) {
+    const t = p.trabajo || (p.trabajo = {});
+    const x = (p.flujo || [])[i] || {};
+    const rol = "agente:" + x.agente, ag = h.equipo[rol];
+    if (!ag) { h.termina(rol, "El agente ya no existe o está inactivo: se saltó este paso."); return h.siguiente("extra:" + i); }
+    const pieza = { tema: t.plan?.tema, tipo: t.ctx?.tipo, brief_guion: t.plan?.brief_guion, brief_banner: t.plan?.brief_banner, candidatos: t.plan ? undefined : t.candidatos, guion: t.guion, banner: t.banner, revision: t.revision };
+    const r = await h.llamar(rol, "Respondes SOLO JSON.", `Estás dentro del flujo de producción de contenido de JDT TECHNOLOGICS: un Reel y un banner para Instagram que consigan clientes. Te toca aportar desde TU rol, con lo que sabes hacer, sobre lo que el equipo lleva hasta ahora.
+No reescribas la pieza: deja notas concretas que los agentes siguientes (o el dueño, si eres el último) deben tener en cuenta. Si todo está bien desde tu rol, devuelve notas vacías.
+Lo que hay hasta ahora: ${JSON.stringify(pieza).slice(0, 7000)}${notasTxt(t, "Notas que ya dejaron otros")}
+Devuelve {"notas": ["máx. 5, concretas"], "resumen": "una línea"}`);
+    const notas = (Array.isArray(r.notas) ? r.notas : []).map(String).filter(Boolean).slice(0, 5);
+    t.notas = [...(t.notas || []), { agente: ag.nombre, notas }];
+    h.termina(rol, notas.length ? "Notas: " + notas.join(" | ") : (r.resumen || "Sin observaciones"), notas.length ? "Dejó notas" : "Todo bien");
+    return h.siguiente("extra:" + i);
+}
+
 /** Última etapa: deja la propuesta lista y manda a GitHub Actions a validarla con los scripts. */
 async function cerrar(h, p, env, fs) {
     const t = p.trabajo, plan = t.plan || {}, rev = t.revision || {};
@@ -302,7 +352,7 @@ async function cerrar(h, p, env, fs) {
         tema: plan.tema || {}, banner_tema: plan.banner_tema || {},
         guion: t.guion.guion || t.guion, caption: t.guion.caption || "",
         banner: t.banner.banner || t.banner, caption_banner: t.banner.caption_banner || "",
-        nota: Number(rev.nota) || 0, revision: rev, agentes: p.agentes || {}, reparaciones: 0, actualizadaEn: new Date()
+        nota: Number(rev.nota) || 0, revision: rev, notas: t.notas || [], agentes: p.agentes || {}, reparaciones: 0, actualizadaEn: new Date()
     };
     h.progreso.push({ rol: "scripts", agente: "GitHub", paso: "Validar con las reglas de los scripts", estado: "trabajando", inicio: new Date().toISOString() });
     await fs.set(`Propuestas/${p.id}`, { ...propuesta, progreso: h.progreso, etapa: "", trabajo: null });
@@ -609,7 +659,8 @@ async function cargarEquipo(fs) {
         investigador: por("investigador", "investig"),
         guionista: por("guionista", "guion"),
         disenador: por("disenador", "diseñ"),
-        revisor: por("revisor", "revis")
+        revisor: por("revisor", "revis"),
+        ...Object.fromEntries(agentes.map(a => ["agente:" + a.id, a]))   // los que se agregan al flujo
     };
 }
 
@@ -660,7 +711,7 @@ export function tipoDeHoy(registros) {
 
 async function despachar(env, evento, propuesta) {
     if (!env.GITHUB_TOKEN) throw new Error("Falta el secreto GITHUB_TOKEN en el worker (permiso Contents: read/write en jdt-contenido)");
-    const limpia = JSON.parse(JSON.stringify(propuesta, (k, v) => (["revision", "errores", "creadaEn", "actualizadaEn", "aprobadaEn", "listaEn", "error"].includes(k) ? undefined : v)));
+    const limpia = JSON.parse(JSON.stringify(propuesta, (k, v) => (["revision", "notas", "errores", "creadaEn", "actualizadaEn", "aprobadaEn", "listaEn", "error"].includes(k) ? undefined : v)));
     const r = await fetch(`https://api.github.com/repos/${REPO_CONTENIDO}/dispatches`, {
         method: "POST",
         headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "jdt-oficina", "Content-Type": "application/json" },
