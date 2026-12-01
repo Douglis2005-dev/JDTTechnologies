@@ -410,21 +410,80 @@ async function enviarMensaje(ctx, texto) {
 /* ---------- Chat con el desarrollador: lo que le pidas queda como tarea ---------- */
 function esDesarrollador(a) { return a.id === "desarrollador" || /desarroll/i.test(a.rol || ""); }
 
-const INSTRUCCION_DESARROLLADOR = `TU CHAT CREA TAREAS DE CÓDIGO:
+const INSTRUCCION_DESARROLLADOR = `EXCEPCIÓN PARA TI (DESARROLLADOR), por encima de las reglas de la oficina:
+- Tú SÍ ves el código y los errores: con cada mensaje del dueño te llega un bloque «MATERIAL DE TRABAJO» con los errores reales que guardó la oficina (trazas completas de los scripts) y el contenido de los scripts de jdt-contenido (rama main) que se nombran en la conversación o en esos errores. Úsalo para explicar qué pasó y qué hay que cambiar. Nunca digas que no tienes acceso a GitHub o al repositorio.
+- Si te falta un archivo, pide su nombre (lista en el material). Lo que no ves son los logs completos de GitHub Actions: solo los errores que guardó la oficina.
+- Tus tareas (las que creas aquí) sí leen los archivos que necesiten de main, escriben el cambio y lo prueban en GitHub en una rama aparte.
+
+TU CHAT CREA TAREAS DE CÓDIGO:
 - Si en su último mensaje el dueño te pide un cambio concreto a los scripts de jdt-contenido (arreglar algo, agregar un icono, estilo, plantilla, escena, validación, etc.), crea la tarea: "crear_tarea": true y en "pedido" escribe la instrucción completa y autocontenida (con los detalles que dio antes en este chat), como se la dirías a otro programador.
 - Si solo pregunta, conversa, o no está claro qué cambiar, "crear_tarea": false y pregunta lo que falte.
 - Nunca digas que ya cambiaste el código: la tarea la trabajas en los próximos minutos, se prueba en una rama aparte y el dueño la aprueba en «Tareas del equipo».
 Devuelve SOLO JSON: {"respuesta": "lo que le contestas al dueño, corto", "crear_tarea": true|false, "pedido": "instrucción para la tarea o vacío"}`;
 
+// Scripts de jdt-contenido que el desarrollador puede leer y tocar (igual que ARCHIVOS en cloudflare/desarrollo.js).
+const SCRIPTS = ["render_video.py", "render_banner_html.py", "render_banner.py", "estilos.py", "iconos.py", "caption.py", "sincronia.py", "oficina_render.py", "calidad.py", "mezcla.py", "musica.py"];
+const RAW_CONTENIDO = "https://raw.githubusercontent.com/Douglis2005-dev/jdt-contenido/main/";
+const MAX_MATERIAL = 21000;   // el worker corta cada mensaje en 24 000 caracteres
+
+/** Errores reales guardados en la bandeja (propuestas y cambios), con la traza completa. */
+function erroresRecientes(ctx) {
+    const props = (ctx.propuestas || []).filter(p => /error|descartada/.test(p.estado || "") && (p.error || p.errores?.length)).slice(0, 3)
+        .map(p => ({ titulo: `Propuesta «${p.tema?.titulo || p.id}» (${p.estado})`, texto: String(p.error || p.errores.join("\n")) }));
+    const cambios = (ctx.cambios || []).filter(c => c.estado === "cambio_error" && c.error).slice(0, 2)
+        .map(c => ({ titulo: `Tarea de código «${String(c.pedido || "").slice(0, 60)}»`, texto: String(c.error) }));
+    return [...props, ...cambios];
+}
+
+/** Arma el material: errores + scripts nombrados en la charla (o en las trazas si pide "el archivo"). */
+async function materialDesarrollador(ctx, mensajes) {
+    const errores = erroresRecientes(ctx);
+    const charla = mensajes.slice(-6).map(m => m.content).join("\n");
+    const nombrados = SCRIPTS.filter(f => charla.includes(f));
+    const lineas = {};   // archivo -> líneas citadas en las trazas
+    for (const e of errores) for (const m of e.texto.matchAll(/([\w-]+\.py)", line (\d+)/g)) (lineas[m[1]] ||= new Set()).add(+m[2]);
+    let archivos = nombrados;
+    if (!archivos.length && /archiv|c[oó]digo|script|log|traza|error/i.test(mensajes[mensajes.length - 1]?.content || ""))
+        archivos = Object.keys(lineas).filter(f => SCRIPTS.includes(f));
+    archivos = archivos.slice(0, 3);
+
+    const partes = ["MATERIAL DE TRABAJO (datos reales, no los inventes):",
+        `Scripts que puedes leer: ${SCRIPTS.join(", ")} y tests/test_*.py.`];
+    partes.push(errores.length ? "Errores recientes guardados por la oficina:" : "No hay errores recientes guardados en la oficina.");
+    errores.forEach(e => partes.push(`--- ${e.titulo} ---\n${e.texto.slice(-2500)}`));
+    let usado = partes.join("\n").length;
+    for (const f of archivos) {
+        const resto = Math.floor((MAX_MATERIAL - usado) / Math.max(1, archivos.length - archivos.indexOf(f)));
+        if (resto < 1500) break;
+        let txt = await fetch(RAW_CONTENIDO + f).then(r => r.ok ? r.text() : "").catch(() => "");
+        if (!txt) { partes.push(`(No pude leer ${f} de main.)`); continue; }
+        const todas = txt.split("\n");
+        let cuerpo;
+        if (txt.length <= resto) cuerpo = todas.map((l, i) => `${i + 1}: ${l}`).join("\n");
+        else if (lineas[f]?.size) {   // archivo grande: solo alrededor de las líneas que citan las trazas
+            const marcas = new Set();
+            lineas[f].forEach(n => { for (let i = Math.max(1, n - 30); i <= Math.min(todas.length, n + 30); i++) marcas.add(i); });
+            cuerpo = [...marcas].sort((x, y) => x - y).map(i => `${i}: ${todas[i - 1]}`).join("\n").slice(0, resto);
+            cuerpo = `(archivo de ${todas.length} líneas; solo los trozos que citan los errores)\n` + cuerpo;
+        } else cuerpo = `(archivo de ${todas.length} líneas; recortado)\n` + todas.map((l, i) => `${i + 1}: ${l}`).join("\n").slice(0, resto);
+        partes.push(`===== ${f} (main) =====\n${cuerpo}`);
+        usado = partes.join("\n").length;
+    }
+    return { texto: partes.join("\n").slice(0, MAX_MATERIAL), errores };
+}
+
 async function responderDesarrollador(ctx, a, mensajes) {
-    const r = await llamarModelo(ctx, a, mensajes, { json: true, extra: INSTRUCCION_DESARROLLADOR });
+    const material = await materialDesarrollador(ctx, mensajes);
+    const conMaterial = mensajes.map((m, i) => i === mensajes.length - 1 ? { ...m, content: `${material.texto}\n\nMENSAJE DEL DUEÑO:\n${m.content}` } : m);
+    const r = await llamarModelo(ctx, a, conMaterial, { json: true, extra: INSTRUCCION_DESARROLLADOR });
     let d;
     try { d = JSON.parse(String(r.texto).replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return r; }
     let texto = String(d.respuesta || "").trim() || "Listo.";
     let tarea = false;
     if (d.crear_tarea && String(d.pedido || "").trim() && !ctx.local) {
         try {
-            const c = await api(ctx, "/cambios", { pedido: d.pedido, origen: "chat" });
+            const contexto = material.errores.map(e => `${e.titulo}:\n${e.texto.slice(-1200)}`).join("\n\n").slice(0, 3800);
+            const c = await api(ctx, "/cambios", { pedido: d.pedido, origen: "chat", contexto });
             if (c.omitido) texto += `\n\n(No pude crear la tarea: ${c.omitido})`;
             else { texto += "\n\n📋 Quedó como tarea en «Tareas del equipo». Ahí ves cómo avanza y la apruebas o rechazas."; tarea = true; }
         } catch (err) { texto += `\n\n(No pude crear la tarea: ${err.message})`; }

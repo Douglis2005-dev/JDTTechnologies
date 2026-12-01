@@ -71,7 +71,7 @@ export async function manejarOficina(request, env, prefijo = "") {
             // Agente desarrollador: pedir, aprobar o rechazar cambios de código de jdt-contenido
             if (ruta === "/cambios" && request.method === "POST") {
                 const body = await request.json().catch(() => ({}));
-                return responder(await pedirCambio(env, { pedido: body.pedido, origen: body.origen === "chat" ? "chat" : "manual", quien: usuario.email }));
+                return responder(await pedirCambio(env, { pedido: body.pedido, origen: body.origen === "chat" ? "chat" : "manual", contexto: body.contexto, quien: usuario.email }));
             }
             const cambio = ruta.match(/^\/cambios\/([A-Za-z0-9_-]+)\/(aprobar|rechazar)$/);
             if (cambio && request.method === "POST") {
