@@ -208,7 +208,9 @@ Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases
 async function proponer(env, fs, c, dev) {
     await estadoDev(fs, "trabajando", "Escribiendo el cambio…", dev);
     const inicio = new Date().toISOString();
-    const archivos = (c.archivos || []).filter(permitido);
+    // En una corrección, también lee los archivos que nombra el error (p. ej. una prueba vieja que ahora falla).
+    const delError = c.ultimoError ? [...String(c.ultimoError).matchAll(/\b(tests\/test_\w+\.py|\w+\.py)\b/g)].map(m => m[1]) : [];
+    const archivos = [...new Set([...(c.archivos || []), ...delError])].filter(permitido).slice(0, 5);
     const textos = {};
     for (const a of archivos) {
         const r = await fetch(RAW + a);
@@ -219,7 +221,8 @@ async function proponer(env, fs, c, dev) {
     if (codigo.length > MAX_CODIGO) throw new Error(`Los archivos elegidos suman ${codigo.length} caracteres; es demasiado para una sola pasada.`);
     const pedido = `Pedido: ${c.pedido}
 ${c.contexto ? `Contexto:\n${c.contexto}\n` : ""}Plan acordado: ${c.plan || "(sin plan)"}
-${c.ultimoError ? `\nTu intento anterior falló. Corrígelo:\n${c.ultimoError}\n${c.cambios?.length ? `Cambios que habías propuesto: ${recortar(JSON.stringify(c.cambios), 6000)}\n` : ""}` : ""}
+${c.ultimoError ? `\nTu intento anterior falló. Corrígelo:\n${c.ultimoError}\n${c.cambios?.length ? `Cambios que habías propuesto: ${recortar(JSON.stringify(c.cambios), 6000)}\n` : ""}
+Ojo: ese intento NO quedó guardado. Vuelve a escribir la lista COMPLETA de cambios contra los archivos de main que ves abajo (una prueba que creaste antes se crea otra vez con "buscar": ""). Si una prueba vieja choca con lo que pidió el dueño, ajústala.\n` : ""}
 Archivos actuales (rama main):
 ${codigo || "(ninguno: solo pruebas nuevas)"}
 
@@ -238,14 +241,16 @@ Para crear un archivo de prueba nuevo usa "buscar": "" y pon el archivo completo
             await estadoDev(fs, "error", "No logré escribir el cambio", dev);
             return { libre: true, error: detalle };
         }
-        await fs.set(`Propuestas/${c.id}`, { ultimoError: detalle, cambios, vueltas: vueltas + 1, fallosEtapa: 0, progreso: [...(c.progreso || []), { ...paso, estado: "error", detalle }], actualizadaEn: new Date() });
+        // Si quiso tocar un archivo que no leyó, se lo damos en la siguiente vuelta.
+        const pedidos = cambios.map(x => x.archivo).filter(a => permitido(a) && !Object.hasOwn(textos, a));
+        await fs.set(`Propuestas/${c.id}`, { ultimoError: detalle, cambios, archivos: [...new Set([...archivos, ...pedidos])].slice(0, 5), vueltas: vueltas + 1, fallosEtapa: 0, progreso: [...(c.progreso || []), { ...paso, estado: "error", detalle }], actualizadaEn: new Date() });
         return { reintento: vueltas + 1, problemas };
     }
     const rama = `oficina/cambio-${c.id}`;
     await despachar(env, "oficina-cambio-probar", { id: c.id, rama, cambios });
     const progreso = [...(c.progreso || []), { ...paso, estado: "hecho", detalle: recortar(r.json.resumen || "", 600) },
         { rol: "github", agente: "GitHub", paso: "Probar en una rama aparte", estado: "trabajando", inicio: new Date().toISOString() }];
-    await fs.set(`Propuestas/${c.id}`, { estado: "cambio_probando", resumen: recortar(r.json.resumen || "", 1200), pruebas: recortar(r.json.pruebas || "", 600), cambios, rama, ultimoError: "", progreso, actualizadaEn: new Date() });
+    await fs.set(`Propuestas/${c.id}`, { estado: "cambio_probando", archivos, resumen: recortar(r.json.resumen || "", 1200), pruebas: recortar(r.json.pruebas || "", 600), cambios, rama, ultimoError: "", progreso, actualizadaEn: new Date() });
     await estadoDev(fs, "trabajando", "Probando el cambio en GitHub…", dev);
     return { libre: true, rama, cambios: cambios.length };
 }
