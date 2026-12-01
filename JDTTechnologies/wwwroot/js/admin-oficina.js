@@ -409,6 +409,10 @@ async function enviarMensaje(ctx, texto) {
 
 /* ---------- Chat con el desarrollador: lo que le pidas queda como tarea ---------- */
 function esDesarrollador(a) { return a.id === "desarrollador" || /desarroll/i.test(a.rol || ""); }
+/** «Cuándo asignarle trabajo» de la ficha; el desarrollador trae uno por defecto mientras no lo edites. */
+function cuandoAsignar(a) {
+    return (a.cuando || "").trim() || (esDesarrollador(a) ? "errores y fallos de ejecución de los scripts, y cambios a los scripts y plantillas de jdt-contenido (ve los errores reales y el código, y crea tareas de código que se prueban en GitHub)" : "");
+}
 
 // Reglas extra del desarrollador (editables en «Reglas»). El formato JSON de abajo es fijo: el código depende de él.
 const REGLAS_DESARROLLADOR = `EXCEPCIÓN PARA TI (DESARROLLADOR), por encima de las reglas de la oficina:
@@ -498,7 +502,9 @@ async function responderDesarrollador(ctx, a, mensajes) {
 async function asignarAlEquipo(ctx, objetivo) {
     if (ctx.ocupado || !objetivo.trim()) return;
     const jefe = ctx.agentes.find(a => a.esJefe) || ctx.agentes[0];
-    const equipo = ctx.agentes.filter(a => a.id !== jefe?.id);
+    // A quién puede repartir el jefe: lo que marcaste en su ficha («Puede asignar trabajo a»); sin marcar, a todos.
+    const permitidos = jefe?.puedeAsignar || [];
+    const equipo = ctx.agentes.filter(a => a.id !== jefe?.id && a.activo !== false && (!permitidos.length || permitidos.includes(a.id)));
     if (!jefe || !equipo.length) {
         ctx.setMsg(ctx.$("oficinaMsg"), "Necesitas un agente jefe y al menos otro agente.", "error");
         return;
@@ -520,7 +526,7 @@ async function asignarAlEquipo(ctx, objetivo) {
         // 1) El jefe planea
         await ponerEstado(ctx, jefe.id, "trabajando", "Repartiendo tareas…");
         ctx.escena.reunion(true);
-        const lista = equipo.map(a => `- ${a.id}: ${a.nombre}, ${a.rol}${esDesarrollador(a) ? " (ve los errores reales y el código de los scripts de jdt-contenido, y crea tareas de código que se prueban en GitHub: asígnale todo lo que sea errores, fallos de ejecución o cambios a los scripts y plantillas)" : ""}`).join("\n");
+        const lista = equipo.map(a => `- ${a.id}: ${a.nombre}, ${a.rol}${cuandoAsignar(a) ? ` (asígnale: ${cuandoAsignar(a)})` : ""}`).join("\n");
         const plan = await llamarModelo(ctx, { ...jefe, _equipo: equipo }, [{
             role: "user",
             content: `Objetivo: ${objetivo}\n\nEquipo disponible:\n${lista}\n\nDevuelve SOLO JSON con la forma {"pasos":[{"agente":"id","tarea":"instrucción concreta"}]}, de 1 a ${Math.min(5, equipo.length)} pasos, en el orden en que deben hacerse. Usa solo los id de la lista.`
@@ -685,6 +691,15 @@ function abrirEditor(ctx, id) {
     $("ofaNombre").value = a.nombre || "";
     $("ofaRol").value = a.rol || "";
     $("ofaPrompt").value = a.prompt || "";
+    $("ofaCuando").value = a.cuando || "";
+    const asig = $("ofaAsignables");
+    asig.innerHTML = "";
+    ctx.agentes.filter(x => x.id !== id).forEach(x => {
+        const l = document.createElement("label");
+        l.innerHTML = `<input type="checkbox" value="${x.id}" ${(a.puedeAsignar || []).includes(x.id) ? "checked" : ""}> <span></span>`;
+        l.querySelector("span").textContent = `${x.nombre} · ${x.rol || ""}`;
+        asig.appendChild(l);
+    });
     cargarVestuario(ctx, a);
     $("ofaJefe").checked = !!a.esJefe;
     $("ofaActivo").checked = a.activo !== false;
@@ -716,6 +731,8 @@ async function guardarEditor(ctx) {
         if (esJefe) for (const o of ctx.agentes.filter(x => x.esJefe && x.id !== id)) await guardarAgente(ctx, o.id, { esJefe: false });
         await guardarAgente(ctx, id, {
             nombre, rol: $("ofaRol").value.trim() || "Agente", prompt: $("ofaPrompt").value.trim(),
+            cuando: $("ofaCuando").value.trim(),
+            puedeAsignar: [...$("ofaAsignables").querySelectorAll("input:checked")].map(i => i.value),
             ...leerVestuario(ctx), esJefe, modelos,
             activo: $("ofaActivo").checked,
             ...(ctx.editando ? {} : { estado: "libre", burbuja: "", orden: ctx.agentes.length })

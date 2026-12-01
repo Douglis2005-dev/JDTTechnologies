@@ -178,6 +178,8 @@
                     <label class="adm-field"><span>Nombre</span><input type="text" id="ofaNombre" required maxlength="24"></label>
                     <label class="adm-field"><span>Rol</span><input type="text" id="ofaRol" maxlength="60" placeholder="Guionista, investigador…"></label>
                     <label class="adm-field adm-field-full"><span>Instrucciones (prompt del sistema)</span><textarea id="ofaPrompt" rows="4" maxlength="4000"></textarea></label>
+                    <label class="adm-field adm-field-full"><span>Cuándo asignarle trabajo</span><input type="text" id="ofaCuando" maxlength="300" placeholder="Lo que el jefe lee al repartir: «errores de los scripts y cambios de código»"><small class="adm-hint">El jefe lo usa para decidir a quién le toca cada parte de una tarea de equipo.</small></label>
+                    <fieldset class="adm-field adm-field-full of-asignables"><legend>Puede asignar trabajo a</legend><div id="ofaAsignables"></div><small class="adm-hint">Si es el jefe, solo reparte las tareas de equipo entre los que marques. Sin marcar ninguno, puede usar a todos.</small></fieldset>
                     <!-- Apariencia: se dibuja en vivo con el mismo pixel art de la oficina -->
                     <div class="of-vestuario adm-field-full">
                         <div class="of-vestuario-vista">

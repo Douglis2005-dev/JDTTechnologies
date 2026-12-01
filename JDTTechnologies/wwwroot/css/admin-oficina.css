@@ -348,3 +348,6 @@
 .of-flujo-acciones .adm-btn { padding: .3rem .55rem; min-width: 0; }
 .of-flujo-agregar { display: flex; gap: .5rem; }
 .of-flujo-agregar select { flex: 1; min-width: 0; padding: .55rem .7rem; border-radius: 10px; background: var(--bg-alt); color: var(--text); border: 1px solid var(--border); }
+
+.of-asignables > div { display: flex; flex-wrap: wrap; gap: .35rem .9rem; margin: .3rem 0; }
+.of-asignables label { display: inline-flex; align-items: center; gap: .35rem; font-size: .9rem; }
