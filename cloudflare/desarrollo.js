@@ -400,15 +400,15 @@ async function proponer(env, fs, c, dev) {
 ${c.contexto ? `Contexto:\n${c.contexto}\n` : ""}Plan acordado: ${c.plan || "(sin plan)"}
 ${c.mapa ? `Líneas del código que tienen que ver con el pedido:\n${c.mapa}\n` : ""}Si el plan da por hecho algo que no está en estos archivos, no lo inventes: trabaja sobre el código real y explícalo en el resumen.
 ${c.ultimoError ? `\nTu intento anterior falló. Corrígelo:\n${c.ultimoError}\n${c.cambios?.length ? `Cambios que habías propuesto: ${recortar(JSON.stringify(c.cambios), 6000)}\n` : ""}
-Ojo: ese intento NO quedó guardado. Vuelve a escribir la lista COMPLETA de cambios contra los archivos de main que ves abajo (una prueba que creaste antes se crea otra vez con "buscar": ""). Si una prueba vieja choca con lo que pidió el dueño, ajústala.\n` : ""}
+Ojo: ese intento NO quedó guardado. Vuelve a escribir la lista COMPLETA de cambios contra los archivos de main que ves abajo (una prueba que creaste antes se crea otra vez con "buscar": ""; si el archivo de pruebas ya aparece abajo, lo que pongas con "buscar": "" se agrega al final). Si una prueba vieja choca con lo que pidió el dueño, ajústala; no la borres para que pase.\n` : ""}
 Archivos actuales (rama main):
 ${codigo || "(ninguno: solo pruebas nuevas)"}
 ${dest.id === "web" ? "\nLas líneas marcadas ⟪…⟫ son dibujos SVG o datos largos: no son SEO, no las toques ni las incluyas en \"buscar\".\n" : ""}
 Devuelve {"resumen": "qué cambia y por qué, para el dueño, máx. 5 líneas", "cambios": [{"archivo": "${dest.ejemplo}", "buscar": "texto EXACTO que hoy está en el archivo y aparece UNA sola vez (incluye líneas vecinas si hace falta)", "reemplazar": "el texto nuevo"}], "pruebas": "${dest.id === "web" ? "qué debería mejorar en Google y cómo comprobarlo" : "qué valida la prueba que agregaste"}"}.
 ${dest.crear}`;
     const r = await llamar(env, fs, dev, dest.sis, pedido);
-    const cambios = (Array.isArray(r.json.cambios) ? r.json.cambios : []).slice(0, 12)
-        .map(x => ({ archivo: String(x.archivo || ""), buscar: String(x.buscar ?? ""), reemplazar: String(x.reemplazar ?? "") }));
+    const cambios = agregarAlFinal((Array.isArray(r.json.cambios) ? r.json.cambios : []).slice(0, 12)
+        .map(x => ({ archivo: String(x.archivo || ""), buscar: String(x.buscar ?? ""), reemplazar: String(x.reemplazar ?? "") })), textos, dest);
     const problemas = revisarCambios(cambios, textos, dest);
     const paso = { rol: "desarrollador", agente: dev.nombre, agenteId: dev.id, paso: c.ultimoError ? "Corregir el cambio" : "Escribir el cambio", inicio, fin: new Date().toISOString(), modelo: r.modelo };
     const vueltas = c.vueltas || 0;
@@ -445,6 +445,20 @@ ${dest.crear}`;
     await fs.set(`Propuestas/${c.id}`, { estado: "cambio_probando", archivos, resumen: recortar(r.json.resumen || "", 1200), pruebas: recortar(r.json.pruebas || "", 600), cambios, rama, ...extra, ultimoError: "", progreso, actualizadaEn: new Date() });
     await estadoDev(fs, "trabajando", "Probando el cambio en GitHub…", dev);
     return { libre: true, rama, cambios: cambios.length };
+}
+
+/**
+ * Una prueba "nueva" (buscar vacío) en un archivo de pruebas que YA existe en main se agrega al final del archivo,
+ * en vez de rechazarla: el modelo repetía el mismo intento y la tarea se perdía («ese archivo ya existe»).
+ * Se expresa como buscar = el archivo completo, así GitHub lo aplica igual que cualquier otro cambio.
+ */
+export function agregarAlFinal(cambios, textos, dest = DESTINOS.contenido) {
+    return cambios.map(x => {
+        const actual = textos[x.archivo];
+        if (dest.id !== "contenido" || x.buscar || actual === undefined || !dest.nuevo(x.archivo) || !x.reemplazar.trim()) return x;
+        if (actual.includes(x.reemplazar.trim())) return x;   // ya está: que lo marque revisarCambios
+        return { ...x, buscar: actual, reemplazar: actual.replace(/\s*$/, "") + "\n\n\n" + x.reemplazar.replace(/^\s+/, "") + (x.reemplazar.endsWith("\n") ? "" : "\n") };
+    });
 }
 
 /** Lo mismo que revisa GitHub antes de aplicar, para no gastar una ejecución en un cambio que no encaja. */
