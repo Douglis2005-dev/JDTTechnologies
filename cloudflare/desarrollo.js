@@ -838,7 +838,7 @@ async function llamar(env, fs, dev, sistema, pedido) {
         modelos: (await cadenaOrdenada(fs, dev, cadena(dev))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
         sistema: [dev.prompt || "", instruccionesArea(config, dev), await memoria(fs, dev), sistema].filter(Boolean).join("\n\n"),
         mensajes: [{ role: "user", content: pedido }],
-        json: true, limiteMs: LIMITE_ETAPA_MS, maxCaracteres: MAX_CODIGO + 20000
+        json: true, limiteMs: LIMITE_ETAPA_MS, maxCaracteres: MAX_CODIGO + 20000, noRecortar: true
     });
     return { json: leerJSON(r.texto), modeloId: r.modelo, modelo: r.modelo + (r.intentos?.length ? ` (tras ${r.intentos.length} fallido${r.intentos.length > 1 ? "s" : ""})` : "") };
 }

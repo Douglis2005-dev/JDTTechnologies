@@ -22,6 +22,7 @@
 import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion, reintentarPropuesta } from "./produccion.js";
 import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pedirMuestra, cambioProbado, cambioAplicado } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
+import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope } from "./cuotas.js";
 import { crearPedido, avanzarPedido } from "./conversaciones.js";
 import { avisar } from "./avisos.js";
 
@@ -128,8 +129,14 @@ export async function chatConCadena(env, body) {
 }
 
 async function chat(body, env) {
-    const modelos = (body.modelos || []).filter(m => m && typeof m.id === "string" && m.id.includes(":")).slice(0, 8);
+    let modelos = (body.modelos || []).filter(m => m && typeof m.id === "string" && m.id.includes(":")).slice(0, 8);
     if (!modelos.length) throw conEstado("No se indicó ningún modelo", 400);
+    // Que nadie se quede sin responder por cuota: después de los modelos del agente va el resto del catálogo,
+    // y los que ya se sabe que están sin cupo se saltan sin gastar tiempo (Oficina/cuotas).
+    let fsCuotas = null;
+    try { fsCuotas = env.__fsPruebas || (env.FIREBASE_SERVICE_ACCOUNT ? firestore(env) : null); } catch { fsCuotas = null; }
+    const { cuotas, catalogo } = await leerEstado(fsCuotas).catch(() => ({ cuotas: {}, catalogo: [] }));
+    if (body.soloEstos !== true) modelos = cadenaCompleta(modelos, catalogo, cuotas);
     let mensajes = (body.mensajes || [])
         .filter(m => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
         .slice(-MAX_MENSAJES)
@@ -143,7 +150,14 @@ async function chat(body, env) {
     const fin = body.limiteMs ? Date.now() + body.limiteMs : Infinity;
     const queda = () => fin - Date.now();
     const espera = () => Math.max(5000, Math.min(TIMEOUT_MS, queda() - 1500));
+    let proximoCupo = null;
     for (const { id, limiteDia } of modelos) {
+        const agotado = agotadoHasta(cuotas, id);
+        if (agotado) {
+            intentos.push({ modelo: id, error: `sin cuota hasta las ${horaBogota(agotado)} (lo salté)`, cuota: true });
+            if (!proximoCupo || agotado < proximoCupo) proximoCupo = agotado;
+            continue;
+        }
         if (queda() < 8000) { intentos.push({ modelo: id, error: "sin tiempo para probarlo" }); continue; }
         const [proveedor, ...resto] = id.split(":");
         const modelo = resto.join(":");
@@ -152,12 +166,35 @@ async function chat(body, env) {
         if (!env[cfg.clave]) { intentos.push({ modelo: id, error: "sin clave configurada" }); continue; }
         if (limiteDia > 0 && (await usoDe(env, id)) >= limiteDia) { intentos.push({ modelo: id, error: "límite diario alcanzado" }); continue; }
         try {
-            const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json, espera());
+            let texto;
+            // Si ya sabemos que este modelo acepta pocos tokens por pedido, se recorta de una vez (sin gastar un intento).
+            const tope = topeTokens(cuotas, id);
+            const tokens = (sistema.length + mensajes.reduce((n, m) => n + m.content.length, 0)) / 3.2;
+            const recortable = body.noRecortar !== true;   // el código que el desarrollador edita no se recorta: va a otro modelo
+            const previo = recortable && tope && tokens > tope * 0.8 ? achicar(sistema, mensajes, Math.max(0.15, (tope * 0.8) / tokens)) : { sistema, mensajes };
+            try { texto = await llamar(cfg, env[cfg.clave], modelo, previo.sistema, previo.mensajes, !!body.json, espera()); }
+            catch (err) {
+                // «Request too large» (Groq gratis: ~8 000 tokens por minuto por pedido): se recorta el pedido a lo
+                // que cabe y se repite UNA vez en ese mismo modelo, en vez de perderlo para todos los chats largos.
+                const f = factorParaCaber(err.message);
+                const lim0 = String(err.message).match(/Limit\s*:?\s*(\d+)/i);
+                if (f && lim0) await anotarTope(fsCuotas, id, +lim0[1]);
+                if (!f || !recortable || queda() < 10000) throw err;
+                const chico = achicar(sistema, mensajes, f);
+                texto = await llamar(cfg, env[cfg.clave], modelo, chico.sistema, chico.mensajes, !!body.json, espera());
+            }
             await sumarUso(env, id);
             return { texto, modelo: id, intentos };
         } catch (err) {
-            intentos.push({ modelo: id, error: err.message });
-            if (ES_TEMPORAL.test(err.message)) temporales.push({ cfg, id, modelo });
+            const sinCupo = clasificarError(id, err.message);
+            intentos.push({ modelo: id, error: err.message, cuota: sinCupo.length > 0 });
+            if (sinCupo.length) {
+                await anotarCuotas(fsCuotas, sinCupo);
+                const h = new Date(sinCupo[0].hasta);
+                if (!proximoCupo || h < proximoCupo) proximoCupo = h;
+                // Solo vale la pena reintentar en esta misma llamada si el límite es de segundos.
+                if (h.getTime() - Date.now() <= PAUSA_REINTENTO_MS + 3000) temporales.push({ cfg, id, modelo });
+            } else if (ES_TEMPORAL.test(err.message)) temporales.push({ cfg, id, modelo });
         }
     }
     // Saturación pasajera (503, 429 «upstream», tiempo agotado): una segunda vuelta tras una pausa corta.
@@ -173,6 +210,12 @@ async function chat(body, env) {
                 intentos.push({ modelo: id + " (2.º intento)", error: err.message });
             }
         }
+    }
+    const todosSinCupo = intentos.length && intentos.every(i => i.cuota || /sin clave configurada|proveedor desconocido/.test(i.error));
+    if (todosSinCupo) {
+        const e = conEstado(`Todos los modelos de la oficina están sin cuota en este momento${proximoCupo ? `; el primero vuelve a tener cupo a las ${horaBogota(proximoCupo)} (hora de Colombia)` : ""}. Para no volver a quedarte sin modelos, agrega créditos en OpenRouter o un proveedor de pago en «Modelos».`, 429);
+        e.intentos = intentos;
+        throw e;
     }
     const sinTiempo = fin !== Infinity && queda() < 10000;
     const e = conEstado((sinTiempo ? `Los modelos están saturados o lentos ahora mismo (se agotaron los ${Math.round(body.limiteMs / 1000)} s). Intenta en un momento. Detalle: ` : "Ningún modelo respondió. ")
@@ -241,7 +284,7 @@ async function pedir(timeout, url, headers, body) {
     try {
         const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body), signal: ctrl.signal });
         if (!r.ok) {
-            const detalle = (await r.text()).slice(0, 160).replace(/\s+/g, " ");
+            const detalle = (await r.text()).replace(/\s+/g, " ").slice(0, 400);
             throw new Error(`HTTP ${r.status}${r.status === 429 ? " (sin cuota)" : ""}: ${detalle}`);
         }
         return await r.json();
@@ -255,6 +298,31 @@ function texto(t) {
     if (!t || !String(t).trim()) throw new Error("respuesta vacía");
     return String(t).trim();
 }
+
+/** «Limit 8000, Requested 10234» → fracción del pedido que cabe (con margen), o 0 si el error no es de tamaño. */
+export function factorParaCaber(msg) {
+    if (!/HTTP 413|too large|context.?length|maximum context|reduce (the length|your message)/i.test(String(msg))) return 0;
+    const m = String(msg).match(/Limit\s*:?\s*(\d+)[^\d]+Requested\s*:?\s*(\d+)/i);
+    const f = m ? (+m[1] / +m[2]) * 0.8 : 0.5;
+    return Math.max(0.15, Math.min(0.9, f));
+}
+
+/** Recorta sistema y mensajes al factor dado: guarda el principio y sobre todo el final (lo que pidió el dueño). */
+export function achicar(sistema, mensajes, f) {
+    const corta = (t, n) => t.length <= n ? t : t.slice(0, Math.floor(n * 0.45)) + "\n[…recortado para caber en el modelo…]\n" + t.slice(-Math.floor(n * 0.55));
+    const total = mensajes.reduce((s, m) => s + m.content.length, 0) + sistema.length;
+    const meta = Math.floor(total * f);
+    // Primero los mensajes viejos se van; luego se recorta el más largo; el sistema se recorta al final.
+    let ms = mensajes.slice(-Math.max(1, Math.ceil(mensajes.length * Math.min(1, f + 0.3))));
+    if (ms[0]?.role !== "user") ms = ms.slice(1).length ? ms.slice(1) : ms;
+    const paraMensajes = Math.max(1500, meta - Math.min(sistema.length, Math.floor(meta * 0.35)));
+    const largo = ms.reduce((s, m) => s + m.content.length, 0);
+    if (largo > paraMensajes) ms = ms.map(m => ({ ...m, content: corta(m.content, Math.max(400, Math.floor(m.content.length * paraMensajes / largo))) }));
+    const resto = Math.max(1200, meta - ms.reduce((s, m) => s + m.content.length, 0));
+    return { sistema: corta(sistema, resto), mensajes: ms };
+}
+
+const horaBogota = (d) => new Date(new Date(d).getTime() - 5 * 3600 * 1000).toISOString().slice(11, 16);
 
 /* ---------- Uso diario (KV opcional "USO") ---------- */
 const hoy = () => new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10); // día de Bogotá
