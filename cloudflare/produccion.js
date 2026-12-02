@@ -21,6 +21,7 @@
  */
 import { chatConCadena } from "./oficina.js";
 import { firestore } from "./firestore.js";
+import { memoria, cadenaOrdenada, registrarLeccion, anotar } from "./desempeno.js";
 import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias, revisarPruebasWeb } from "./desarrollo.js";
 import { atenderPedidos } from "./conversaciones.js";
 import { avisar } from "./avisos.js";
@@ -137,7 +138,7 @@ export async function avanzar(env, fs = firestore(env)) {
         { ruta: `Propuestas/${id}`, datos: { actualizadaEn: new Date() } }
     ]);
     const [equipo, config] = await Promise.all([cargarEquipo(fs), fs.get("Oficina/config").then(c => c || {})]);
-    const h = herramientas(env, p, equipo, config);
+    const h = herramientas(env, p, equipo, config, fs);
     try {
         const siguiente = etapa.startsWith("extra:") ? await pasoExtra(h, p, Number(etapa.slice(6)))
             : etapa === "cerrar" ? await cerrar(h, p, env, fs)
@@ -168,7 +169,7 @@ export async function avanzar(env, fs = firestore(env)) {
 }
 
 /** Utilidades de una etapa: llamar a un agente con su cadena de modelos y marcar su progreso. */
-function herramientas(env, p, equipo, config) {
+function herramientas(env, p, equipo, config, fs = null) {
     const progreso = Array.isArray(p.progreso) ? p.progreso.map(x => ({ ...x })) : [];
     const cambios = [], ultimoModelo = {}, extra = {};
     p.agentes = p.agentes || {};
@@ -198,8 +199,8 @@ function herramientas(env, p, equipo, config) {
         async llamar(rol, sistemaExtra, pedido, json = true) {
             const ag = equipo[rol];
             const r = await chatConCadena(env, {
-                modelos: cadena(ag).map(id => ({ id, limiteDia: limiteDe(config, id) })),
-                sistema: `${ag?.prompt || ""}\n\n${instruccionesArea(config, ag)}\n\n${sistemaExtra}\n\nSolo produces texto/JSON: no subes, publicas ni envías nada, y no tienes acceso a Google Drive ni a otros sistemas.`.trim(),
+                modelos: (await cadenaOrdenada(fs, ag, cadena(ag))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
+                sistema: [ag?.prompt || "", instruccionesArea(config, ag), await memoria(fs, ag), sistemaExtra, "Solo produces texto/JSON: no subes, publicas ni envías nada, y no tienes acceso a Google Drive ni a otros sistemas."].filter(Boolean).join("\n\n"),
                 mensajes: [{ role: "user", content: pedido }],
                 json, limiteMs: LIMITE_ETAPA_MS
             });
@@ -437,6 +438,7 @@ export async function validado(env, { id, ok, errores = [] }, fs = firestore(env
         await avisar(env, { titulo: "Una propuesta se descartó", cuerpo: `${p.tema?.titulo || ""} · ${motivo}`, etiqueta: `propuesta-${id}` }, fs).catch(() => {});
         return { estado: "descartada", motivo };
     }
+    await aprenderDeValidacion(fs, errores).catch(() => {});
     const reparada = await reparar(env, fs, p, errores);
     const progreso = avance(p, { cerrar: { rol: "scripts", estado: "error", detalle: errores.join(" · ") }, agregar: [...pasosReparacion(reparada, errores), GITHUB("scripts", "Validar de nuevo con los scripts")] });
     await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", errores, mismoError: repetidos, progreso, reparaciones: (p.reparaciones || 0) + 1, redespachos: 0, despachadoEn: new Date(), actualizadaEn: new Date() });
@@ -444,9 +446,32 @@ export async function validado(env, { id, ok, errores = [] }, fs = firestore(env
     return { estado: "validando", reparaciones: (p.reparaciones || 0) + 1 };
 }
 
+/**
+ * Cada agente que trabajó en la pieza (según su progreso) suma a su hoja de vida; si el dueño la rechazó con
+ * motivo, el motivo queda en la memoria de cada uno de esos puestos (incluidos los agentes agregados al flujo).
+ */
+async function anotarEquipoPieza(fs, p, evento, leccion = "") {
+    const ids = [...new Set((p.progreso || []).map(x => x.agenteId).filter(Boolean))];
+    if (!ids.length) return;
+    const agentes = (await fs.list("Agentes").catch(() => [])).filter(a => ids.includes(a.id));
+    for (const a of agentes) {
+        await anotar(fs, a, evento);
+        if (leccion) await registrarLeccion(fs, { puesto: a, texto: leccion, origen: "el dueño", ref: p.id || "" });
+    }
+}
+
+/** Lo que marcó el validador de los scripts queda en la memoria de quien lo escribió (guion o banner), máx. 2. */
+async function aprenderDeValidacion(fs, errores) {
+    const equipo = await cargarEquipo(fs);
+    const esBanner = (e) => /^(banner|caption_banner)/.test(e) || /render_banner|El icono '/.test(e);
+    for (const e of (errores || []).slice(0, 2)) {
+        const ag = esBanner(e) ? equipo.disenador : equipo.guionista;
+        if (ag) await registrarLeccion(fs, { puesto: ag, texto: `El validador de los scripts marcó: ${e}`, origen: "validador" });
+    }
+}
+
 /** El dueño aprueba lo que vio en la vista previa: se pasa a main tal cual. */
-export async function aprobar(env, id, quien) {
-    const fs = firestore(env);
+export async function aprobar(env, id, quien, fs = firestore(env)) {
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) throw conEstado("La propuesta no existe", 404);
     if (p.estado !== "pendiente" && p.estado !== "error_publicar") throw conEstado(`La propuesta está en estado "${p.estado}"`, 409);
@@ -457,13 +482,13 @@ export async function aprobar(env, id, quien) {
         ? { cerrar: { rol: "dueño", estado: "hecho", detalle: `Aprobada por ${quien || "el dueño"}` }, agregar: [GITHUB("publicar", "Subir los archivos a main")] }
         : { agregar: [{ rol: "dueño", agente: "Tú", paso: "Reintentar la subida", estado: "hecho" }, GITHUB("publicar", "Subir los archivos a main")] });
     await fs.set(`Propuestas/${id}`, { estado: "publicando", aprobadaPor: quien, aprobadaEn: new Date(), progreso, actualizadaEn: new Date() });
+    if (abierto) await anotarEquipoPieza(fs, { ...p, id }, "piezaAprobada").catch(() => {});
     await moverEquipo(fs, "jefe", "trabajando", "Subiendo al repositorio…");
     return { estado: "publicando" };
 }
 
 /** El dueño rechaza con un motivo: queda como lección para las siguientes. */
-export async function rechazar(env, id, motivo, quien) {
-    const fs = firestore(env);
+export async function rechazar(env, id, motivo, quien, fs = firestore(env)) {
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) throw conEstado("La propuesta no existe", 404);
     const progreso = avance(p, { cerrar: { rol: "dueño", estado: "error", detalle: "Rechazada" + (motivo?.trim() ? ": " + motivo.trim() : "") } });
@@ -472,6 +497,8 @@ export async function rechazar(env, id, motivo, quien) {
     await jefeSegunPendientes(fs, id, "Rechazaste la propuesta");
     // El desarrollador decide si el motivo es de los scripts (y lo arregla) o de contenido (y no hace nada).
     if (motivo?.trim()) await pedirCambio(env, { origen: "rechazo", pedido: motivo.trim(), contexto: resumenPieza(p), propuestaId: id, quien }, fs).catch(() => {});
+    // Al final: es lo que más peticiones gasta (una por agente) y no debe frenar lo de arriba.
+    await anotarEquipoPieza(fs, { ...p, id }, "piezaRechazada", motivo?.trim() ? `El dueño rechazó una pieza en la que trabajaste: ${motivo.trim()}` : "").catch(() => {});
     return { estado: "rechazada" };
 }
 
@@ -805,8 +832,8 @@ async function reparar(env, fs, p, errores) {
         const ag = equipo[rol];
         salida._agentes = { ...(salida._agentes || {}), [rol]: ag?.nombre || rol };
         const r = await chatConCadena(env, {
-            modelos: cadena(ag).map(id => ({ id, limiteDia: limiteDe(config, id) })),
-            sistema: `${ag?.prompt || ""}\n\n${instruccionesArea(config, ag)}\n\n${sistema}`.trim(), mensajes: [{ role: "user", content: pedido }], json: true
+            modelos: (await cadenaOrdenada(fs, ag, cadena(ag))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
+            sistema: [ag?.prompt || "", instruccionesArea(config, ag), await memoria(fs, ag), sistema].filter(Boolean).join("\n\n"), mensajes: [{ role: "user", content: pedido }], json: true
         });
         salida._modelos[rol] = r.modelo;
         return leerJSON(r.texto);

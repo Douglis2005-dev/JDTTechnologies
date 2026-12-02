@@ -18,6 +18,7 @@
  * Datos (servidor): OficinaPedidos/{id} { tipo, estado: pendiente|hecho|error, fase, ..., tomadoEn, intentos }
  * Lo que ve la página: Agentes/{id}/mensajes, Agentes/grupo-<id>/mensajes, OficinaTareas/{id} y el estado de cada agente.
  */
+import { memoria, cadenaOrdenada, registrarLeccion, anotar, leccionDeChat } from "./desempeno.js";
 import { firestore } from "./firestore.js";
 import { chatConCadena } from "./oficina.js";
 import { pedirCambio, pedirMuestra } from "./desarrollo.js";
@@ -136,7 +137,8 @@ async function cargarOficina(fs) {
     ]);
     return {
         agentes: agentes.filter(a => a.activo !== false).sort((a, b) => (b.esJefe === true) - (a.esJefe === true) || (a.orden ?? 99) - (b.orden ?? 99)),
-        config, propuestas: docs.filter(p => p.clase !== "cambio"), cambios: docs.filter(p => p.clase === "cambio"), tareas, prod, chats
+        config, propuestas: docs.filter(p => p.clase !== "cambio"), cambios: docs.filter(p => p.clase === "cambio"), tareas, prod, chats,
+        fs   // para que cada agente lea su memoria al contestar
     };
 }
 
@@ -202,8 +204,9 @@ async function modelo(env, of, agente, mensajes, { json = false, extra = "" } = 
     const catalogo = Array.isArray(of.config.modelos) ? of.config.modelos : [];
     const cadena = agente.modelos?.length ? agente.modelos : catalogo.map(m => m.id);
     const limites = Object.fromEntries(catalogo.map(m => [m.id, m.limiteDia || 0]));
-    const sistema = [agente.prompt || "", reglasGenerales(of), instruccionesArea(of.config, agente), extra, estadoReal(of, agente)].filter(Boolean).join("\n\n");
-    return chatConCadena(env, { modelos: cadena.map(id => ({ id, limiteDia: limites[id] || 0 })), sistema, mensajes, json, limiteMs: LIMITE_MODELO_MS });
+    const sistema = [agente.prompt || "", reglasGenerales(of), instruccionesArea(of.config, agente), await memoria(of.fs, agente), extra, estadoReal(of, agente)].filter(Boolean).join("\n\n");
+    const orden = await cadenaOrdenada(of.fs, agente, cadena);
+    return chatConCadena(env, { modelos: orden.map(id => ({ id, limiteDia: limites[id] || 0 })), sistema, mensajes, json, limiteMs: LIMITE_MODELO_MS });
 }
 
 const ponerEstado = (fs, id, estado, burbuja = "") => fs.set(`Agentes/${id}`, { estado, burbuja, actualizadoEn: new Date() }).catch(() => {});
@@ -216,6 +219,22 @@ async function guardarMensaje(fs, of, tipo, ref, m) {
     const ultimos = { ...(of.chats.ultimos || {}), [ref]: { de, texto: recortar(m.texto, 70), en: new Date().toISOString() } };
     of.chats.ultimos = ultimos;
     await fs.set("Oficina/chats", { ultimos }).catch(() => {});
+}
+
+/**
+ * El último mensaje del dueño: si deja una regla («recuerda: …») o corrige lo que el agente acaba de decir, queda
+ * en la memoria del puesto de ese agente (en un grupo, del que habló justo antes) y cuenta en su hoja de vida.
+ */
+async function aprenderDeChat(fs, of, docs, agente) {
+    const ultimo = docs[docs.length - 1];
+    const previo = [...docs.slice(0, -1)].reverse().find(m => m.de !== "sistema");
+    const quien = agente || of.agentes.find(a => a.id === previo?.agente);
+    if (!quien || ultimo?.de !== "usuario") return;
+    const anterior = previo && previo.de !== "usuario" ? previo.texto : "";
+    const leccion = leccionDeChat(ultimo.texto, anterior);
+    if (!leccion) return;
+    await registrarLeccion(fs, { puesto: quien, texto: leccion, origen: "chat con el dueño" });
+    if (/^El dueño te corrigió/.test(leccion)) await anotar(fs, quien, "corregido");
 }
 
 async function historial(fs, tipo, ref, n = 12) {
@@ -376,8 +395,10 @@ const FASES = {
         if (!docs.length) throw new Error(`No encontré mensajes en el chat de ${a.nombre} (Agentes/${a.id}/mensajes).`);
         if (docs[docs.length - 1].de !== "usuario") return null;   // ya contestó todo
         await ponerEstado(fs, a.id, "trabajando", "Escribiendo…");
+        await aprenderDeChat(fs, of, docs, a).catch(() => {});
         const r = await responder(env, fs, of, a, comoMensajes(of, docs), p.quien);
         await guardarMensaje(fs, of, "chat", a.id, { de: "agente", texto: r.texto, modelo: r.modelo || "" });
+        await anotar(fs, a, "respuesta").catch(() => {});
         if (!r.tarea) await ponerEstado(fs, a.id, "libre", recortar(r.texto, 40));
         return null;
     },
@@ -393,6 +414,7 @@ const FASES = {
         if (p.fase === "inicio") {
             const docs = await historial(fs, "grupo", g.id, 14);
             if (!docs.length || docs[docs.length - 1].de !== "usuario") return null;
+            await aprenderDeChat(fs, of, docs, null).catch(() => {});
             const areaLider = areaDe(of, l);
             const otras = areasDe(of).filter(ar => !(g.areas || []).includes(ar.id) && ar.id !== areaLider && miembrosArea(of, ar.id).length);
             const trabajaSolo = esTecnico(l);

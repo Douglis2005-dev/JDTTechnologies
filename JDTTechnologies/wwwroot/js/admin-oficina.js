@@ -1241,7 +1241,7 @@ function pintarAgenteLista(ctx, ul, a) {
         if (a.desempeno?.texto) {
             const hv = document.createElement("span"); hv.className = "of-hoja";
             hv.textContent = " · " + a.desempeno.texto;
-            hv.title = "Hoja de vida: cambios que pasaron QA y pruebas al primer intento (para QA: revisiones que acertaron)";
+            hv.title = "Hoja de vida del agente: lo que le salió bien a la primera según su trabajo (cambios de código, revisiones de QA, piezas aprobadas o respuestas sin corrección)";
             rol.appendChild(hv);
         }
         const nota = document.createElement("i"); nota.textContent = a.burbuja || "Sin novedades";
