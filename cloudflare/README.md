@@ -134,6 +134,11 @@ Primer despliegue automático desde GitHub: 2026-11-29.
   Analiza → propone cambios `{archivo, buscar, reemplazar}` sobre una lista cerrada de scripts y `tests/test_*.py`
   (el worker comprueba que cada `buscar` exista una sola vez) → GitHub (`oficina-cambio.yml`) lo prueba en la
   rama `oficina/cambio-<id>` → tú apruebas o rechazas. Si las pruebas fallan, corrige solo (máx. 3 vueltas).
+- **Muestra:** si el cambio toca voz, Reel o banner (`ARCHIVOS_MUESTRA`), el worker manda además la propuesta
+  que originó el cambio (o la más reciente con guion y banner). GitHub la renderiza con el código nuevo, en la
+  misma máquina sin secretos (por eso la voz es la local, sin ElevenLabs), y la deja en
+  `oficina-previas/previas/cambio-<id>/`. La tarjeta del cambio muestra el video y el banner antes de aprobar.
+  Si la muestra falla, el cambio igual queda listo y se ve el motivo.
 - **Al aprobar:** pasa a Claude-testing, main y SandBox. ChatGPT-testing nunca se toca. Al rechazar se borra la rama
   y el motivo queda como lección (`OficinaLecciones`, tipo `codigo`).
 - Los cambios se guardan en `Propuestas` con `clase: "cambio"` y estados `cambio_*`: no necesitan reglas nuevas de Firestore.

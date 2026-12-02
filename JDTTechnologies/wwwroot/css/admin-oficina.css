@@ -354,3 +354,6 @@
 
 .of-filtros-tareas { margin: .25rem 0 .85rem; flex-wrap: wrap; }
 .of-tarea .of-prop-acciones { margin-top: .6rem; }
+.of-muestra-caja { margin-top: .9rem; }
+.of-muestra-caja .of-muestra { margin-top: .4rem; }
+.of-muestra-titulo { margin: 0; font-size: .8rem; font-weight: 600; color: var(--of-oro, #f5c84b); }

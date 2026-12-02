@@ -194,20 +194,7 @@ function tarjetaPropuesta(ctx, p) {
 
 
     // Vista previa real: el video y el banner ya generados, para verlos antes de aprobar
-    if (p.previa?.video) {
-        const muestra = el("div", "of-muestra");
-        const video = document.createElement("video");
-        video.controls = true; video.preload = "metadata"; video.playsInline = true;
-        video.src = p.previa.video;
-        const img = document.createElement("img");
-        img.src = p.previa.banner; img.alt = "Banner generado"; img.loading = "lazy";
-        const figV = el("figure", "of-muestra-video"); figV.append(video, el("figcaption", "", `Reel${p.previa.duracion ? " · " + Math.round(p.previa.duracion) + " s" : ""} · ${p.previa.voz || ""}`));
-        const figB = el("figure", "of-muestra-banner"); figB.append(img, el("figcaption", "", "Banner" + (p.previa.estiloBanner ? " · estilo " + p.previa.estiloBanner : "")));
-        // Respaldo si el navegador no reproduce el archivo directo de GitHub
-        video.addEventListener("error", () => figV.appendChild(enlace("Abrir el video en otra pestaña", p.previa.video)));
-        muestra.append(figV, figB);
-        art.appendChild(muestra);
-    }
+    if (p.previa?.video) art.appendChild(nodoMuestra(p.previa));
 
     // Cuerpo: guion del Reel y banner
     const cuerpo = el("div", "of-prop-cuerpo");
@@ -407,6 +394,30 @@ function pintarCambios(ctx) {
     ctx.$("ofCambiosPend").hidden = pend === 0;
 }
 
+/** Video y banner generados (vista previa de una propuesta o muestra de un cambio de código). */
+function nodoMuestra(m, titulo = "") {
+    const caja = el("div", "of-muestra-caja");
+    if (titulo) caja.appendChild(el("p", "of-muestra-titulo", titulo));
+    const muestra = el("div", "of-muestra");
+    if (m.video) {
+        const video = document.createElement("video");
+        video.controls = true; video.preload = "metadata"; video.playsInline = true;
+        video.src = m.video;
+        const figV = el("figure", "of-muestra-video"); figV.append(video, el("figcaption", "", `Reel${m.duracion ? " · " + Math.round(m.duracion) + " s" : ""} · ${m.voz || ""}`));
+        // Respaldo si el navegador no reproduce el archivo directo de GitHub
+        video.addEventListener("error", () => figV.appendChild(enlace("Abrir el video en otra pestaña", m.video)));
+        muestra.appendChild(figV);
+    }
+    if (m.banner) {
+        const img = document.createElement("img");
+        img.src = m.banner; img.alt = "Banner generado"; img.loading = "lazy";
+        const figB = el("figure", "of-muestra-banner"); figB.append(img, el("figcaption", "", "Banner" + (m.estiloBanner ? " · estilo " + m.estiloBanner : "")));
+        muestra.appendChild(figB);
+    }
+    caja.appendChild(muestra);
+    return caja;
+}
+
 function tarjetaCambio(ctx, c, anidado = false) {
     const est = ESTADOS_CAMBIO[c.estado] || { txt: c.estado, clase: "" };
     const art = el(anidado ? "section" : "article", (anidado ? "of-cambio of-cambio-anidado " : "of-prop of-cambio ") + "of-prop-" + (c.estado || ""));
@@ -427,6 +438,12 @@ function tarjetaCambio(ctx, c, anidado = false) {
         art.appendChild(chips);
     }
     if (Array.isArray(c.progreso) && c.progreso.length) art.appendChild(lineaProgreso(ctx, c));
+    if (c.muestra?.video || c.muestra?.banner) {
+        art.appendChild(nodoMuestra(c.muestra, "Muestra con el código nuevo"));
+        if (c.muestra.voz === "voz local") art.appendChild(el("p", "of-prop-nota", "La voz de la muestra es la local de respaldo: ElevenLabs solo se usa cuando se produce de verdad."));
+    } else if (c.muestraError && c.estado === "cambio_listo") {
+        art.appendChild(el("p", "of-prop-nota", "No se pudo generar la muestra: " + String(c.muestraError).split("\n").filter(Boolean).slice(-2).join(" ")));
+    }
     if (c.prueba?.diff) art.appendChild(detallesDiff("Ver los cambios en el código", c.prueba.diff, c.estado === "cambio_listo"));
     if (c.prueba?.salida) art.appendChild(detalles("Resultado de las pruebas", c.prueba.salida));
     if (c.estado === "cambio_error" && c.error) art.appendChild(detalles("Detalle del error", c.error, true));

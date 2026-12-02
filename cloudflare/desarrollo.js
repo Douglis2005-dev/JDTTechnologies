@@ -46,6 +46,10 @@ export const ARCHIVOS = {
     "mezcla.py": "Mezcla de tipos de contenido (útil / detrás de cámaras / venta).",
     "musica.py": "Música de fondo del Reel."
 };
+// Si el cambio toca alguno de estos, GitHub además renderiza una MUESTRA (voz, Reel y banner) con el código nuevo.
+export const ARCHIVOS_MUESTRA = new Set(["render_video.py", "render_banner_html.py", "render_banner.py", "estilos.py", "iconos.py", "sincronia.py", "oficina_render.py", "voz_local.py", "musica.py"]);
+const CAMPOS_MUESTRA = ["id", "slug", "tipo", "tema", "guion", "caption", "banner", "banner_tema", "caption_banner", "nota"];
+const RUTA_MEDIO = /^(videos|banners)\/[\w.-]+$/;
 const permitido = (a) => Object.hasOwn(ARCHIVOS, a) || /^tests\/test_[a-z0-9_]+\.py$/.test(a);
 
 const SIS_DEV = `Eres el desarrollador de la oficina de JDT TECHNOLOGICS y das soporte a los scripts de Python del repositorio jdt-contenido, que generan los Reels (render_video.py) y los banners (render_banner_html.py) de Instagram.
@@ -102,7 +106,7 @@ export async function reintentarCambio(env, id, quien) {
     const progreso = [...(c.progreso || []), { rol: "dueño", agente: "Tú", paso: "Pidió reintentar", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: "Se empieza de nuevo desde el análisis." }];
     await fs.set(`Propuestas/${id}`, {
         estado: "cambio_en_curso", etapa: "analizar", vueltas: 0, fallosEtapa: 0, ultimoError: "", error: "", razon: "", cambios: [], archivos: [],
-        plan: "", mapa: "", rama: "", prueba: null, ejecucion: "", reintentadoPor: quien, reintentos: (c.reintentos || 0) + 1, progreso, actualizadaEn: ahora
+        plan: "", mapa: "", rama: "", prueba: null, ejecucion: "", muestra: null, muestraError: "", reintentadoPor: quien, reintentos: (c.reintentos || 0) + 1, progreso, actualizadaEn: ahora
     });
     return { estado: "cambio_en_curso" };
 }
@@ -134,15 +138,17 @@ export async function rechazarCambio(env, id, motivo, quien) {
 }
 
 /** GitHub avisa el resultado de las pruebas en la rama del cambio. */
-export async function cambioProbado(env, { id, ok, salida = "", diff = "", rama = "", ejecucion = "" }) {
+export async function cambioProbado(env, { id, ok, salida = "", diff = "", rama = "", ejecucion = "", muestra = null, muestraError = "" }) {
     const fs = firestore(env);
     const c = await fs.get(`Propuestas/${id}`);
     if (!c || c.clase !== "cambio") return { error: "no existe" };
     const prueba = { ok: !!ok, salida: String(salida).slice(-6000), diff: String(diff).slice(0, 30000), ejecucion };
     if (ok) {
-        const progreso = avance(c, { cerrar: { rol: "github", estado: "hecho", detalle: "Las pruebas pasaron en la rama " + rama },
-            agregar: [{ rol: "dueño", agente: "Tú", paso: "Revisar el cambio y aprobar o rechazar" }] });
-        await fs.set(`Propuestas/${id}`, { estado: "cambio_listo", prueba, rama, ejecucion, progreso, actualizadaEn: new Date() });
+        const m = muestra?.resultado ? urlsMuestra(id, muestra.resultado, muestra.commit) : null;
+        const nota = m?.video || m?.banner ? `. Generó una muestra con el código nuevo (${m.voz})` : muestraError ? ". No se pudo generar la muestra: " + String(muestraError).slice(-300) : "";
+        const progreso = avance(c, { cerrar: { rol: "github", estado: "hecho", detalle: "Las pruebas pasaron en la rama " + rama + nota },
+            agregar: [{ rol: "dueño", agente: "Tú", paso: m ? "Ver la muestra y aprobar o rechazar" : "Revisar el cambio y aprobar o rechazar" }] });
+        await fs.set(`Propuestas/${id}`, { estado: "cambio_listo", prueba, rama, ejecucion, progreso, muestra: m, muestraError: m ? "" : String(muestraError).slice(-1500), actualizadaEn: new Date() });
         await estadoDev(fs, "esperando", "Un cambio espera tu revisión");
         return { estado: "cambio_listo" };
     }
@@ -288,7 +294,8 @@ Para crear un archivo de prueba nuevo usa "buscar": "" y pon el archivo completo
         return { reintento: vueltas + 1, problemas };
     }
     const rama = `oficina/cambio-${c.id}`;
-    await despachar(env, "oficina-cambio-probar", { id: c.id, rama, cambios });
+    const muestra = cambios.some(x => ARCHIVOS_MUESTRA.has(x.archivo)) ? await piezaDeMuestra(fs, c).catch(() => null) : null;
+    await despachar(env, "oficina-cambio-probar", { id: c.id, rama, cambios }, muestra);
     const progreso = [...(c.progreso || []), { ...paso, estado: "hecho", detalle: recortar(r.json.resumen || "", 600) },
         { rol: "github", agente: "GitHub", paso: "Probar en una rama aparte", estado: "trabajando", inicio: new Date().toISOString() }];
     await fs.set(`Propuestas/${c.id}`, { estado: "cambio_probando", archivos, resumen: recortar(r.json.resumen || "", 1200), pruebas: recortar(r.json.pruebas || "", 600), cambios, rama, ultimoError: "", progreso, actualizadaEn: new Date() });
@@ -423,12 +430,33 @@ async function llamar(env, fs, dev, sistema, pedido) {
     return { json: leerJSON(r.texto), modelo: r.modelo + (r.intentos?.length ? ` (tras ${r.intentos.length} fallido${r.intentos.length > 1 ? "s" : ""})` : "") };
 }
 
-async function despachar(env, evento, cambio) {
+/** La pieza con la que se renderiza la muestra: la propuesta que originó el cambio o la más reciente que tenga guion y banner. */
+export async function piezaDeMuestra(fs, c) {
+    const sirve = (p) => p && p.clase !== "cambio" && Array.isArray(p.guion?.escenas) && p.guion.escenas.length >= 3 && p.banner?.titulo;
+    let p = c.propuestaId ? await fs.get(`Propuestas/${c.propuestaId}`) : null;
+    if (!sirve(p)) p = (await fs.list("Propuestas", { orden: "creadaEn desc", limite: 40 })).find(sirve) || null;
+    if (!p) return null;
+    const m = { slug: "muestra-cambio" };
+    for (const k of CAMPOS_MUESTRA) if (p[k] !== undefined) m[k] = p[k];
+    m.id = "cambio-" + c.id;
+    m.origen = p.id;
+    return m;
+}
+
+/** URLs de la muestra en la rama oficina-previas (solo rutas de medios válidas). */
+export function urlsMuestra(id, resultado = {}, commit = "") {
+    const raw = (rel) => RUTA_MEDIO.test(String(rel || "")) ? `https://raw.githubusercontent.com/${REPO}/oficina-previas/previas/cambio-${id}/${rel}` : "";
+    const voz = resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local";
+    return { video: raw(resultado.video), banner: raw(resultado.banner), voz, duracion: Number(resultado.duracion_s) || null,
+        estiloBanner: String(resultado.estilo_banner || "").slice(0, 40), commit: String(commit).slice(0, 40) };
+}
+
+async function despachar(env, evento, cambio, muestra = null) {
     if (!env.GITHUB_TOKEN) throw new Error("Falta el secreto GITHUB_TOKEN en el worker");
     const r = await fetch(`https://api.github.com/repos/${REPO}/dispatches`, {
         method: "POST",
         headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "jdt-oficina", "Content-Type": "application/json" },
-        body: JSON.stringify({ event_type: evento, client_payload: { cambio } })
+        body: JSON.stringify({ event_type: evento, client_payload: muestra ? { cambio, muestra } : { cambio } })
     });
     if (!r.ok) throw new Error(`GitHub no aceptó el envío (${r.status}): ${(await r.text()).slice(0, 200)}`);
 }
