@@ -1419,7 +1419,7 @@ function wireUI(ctx) {
 }
 
 function refrescar(ctx) {
-    // Cubículos por área: cada agente va en el piso del color de su área
+    // Una sala de vidrio por área: cada agente se sienta en la de su área
     ctx.escena.sincronizar(ctx.agentes.map(a => ({ ...a, _area: areaDe(ctx, a) })), areas(ctx));
     pintarLista(ctx);
     ctx.grupos?.pintar();

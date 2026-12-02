@@ -4,8 +4,8 @@
 
    Mundo de 320x180 "píxeles" dibujado en Canvas 2D y escalado sin suavizado.
    Zonas: cocina (izquierda), sala de reuniones (arriba al centro), escritorios
-   (centro) y sala de descanso (derecha). Los escritorios se agrupan en CUBÍCULOS por área
-   (piso del color del área, letrero y mamparas entre áreas). Cada agente tiene su escritorio
+   (centro) y sala de descanso (derecha). Cada área tiene su SALA DE VIDRIO con alfombra de su
+   color, puerta al frente y letrero; adentro, el escritorio de cada agente. Cada agente tiene su escritorio
    y sus propios lugares de descanso, así nadie se encima. Caminan con A* por una
    cuadrícula que evita muebles.
    ============================================ */
@@ -31,7 +31,7 @@ const C = {
 const FILAS = [86, 128];                         // "y" de la superficie de cada fila de escritorios
 const FILAS3 = [84, 114, 144];                   // si hay muchos agentes, tres filas más juntas
 const TRABAJO = { x0: 58, x1: 258, y0: 75, y1: 177 };   // piso de madera entre la cocina y la sala de descanso
-const SEPARACION = 8;                            // pasillo con mampara entre un área y la siguiente
+const SEPARACION = 8;                            // pasillo entre una sala y la siguiente
 const MESA_REUNION = { x: 132, y: 52, w: 56, h: 9 };
 const SILLAS_REUNION = [
     { x: 138, y: 68 }, { x: 150, y: 68 }, { x: 162, y: 68 }, { x: 174, y: 68 },
@@ -56,7 +56,7 @@ const silla = (m) => ({ x: m.x, y: m.y + 15 });
 
 /**
  * Reparte el piso de trabajo en cubículos: cada área recibe columnas de escritorios según cuántos
- * agentes tiene, en el orden de las áreas. Devuelve las mesas de cada agente, las regiones y las mamparas.
+ * agentes tiene, en el orden de las áreas. Devuelve las mesas de cada agente y la región de cada sala.
  */
 function distribuir(agentes, areas) {
     const grupos = [];
@@ -76,22 +76,18 @@ function distribuir(agentes, areas) {
     const cw = Math.min(42, (ancho - SEPARACION * Math.max(0, grupos.length - 1)) / totalCols);
     const usado = totalCols * cw + SEPARACION * Math.max(0, grupos.length - 1);
     let x = TRABAJO.x0 + (ancho - usado) / 2;
-    const mesas = new Map(), regiones = [], mamparas = [];
-    grupos.forEach((gr, k) => {
+    const mesas = new Map(), regiones = [];
+    grupos.forEach((gr) => {
         const c = columnas(gr.agentes.length);
         const x0 = x, x1 = x + c * cw;
         gr.agentes.forEach((a, j) => {
             const col = j % c, fila = Math.floor(j / c) % filas.length;
-            mesas.set(a.id, { x: Math.round(x0 + cw * (col + 0.5)), y: filas[fila] });
+            mesas.set(a.id, { x: Math.round(x0 + cw * (col + 0.5)), y: filas[fila], c: gr.area.color || "#94A3B8" });
         });
         regiones.push({ area: gr.area, x0: Math.floor(x0) - 2, x1: Math.ceil(x1) + 2, n: gr.agentes.length });
-        if (k < grupos.length - 1) {
-            const mx = Math.round(x1 + SEPARACION / 2);
-            for (const fy of filas) mamparas.push({ x: mx, y0: fy - 15, y1: fy + 9, c: gr.area.color, c2: grupos[k + 1].area.color });
-        }
         x = x1 + SEPARACION;
     });
-    return { mesas, regiones, mamparas, filas };
+    return { mesas, regiones, filas };
 }
 
 /* ---------- Obstáculos y A* ---------- */
@@ -106,10 +102,10 @@ const OBSTACULOS = [
     [296, 72, 14, 8]                 // planta grande
 ];
 const libre = new Uint8Array(GW * GH).fill(1);
-/** La cuadrícula por la que caminan: muebles fijos + escritorios y mamparas de los cubículos actuales. */
-function construirGrid(mesas = [], mamparas = []) {
+/** La cuadrícula por la que caminan: muebles fijos + escritorios y paredes de las salas actuales. */
+function construirGrid(extra = []) {
     libre.fill(1);
-    const bloques = [...OBSTACULOS, ...mesas.map(m => [m.x - 15, m.y - 8, 30, 17]), ...mamparas.map(m => [m.x - 1, m.y0, 3, m.y1 - m.y0])];
+    const bloques = [...OBSTACULOS, ...extra];
     for (const [x, y, w, h] of bloques)
         for (let gy = Math.floor(y / CELDA); gy < Math.ceil((y + h) / CELDA); gy++)
             for (let gx = Math.floor(x / CELDA); gx < Math.ceil((x + w) / CELDA); gx++)
@@ -117,6 +113,22 @@ function construirGrid(mesas = [], mamparas = []) {
     for (let gx = 0; gx < GW; gx++) libre[(GH - 1) * GW + gx] = 0;
 }
 construirGrid();
+
+const PUERTA = 18;          // ancho de la puerta de cada sala
+const FRENTE = 166;         // "y" de la pared de vidrio del frente de las salas (abajo queda el pasillo)
+
+/** Lo que bloquea el paso: los escritorios y las paredes de las salas (se entra por la puerta del frente). */
+function bloquesDe(d) {
+    const b = [...d.mesas.values()].map(m => [m.x - 15, m.y - 8, 30, 17]);
+    {
+        for (const r of d.regiones) {
+            const y0 = TRABAJO.y0, mx = (r.x0 + r.x1) / 2;
+            b.push([r.x0 - 1, y0, 2, FRENTE - y0 + 2], [r.x1 - 1, y0, 2, FRENTE - y0 + 2], [r.x0, y0, r.x1 - r.x0, 2]);
+            b.push([r.x0, FRENTE, mx - PUERTA / 2 - r.x0, 2], [mx + PUERTA / 2, FRENTE, r.x1 - mx - PUERTA / 2, 2]);
+        }
+    }
+    return b;
+}
 
 function celda(p) { return { gx: Math.max(0, Math.min(GW - 1, Math.floor(p.x / CELDA))), gy: Math.max(0, Math.min(GH - 1, Math.floor(p.y / CELDA))) }; }
 
@@ -277,15 +289,15 @@ export function crearEscena(canvas, { onClick } = {}) {
     const g = canvas.getContext("2d");
     const personas = new Map();
     let seleccionado = null, hover = null, reunion = false, t = 0, raf = 0, escala = 3;
-    let plano = { regiones: [], mamparas: [] }, firma = "";
+    let plano = { regiones: [], mesas: new Map() }, firma = "";
 
     /** agentes: cada uno con `_area`; areas: [{ id, nombre, color }] en el orden en que se dibujan. */
     function sincronizar(agentes, areas = []) {
         const ids = new Set(agentes.map(a => a.id));
         for (const id of personas.keys()) if (!ids.has(id)) personas.delete(id);
         const d = distribuir(agentes, areas);
-        const nueva = JSON.stringify([[...d.mesas], d.mamparas]);
-        if (nueva !== firma) { firma = nueva; construirGrid([...d.mesas.values()], d.mamparas); }
+        const nueva = JSON.stringify([[...d.mesas], d.regiones.map(r => [r.x0, r.x1])]);
+        if (nueva !== firma) { firma = nueva; construirGrid(bloquesDe(d)); }
         plano = d;
         agentes.forEach((a, i) => {
             const mesa = d.mesas.get(a.id);
@@ -428,34 +440,62 @@ export function crearEscena(canvas, { onClick } = {}) {
         return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
     };
 
-    /** Piso de cada cubículo: tinte del color del área, borde y letrero con su nombre. */
-    function cubiculos() {
-        if (!plano.regiones.length) return;
+    const oscurecer = (hex, f) => {
+        const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+        if (!m) return "#2a3470";
+        const n = parseInt(m[1], 16), k = (v) => Math.round(v * f + 21 * (1 - f));
+        return `rgb(${k(n >> 16)},${k((n >> 8) & 255)},${k(n & 255)})`;
+    };
+    const letrero = (cx, y, texto, c, maxW) => {
+        g.font = "bold 5px 'Inter', sans-serif"; g.textAlign = "center";
+        const w = Math.min(maxW, Math.ceil(g.measureText(texto).width) + 8);
+        R(cx - w / 2 - 1, y - 1, w + 2, 9, "#0A0E27"); R(cx - w / 2, y, w, 7, oscurecer(c, .55)); R(cx - w / 2, y, w, 1, c);
+        g.fillStyle = "#FFFFFF"; g.fillText(texto, cx, y + 5.5, w - 4);
+    };
+
+    /** Capa del piso (antes de muebles y personas): alfombra y paredes de vidrio de fondo y laterales. */
+    function piso() {
         for (const r of plano.regiones) {
-            const c = r.area.color || "#94A3B8";
-            const y0 = TRABAJO.y0, y1 = TRABAJO.y1 - 1;
-            g.fillStyle = rgba(c, .09); g.fillRect(r.x0, y0, r.x1 - r.x0, y1 - y0);
-            // Borde punteado (cinta en el piso)
-            for (let x = r.x0; x < r.x1; x += 4) { R(x, y0, 2, 1, rgba(c, .45)); R(x, y1 - 1, 2, 1, rgba(c, .45)); }
-            for (let y = y0; y < y1; y += 4) { R(r.x0, y, 1, 2, rgba(c, .45)); R(r.x1 - 1, y, 1, 2, rgba(c, .45)); }
-            if (!r.area.nombre) continue;
-            // Letrero en el piso, abajo al centro
-            g.font = "bold 5px 'Inter', sans-serif"; g.textAlign = "center";
-            const texto = r.area.nombre.toUpperCase();
-            const w = Math.min(r.x1 - r.x0 - 4, Math.ceil(g.measureText(texto).width) + 8);
-            const cx = Math.round((r.x0 + r.x1) / 2), ly = y1 - 10;
-            R(cx - w / 2, ly, w, 8, rgba(c, .28)); R(cx - w / 2, ly, w, 1, rgba(c, .7));
-            g.fillStyle = c; g.fillText(texto, cx, ly + 6, w - 4);
+            const c = r.area.color || "#94A3B8", y0 = TRABAJO.y0;
+            // Alfombra de la sala con su color
+            g.fillStyle = rgba(c, .10); g.fillRect(r.x0, y0, r.x1 - r.x0, FRENTE - y0);
+            for (let y = y0 + 6; y < FRENTE; y += 8) { g.fillStyle = rgba(c, .05); g.fillRect(r.x0 + 1, y, r.x1 - r.x0 - 2, 1); }
+            // Pared de vidrio del fondo y laterales (con marcos)
+            const vidrio = "rgba(186,230,253,.22)", marco = "#3a4690";
+            R(r.x0, y0, r.x1 - r.x0, 2, vidrio); R(r.x0, y0, r.x1 - r.x0, 1, "rgba(255,255,255,.18)");
+            for (const x of [r.x0 - 1, r.x1 - 1]) {
+                R(x, y0, 2, FRENTE - y0, vidrio); R(x, y0, 1, FRENTE - y0, "rgba(255,255,255,.14)");
+                for (let y = y0; y < FRENTE; y += 22) R(x, y, 2, 2, marco);
+            }
+            R(r.x0 - 1, y0, 2, 2, marco); R(r.x1 - 1, y0, 2, 2, marco);
+            // Franja del color del área arriba (como un cabezal)
+            R(r.x0 + 1, y0 + 2, r.x1 - r.x0 - 2, 1, rgba(c, .7));
         }
     }
 
-    /** Mampara baja entre dos áreas (se dibuja en orden de profundidad, como un mueble). */
-    function mampara(m) {
-        R(m.x - 1, m.y0, 3, m.y1 - m.y0, "#26306a");
-        R(m.x - 1, m.y0, 1, m.y1 - m.y0, rgba(m.c, .55));
-        R(m.x + 1, m.y0, 1, m.y1 - m.y0, rgba(m.c2, .55));
-        R(m.x - 2, m.y0 - 1, 5, 2, "#3a4690");
-        R(m.x - 2, m.y1, 5, 1, "#101536");
+    /** Vidrio del frente de cada sala (con puerta y letrero), ordenado por profundidad con el resto. */
+    function objetosAreas() {
+        const lista = [];
+        {
+            for (const r of plano.regiones) {
+                const c = r.area.color || "#94A3B8", mx = Math.round((r.x0 + r.x1) / 2);
+                lista.push({ y: FRENTE + 1, d: () => {   // vidrio del frente con la puerta y el letrero
+                    const vidrio = "rgba(186,230,253,.20)", marco = "#3a4690";
+                    const tramos = [[r.x0, mx - PUERTA / 2], [mx + PUERTA / 2, r.x1]];
+                    for (const [a, b] of tramos) {
+                        R(a, FRENTE - 9, b - a, 11, vidrio); R(a, FRENTE - 9, b - a, 1, "rgba(255,255,255,.25)");
+                        R(a, FRENTE + 1, b - a, 1, marco);
+                        for (let x = a + 3; x < b - 2; x += 9) R(x, FRENTE - 7, 1, 6, "rgba(255,255,255,.10)");
+                    }
+                    R(mx - PUERTA / 2 - 1, FRENTE - 12, 2, 14, marco); R(mx + PUERTA / 2 - 1, FRENTE - 12, 2, 14, marco);
+                    R(r.x0 - 1, FRENTE - 10, 2, 12, marco); R(r.x1 - 1, FRENTE - 10, 2, 12, marco);
+                    // Letrero sobre el vidrio de la izquierda de la puerta (abajo de los nombres de los agentes)
+                    const ancho = mx - PUERTA / 2 - r.x0 - 2;
+                    if (r.area.nombre) letrero(Math.round(r.x0 + 1 + ancho / 2), FRENTE - 7, r.area.nombre.toUpperCase(), c, Math.max(18, ancho));
+                } });
+            }
+        }
+        return lista;
     }
 
     function sofa() {
@@ -593,14 +633,14 @@ export function crearEscena(canvas, { onClick } = {}) {
         g.setTransform(escala, 0, 0, escala, 0, 0);
         g.imageSmoothingEnabled = false;
         escenario();
-        cubiculos();
+        piso();
         const lista = [...personas.values()];
         lista.forEach(mover);
         const usadas = new Set(lista.filter(p => !p.andando && p.destino?.sentado).map(p => `${p.destino.x},${p.destino.y}`));
         const objetos = [
             { y: MESA_REUNION.y + 6, d: mesaReunion },
             { y: 158, d: sofa },
-            ...plano.mamparas.map(m => ({ y: m.y1, d: () => mampara(m) })),
+            ...objetosAreas(),
             ...SILLAS_REUNION.filter(s => !s.de).map(s => ({ y: s.y - 1, d: () => sillaDibujo(s, usadas.has(`${s.x},${s.y}`)) })),
             ...lista.map(p => ({ y: p.mesa.y + 6, d: () => escritorioDibujo(p) })),
             ...lista.map(p => ({ y: p.silla.y - 1, d: () => sillaDibujo(p.silla, usadas.has(`${p.silla.x},${p.silla.y}`)) })),
