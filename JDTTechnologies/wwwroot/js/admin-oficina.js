@@ -27,6 +27,7 @@ import {
 import { crearEscena, dibujarRetrato, VESTUARIO } from "./admin-oficina-escena.js";
 import { iniciarBandeja, resumenBandeja, api, lineasCambios, pasaFiltroTarea } from "./admin-oficina-bandeja.js";
 import { iniciarGrupos } from "./admin-oficina-grupos.js";
+import { REGLAS_OFICINA, REGLAS_DESARROLLADOR, HORARIO_BASE, AREAS_BASE } from "./admin-oficina-textos.js";
 
 const COL_AGENTES = "Agentes";
 const COL_TAREAS = "OficinaTareas";
@@ -63,24 +64,9 @@ const CADENAS = {
     seo: [G, OSS120, NEMO]
 };
 
-// Áreas de fábrica. El dueño las edita en «Áreas» (Oficina/config.areas): nombre, líder y color.
-const AREAS_BASE = [
-    { id: "contenido", nombre: "Contenido", lider: "jefe", color: "#FACC15" },
-    { id: "it", nombre: "IT", lider: "desarrollador", color: "#60a5fa" }
-];
 const AGENTE_SEO = { id: "seo", nombre: "Sara", rol: "Especialista SEO", area: "it", color: "#22d3ee", piel: 3, modelos: CADENAS.seo,
     cuando: "posicionamiento en Google de la página de JDT: títulos, descripciones, textos, páginas de servicios, sitemap",
     prompt: "Eres la especialista SEO del área de IT de JDT TECHNOLOGICS. Tu meta es que la página aparezca lo más arriba posible en Google cuando un negocio de Bogotá o Colombia busca software a medida, desarrollo web, apps móviles o automatizaciones. Hablas claro y sin tecnicismos innecesarios, y propones mejoras concretas." };
-
-// Se suma al prompt de cada agente en el chat y en las tareas de equipo: evita que prometan acciones que no pueden hacer.
-const REGLAS_OFICINA = `REGLAS DE LA OFICINA (obligatorias):
-- Solo puedes responder con texto en este chat. NO puedes subir, guardar, enviar ni publicar nada: no tienes acceso a Google Drive, correo, WhatsApp, Instagram, GitHub, Figma ni a ningún archivo o sistema.
-- Nunca digas que subiste, guardaste, enviaste, programaste o publicaste algo. Si te piden eso, explica que no puedes y entrega el texto listo para que el dueño lo use.
-- Los Reels y banners de JDT los arma el equipo en la Bandeja de aprobación; cuando el dueño aprueba, GitHub Actions genera el video y lo sube al repositorio jdt-contenido. Google Drive ya no se usa.
-- La oficina tiene áreas (aparecen en «ESTADO REAL DE LA OFICINA»): cada área tiene un líder. El área de IT tiene acceso a código: el desarrollador (scripts de jdt-contenido) y la especialista SEO (solo el SEO de la página de JDT). Si te piden algo de otra área, dilo y sugiere escribirle a esa área.
-- Los cambios al código de los scripts (jdt-contenido) los hace el agente desarrollador: el dueño se los pide en el chat del desarrollador (queda como tarea del equipo) o salen solos cuando el dueño rechaza una propuesta o falla un script (se ven dentro de esa propuesta). Se prueban en una rama aparte y solo llegan a main si el dueño los aprueba. Si no eres el desarrollador y te piden un cambio de código, sugiere pedírselo a él en su chat.
-- No inventes cifras, clientes, casos ni enlaces.
-- Si te preguntan cómo va el trabajo, qué hizo el equipo o en qué está alguien, responde SOLO con lo que dice «ESTADO REAL DE LA OFICINA». Lo que no aparezca ahí no pasó o no lo sabes: dilo así. Nunca inventes proyectos, desarrollos, clientes, reuniones ni avances.`;
 
 const EQUIPO_BASE = [
     { id: "jefe", nombre: "Dana", rol: "Jefa de proyecto", esJefe: true, color: "#FACC15", piel: 1,
@@ -127,7 +113,7 @@ export async function initOficinaModule({ db, currentUser, $, setMsg, withTimeou
         areas: () => areas(ctx), areaDe: (a) => areaDe(ctx, a), nombreArea: (id) => nombreArea(ctx, id),
         miembrosArea: (id) => miembrosArea(ctx, id), liderArea: (id) => liderArea(ctx, id),
         colorArea: (id) => areas(ctx).find(x => x.id === id)?.color, esTecnico: (a) => esDesarrollador(a) || esSeo(a),
-        llamarModelo: (a, m, o) => llamarModelo(ctx, a, m, o), responder: (a, m) => responder(ctx, a, m),
+        seguirPedido: (body) => seguirPedido(ctx, body), escribiendo,
         ponerEstado: (id, e, b) => ponerEstado(ctx, id, e, b), recargarTareas: () => cargarTareas(ctx),
         pintarMensaje: (lista, de, texto, modelo, agente, nombre) => pintarMensaje(ctx, lista, de, texto, modelo, agente, nombre),
         pintarEscribiendo
@@ -135,7 +121,7 @@ export async function initOficinaModule({ db, currentUser, $, setMsg, withTimeou
 
     return {
         reload: () => { ctx.escena.ajustar(); cargarTareas(ctx); },
-        detener: () => { ctx.unsubAgentes?.(); ctx.unsubChat?.(); ctx.bandeja?.detener(); ctx.grupos?.detener(); ctx.escena.detener(); }
+        detener: () => { ctx.unsubAgentes?.(); ctx.unsubChat?.(); ctx.unsubTareas?.(); ctx.bandeja?.detener(); ctx.grupos?.detener(); ctx.escena.detener(); }
     };
 }
 
@@ -364,7 +350,8 @@ function abrirAgente(ctx, id) {
         lista.innerHTML = "";
         if (!ctx.historial.length) pintarMensaje(ctx, lista, "sistema", `Escríbele a ${a.nombre} para empezar. Responde con su rol y sus modelos.`);
         ctx.historial.forEach(m => pintarMensaje(ctx, lista, m.de, m.texto, m.modelo, a));
-        if (ctx.escribiendo === id) pintarEscribiendo(lista, a);
+        const ahora = ctx.agentes.find(x => x.id === id) || a;
+        if (ctx.escribiendo === id || escribiendo(ahora)) pintarEscribiendo(lista, ahora);
     };
     ctx.repintarChat = pintarTodo;
     if (ctx.local) { pintarTodo(); return; }
@@ -427,37 +414,51 @@ function pintarEscribiendo(lista, agente) {
     lista.scrollTop = lista.scrollHeight;
 }
 
+/** El worker escribe la respuesta: mientras tanto el agente queda «trabajando» con «Escribiendo…». */
+const escribiendo = (a) => a?.estado === "trabajando" && /^(Escribiendo|Le contesto|Planeando)/.test(a.burbuja || "");
+
+/**
+ * Crea el pedido en el worker y, mientras la página siga abierta, le pide seguir fase por fase.
+ * Si la cierras (o se corta la red), el cron del worker lo termina solo: nada se pierde.
+ */
+async function seguirPedido(ctx, body) {
+    let r = await api(ctx, "/pedidos", body);
+    for (let vueltas = 0; r.estado === "pendiente" && vueltas < 40; vueltas++) {
+        if (r.ocupado) await new Promise(res => setTimeout(res, 15000));
+        try { r = { ...r, ...await api(ctx, `/pedidos/${r.id}/seguir`, {}) }; }
+        catch { return r; }   // sin red o página en segundo plano: lo termina el worker
+    }
+    return r;
+}
+
 async function enviarMensaje(ctx, texto) {
     if (ctx.grupoActual) return ctx.grupos.enviar(texto);
     const a = ctx.agentes.find(x => x.id === ctx.seleccionado);
-    if (!a || !texto.trim() || ctx.escribiendo) return;
-    const guardar = async (m) => {
-        if (ctx.local) { ctx.historial.push(m); ctx.repintarChat?.(); return; }
-        try { await addDoc(collection(ctx.db, COL_AGENTES, a.id, "mensajes"), { ...m, creadoEn: serverTimestamp() }); }
-        catch (err) { console.warn("[oficina] mensaje:", err.code || err.message); }
-    };
-    const previos = [...(ctx.historial || [])];
+    if (!a || !texto.trim() || ctx.escribiendo === a.id) return;
+    if (ctx.local || !ctx.enrutadorOk) return enviarDemo(ctx, a, texto);
     ctx.escribiendo = a.id;
-    await guardar({ de: "usuario", texto, autor: ctx.currentUser?.email || "" });
-    ctx.repintarChat?.();
-    const mensajes = [...previos, { de: "usuario", texto }].slice(-12)
-        .map(m => ({ role: m.de === "usuario" ? "user" : "assistant", content: m.texto }));
     ctx.$("ofEnviar").disabled = true;
-    await ponerEstado(ctx, a.id, "trabajando", "Pensando…");
     try {
-        const r = await responder(ctx, a, mensajes);
-        ctx.escribiendo = null;
-        await guardar({ de: "agente", texto: r.texto, modelo: r.modelo || "" });
-        if (!r.tarea) await ponerEstado(ctx, a.id, "libre", recortar(r.texto, 40));
-    } catch (err) {
-        ctx.escribiendo = null;
+        await addDoc(collection(ctx.db, COL_AGENTES, a.id, "mensajes"), { de: "usuario", texto, autor: ctx.currentUser?.email || "", creadoEn: serverTimestamp() });
         ctx.repintarChat?.();
-        pintarMensaje(ctx, ctx.$("ofMensajes"), "sistema", "Error: " + err.message);
-        await ponerEstado(ctx, a.id, "error", "No pude responder");
+        await seguirPedido(ctx, { tipo: "chat", agente: a.id });
+    } catch (err) {
+        pintarMensaje(ctx, ctx.$("ofMensajes"), "sistema", "No pude enviarlo: " + err.message);
     } finally {
         ctx.escribiendo = null;
+        ctx.repintarChat?.();
         ctx.$("ofEnviar").disabled = false;
     }
+}
+
+/** Sin worker (modo local o enrutador caído): respuesta de demostración, no se guarda nada. */
+async function enviarDemo(ctx, a, texto) {
+    ctx.historial.push({ de: "usuario", texto });
+    ctx.escribiendo = a.id; ctx.repintarChat?.();
+    const r = await llamarModelo(ctx, a, [{ role: "user", content: texto }]);
+    ctx.escribiendo = null;
+    ctx.historial.push({ de: "agente", texto: r.texto, modelo: r.modelo });
+    ctx.repintarChat?.();
 }
 
 /* ---------- Chat con el desarrollador: lo que le pidas queda como tarea ---------- */
@@ -490,309 +491,46 @@ function cuandoAsignar(a) {
     return (a.cuando || "").trim() || (esDesarrollador(a) ? "errores y fallos de ejecución de los scripts, y cambios a los scripts y plantillas de jdt-contenido (ve los errores reales y el código, y crea tareas de código que se prueban en GitHub)" : "");
 }
 
-// Reglas extra del desarrollador (editables en «Reglas»). El formato JSON de abajo es fijo: el código depende de él.
-const REGLAS_DESARROLLADOR = `EXCEPCIÓN PARA TI (DESARROLLADOR), por encima de las reglas de la oficina:
-- Tú SÍ ves el código y los errores: con cada mensaje del dueño te llega un bloque «MATERIAL DE TRABAJO» con los errores reales que guardó la oficina (trazas completas de los scripts) y el contenido de los scripts de jdt-contenido (rama main) que se nombran en la conversación o en esos errores. Úsalo para explicar qué pasó y qué hay que cambiar. Nunca digas que no tienes acceso a GitHub o al repositorio.
-- Si te falta un archivo, pide su nombre (lista en el material). Lo que no ves son los logs completos de GitHub Actions: solo los errores que guardó la oficina.
-- Tus tareas (las que creas aquí) sí leen los archivos que necesiten de main, escriben el cambio y lo prueban en GitHub en una rama aparte.`;
-
-const FORMATO_DESARROLLADOR = `TU CHAT CREA TAREAS:
-- MUESTRA (no toca código): si el dueño quiere oír, ver, probar o previsualizar cómo suena la voz o cómo queda el Reel o el banner ("genera una prueba", "quiero escuchar el audio", "muéstrame cómo queda"), pide una muestra: "generar_muestra": true. GitHub renderiza el audio, el Reel y el banner con el código actual y le aparecen en «Tareas del equipo». Eso NO es escribir una prueba de Python: nunca crees un archivo tests/ para esto.
-  En "voz" pon "elevenlabs" solo si pide esa voz explícitamente; si no, "local" (la de respaldo, no gasta créditos).
-- CAMBIO DE CÓDIGO: si en su último mensaje te pide un cambio concreto a los scripts de jdt-contenido (arreglar algo, agregar un icono, estilo, plantilla, escena, validación, etc.), crea la tarea: "crear_tarea": true y en "pedido" escribe la instrucción completa y autocontenida (con los detalles que dio antes en este chat), como se la dirías a otro programador. Si el cambio toca voz, Reel o banner, la tarea ya trae su propia muestra con el código nuevo: no hace falta pedirla aparte.
-- Si solo pregunta, conversa, o no está claro qué quiere, "crear_tarea": false, "generar_muestra": false y pregunta lo que falte.
-- Nunca digas que ya cambiaste el código ni que ya está la muestra: GitHub la genera en unos minutos; los cambios se prueban en una rama aparte y el dueño los aprueba en «Tareas del equipo».
-Devuelve SOLO JSON: {"respuesta": "lo que le contestas al dueño, corto", "crear_tarea": true|false, "pedido": "instrucción para la tarea o vacío", "generar_muestra": true|false, "voz": "local"|"elevenlabs"}`;
-
-// Scripts de jdt-contenido que el desarrollador puede leer y tocar (igual que ARCHIVOS en cloudflare/desarrollo.js).
-const SCRIPTS = ["render_video.py", "render_banner_html.py", "render_banner.py", "estilos.py", "iconos.py", "caption.py", "sincronia.py", "oficina_render.py", "voz_local.py", "calidad.py", "mezcla.py", "musica.py"];
-const RAW_CONTENIDO = "https://raw.githubusercontent.com/Douglis2005-dev/jdt-contenido/main/";
-const MAX_MATERIAL = 21000;   // el worker corta cada mensaje en 24 000 caracteres
-
-/** Errores reales guardados en la bandeja (propuestas y cambios), con la traza completa. */
-function erroresRecientes(ctx) {
-    const props = (ctx.propuestas || []).filter(p => /error|descartada/.test(p.estado || "") && (p.error || p.errores?.length)).slice(0, 3)
-        .map(p => ({ titulo: `Propuesta «${p.tema?.titulo || p.id}» (${p.estado})`, texto: String(p.error || p.errores.join("\n")) }));
-    const cambios = (ctx.cambios || []).filter(c => c.estado === "cambio_error" && c.error).slice(0, 2)
-        .map(c => ({ titulo: `Tarea de código «${String(c.pedido || "").slice(0, 60)}»`, texto: String(c.error) }));
-    return [...props, ...cambios];
-}
-
-/** Arma el material: errores + scripts nombrados en la charla (o en las trazas si pide "el archivo"). */
-async function materialDesarrollador(ctx, mensajes) {
-    const errores = erroresRecientes(ctx);
-    const charla = mensajes.slice(-6).map(m => m.content).join("\n");
-    const nombrados = SCRIPTS.filter(f => charla.includes(f));
-    const lineas = {};   // archivo -> líneas citadas en las trazas
-    for (const e of errores) for (const m of e.texto.matchAll(/([\w-]+\.py)", line (\d+)/g)) (lineas[m[1]] ||= new Set()).add(+m[2]);
-    let archivos = nombrados;
-    if (!archivos.length && /archiv|c[oó]digo|script|log|traza|error/i.test(mensajes[mensajes.length - 1]?.content || ""))
-        archivos = Object.keys(lineas).filter(f => SCRIPTS.includes(f));
-    archivos = archivos.slice(0, 3);
-
-    const partes = ["MATERIAL DE TRABAJO (datos reales, no los inventes):",
-        `Scripts que puedes leer: ${SCRIPTS.join(", ")} y tests/test_*.py.`];
-    partes.push(errores.length ? "Errores recientes guardados por la oficina:" : "No hay errores recientes guardados en la oficina.");
-    errores.forEach(e => partes.push(`--- ${e.titulo} ---\n${e.texto.slice(-2500)}`));
-    let usado = partes.join("\n").length;
-    for (const f of archivos) {
-        const resto = Math.floor((MAX_MATERIAL - usado) / Math.max(1, archivos.length - archivos.indexOf(f)));
-        if (resto < 1500) break;
-        let txt = await fetch(RAW_CONTENIDO + f).then(r => r.ok ? r.text() : "").catch(() => "");
-        if (!txt) { partes.push(`(No pude leer ${f} de main.)`); continue; }
-        const todas = txt.split("\n");
-        let cuerpo;
-        if (txt.length <= resto) cuerpo = todas.map((l, i) => `${i + 1}: ${l}`).join("\n");
-        else if (lineas[f]?.size) {   // archivo grande: solo alrededor de las líneas que citan las trazas
-            const marcas = new Set();
-            lineas[f].forEach(n => { for (let i = Math.max(1, n - 30); i <= Math.min(todas.length, n + 30); i++) marcas.add(i); });
-            cuerpo = [...marcas].sort((x, y) => x - y).map(i => `${i}: ${todas[i - 1]}`).join("\n").slice(0, resto);
-            cuerpo = `(archivo de ${todas.length} líneas; solo los trozos que citan los errores)\n` + cuerpo;
-        } else cuerpo = `(archivo de ${todas.length} líneas; recortado)\n` + todas.map((l, i) => `${i + 1}: ${l}`).join("\n").slice(0, resto);
-        partes.push(`===== ${f} (main) =====\n${cuerpo}`);
-        usado = partes.join("\n").length;
-    }
-    return { texto: partes.join("\n").slice(0, MAX_MATERIAL), errores };
-}
-
-async function responderDesarrollador(ctx, a, mensajes) {
-    const material = await materialDesarrollador(ctx, mensajes);
-    const conMaterial = mensajes.map((m, i) => i === mensajes.length - 1 ? { ...m, content: `${material.texto}\n\nMENSAJE DEL DUEÑO:\n${m.content}` } : m);
-    const r = await llamarModelo(ctx, a, conMaterial, { json: true, extra: `${reglas(ctx).desarrollador}\n\n${FORMATO_DESARROLLADOR}` });
-    let d;
-    try { d = JSON.parse(String(r.texto).replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return r; }
-    let texto = String(d.respuesta || "").trim() || "Listo.";
-    let tarea = false;
-    if (d.generar_muestra && !d.crear_tarea && !ctx.local) {
-        try {
-            const ultimo = String(mensajes[mensajes.length - 1]?.content || "").slice(0, 600);
-            await api(ctx, "/cambios", { tipo: "muestra", pedido: ultimo, voz: d.voz === "elevenlabs" ? "elevenlabs" : "local" });
-            texto += `\n\n🎧 Pedí la muestra (${d.voz === "elevenlabs" ? "ElevenLabs" : "voz local"}). En unos minutos la escuchas en «Tareas del equipo».`;
-            tarea = true;
-        } catch (err) { texto += `\n\n(No pude pedir la muestra: ${err.message})`; }
-    }
-    if (d.crear_tarea && String(d.pedido || "").trim() && !ctx.local) {
-        try {
-            const contexto = material.errores.map(e => `${e.titulo}:\n${e.texto.slice(-1200)}`).join("\n\n").slice(0, 3800);
-            const c = await api(ctx, "/cambios", { pedido: d.pedido, origen: "chat", contexto });
-            if (c.omitido) texto += `\n\n(No pude crear la tarea: ${c.omitido})`;
-            else { texto += "\n\n📋 Quedó como tarea en «Tareas del equipo». Ahí ves cómo avanza y la apruebas o rechazas."; tarea = true; }
-        } catch (err) { texto += `\n\n(No pude crear la tarea: ${err.message})`; }
-    }
-    return { ...r, texto, tarea };
-}
-
-/* ---------- Chat de la especialista SEO: ve la página publicada y lo que pidas queda como tarea ---------- */
-const REGLAS_SEO = `EXCEPCIÓN PARA TI (ESPECIALISTA SEO DEL ÁREA DE IT), por encima de las reglas de la oficina:
-- Sí puedes leer la página publicada de JDT: arriba de cada mensaje te llega «MATERIAL SEO» con el title, la description, los encabezados, el canonical, los bloques JSON-LD (y su tipo) y el estado de las imágenes de cada página. Úsalo; no inventes lo que no está ahí.
-- Antes de proponer algo, compruébalo contra el MATERIAL SEO, página por página: no propongas agregar lo que ya está (si dice «YA tiene», no lo pidas otra vez) y cita el dato real en el que te basas. Si algo no aparece en el material, di que no lo puedes ver en vez de suponerlo.
-- Sí puedes cambiar la página, pero SOLO para SEO (títulos, descripciones, textos, encabezados, enlaces internos, alt, JSON-LD, sitemap, robots y páginas de servicios nuevas): creas una tarea, se prueba en una rama aparte (GitHub arma la página y la audita) y llega a main solo si el dueño la aprueba.
-- Nada de diseño, scripts, formularios, el admin ni la oficina: eso no es tu área. Tampoco puedes tocar jdt-contenido (eso es del desarrollador).
-- Nadie puede garantizar el primer lugar en Google: no lo prometas. Explica qué mejora las probabilidades y por qué.`;
-const FORMATO_SEO = `TU CHAT CREA TAREAS DE SEO:
-- Si el dueño te pide un cambio concreto en la página (o te pide mejorar el SEO y ya está claro qué hacer), crea la tarea: "crear_tarea": true y en "pedido" escribe la instrucción completa y autocontenida: qué página o archivo, qué texto cambia y por qué (palabras clave, intención de búsqueda).
-- Si solo pregunta o pide un diagnóstico, responde con lo que ves en el MATERIAL SEO y propone los 3 cambios con más impacto; "crear_tarea": false.
-- Nunca digas que ya cambiaste la página: la tarea se prueba y el dueño la aprueba en «Tareas del equipo».
-Devuelve SOLO JSON: {"respuesta": "lo que le contestas al dueño, corto", "crear_tarea": true|false, "pedido": "instrucción para la tarea o vacío"}`;
-
-/** Lo que Google ve hoy en cada página pública (misma web: sin CORS ni proxies). */
-async function materialSeo() {
-    const leerPagina = async (url) => {
-        const html = await fetch(url, { cache: "no-store" }).then(r => r.ok ? r.text() : "").catch(() => "");
-        if (!html) return `- ${url}: no se pudo leer.`;
-        const d = new DOMParser().parseFromString(html, "text/html");
-        const meta = (n) => d.querySelector(`meta[name="${n}"]`)?.content || d.querySelector(`meta[property="${n}"]`)?.content || "";
-        const hs = (t) => [...d.querySelectorAll(t)].map(h => h.textContent.replace(/\s+/g, " ").trim()).filter(Boolean);
-        // Datos sin ambigüedad: el modelo leía «sin alt: 0» como «0 alt». Se dice qué hay y qué falta.
-        const imgs = [...d.querySelectorAll("img")];
-        const sinAlt = imgs.filter(i => !i.hasAttribute("alt") || !i.getAttribute("alt").trim()).length;
-        const textoImgs = !imgs.length ? "no tiene imágenes <img>" : sinAlt ? `${sinAlt} de ${imgs.length} imágenes NO tienen alt` : `las ${imgs.length} imágenes YA tienen alt (no hay que agregarlo)`;
-        const ld = [...d.querySelectorAll('script[type="application/ld+json"]')].map(sc => {
-            try {
-                const j = JSON.parse(sc.textContent);
-                const items = Array.isArray(j) ? j : (j["@graph"] || [j]);
-                return items.map(x => x["@type"] ? x["@type"] : `MAL FORMADO (sin "@type"${!j["@context"] ? ' ni "@context"' : ""}: Google lo ignora)`).join(", ");
-            } catch { return "JSON inválido (Google lo ignora)"; }
-        });
-        const textoLd = ld.length ? `YA tiene JSON-LD: ${ld.join(" | ")}` : "NO tiene JSON-LD";
-        const texto = d.body?.textContent || "";
-        return [`- ${url}`, `  title (${d.title.length}): ${d.title}`, `  description (${meta("description").length}): ${meta("description")}`,
-            `  h1: ${hs("h1").join(" | ") || "(ninguno)"}`, `  h2: ${hs("h2").slice(0, 10).join(" | ")}`,
-            `  canonical: ${d.querySelector('link[rel="canonical"]')?.href || "(no tiene)"} · og:title: ${meta("og:title") ? "sí" : "no"}`,
-            `  ${textoLd}`, `  ${textoImgs}`,
-            `  menciona Bogotá: ${/bogot[aá]/i.test(texto + d.title + meta("description")) ? "sí" : "no"} · Colombia: ${/colombia/i.test(texto) ? "sí" : "no"}`].join("\n");
-    };
-    const sitemap = await fetch("/sitemap.xml", { cache: "no-store" }).then(r => r.ok ? r.text() : "").catch(() => "");
-    const urls = [...new Set(["/", ...[...sitemap.matchAll(/<loc>[^<]*?(\/[^<]*)<\/loc>/g)].map(m => new URL(m[1], location.origin).pathname)])].slice(0, 12);
-    const paginas = await Promise.all(urls.map(u => leerPagina(u)));
-    const robots = await fetch("/robots.txt", { cache: "no-store" }).then(r => r.ok ? r.text() : "").catch(() => "");
-    return ["MATERIAL SEO (la página publicada ahora mismo, datos reales):", ...paginas,
-        `robots.txt: ${robots.replace(/\s+/g, " ").trim().slice(0, 300) || "(no se pudo leer)"}`,
-        `Sitemap: ${urls.length} URL.`].join("\n").slice(0, MAX_MATERIAL);
-}
-
-async function responderSeo(ctx, a, mensajes) {
-    const material = await materialSeo();
-    const conMaterial = mensajes.map((m, i) => i === mensajes.length - 1 ? { ...m, content: `${material}\n\nMENSAJE DEL DUEÑO:\n${m.content}` } : m);
-    const r = await llamarModelo(ctx, a, conMaterial, { json: true, extra: `${REGLAS_SEO}\n\n${FORMATO_SEO}` });
-    let d;
-    try { d = JSON.parse(String(r.texto).replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return r; }
-    let texto = String(d.respuesta || "").trim() || "Listo.";
-    let tarea = false;
-    if (d.crear_tarea && String(d.pedido || "").trim() && !ctx.local) {
-        try {
-            const c = await api(ctx, "/cambios", { pedido: d.pedido, origen: "chat", destino: "web" });
-            if (c.omitido) texto += `\n\n(No pude crear la tarea: ${c.omitido})`;
-            else { texto += "\n\n📋 Quedó como tarea de SEO en «Tareas del equipo». GitHub arma la página con el cambio y la audita; tú la apruebas o rechazas."; tarea = true; }
-        } catch (err) { texto += `\n\n(No pude crear la tarea: ${err.message})`; }
-    }
-    return { ...r, texto, tarea };
-}
-
-/** Quien tiene herramientas reales responde con ellas; los demás, con su modelo. */
-function responder(ctx, a, mensajes, extra = "") {
-    if (esDesarrollador(a)) return responderDesarrollador(ctx, a, mensajes);
-    if (esSeo(a)) return responderSeo(ctx, a, mensajes);
-    return llamarModelo(ctx, a, mensajes, extra ? { extra } : {});
-}
-
 /* ============================================
    TAREA DE EQUIPO (orquestación)
    ============================================ */
 /**
- * Tarea de equipo: por defecto va a TODAS las áreas. El líder de cada área planea su parte con su gente
- * (lo marcado en «Puede asignar trabajo a»), cada agente hace su paso con lo que entregaron antes
- * (también los de la otra área) y el jefe general resume. `opciones.areas` limita a ciertas áreas
- * (una solicitud entre áreas que aprobaste va solo al área que la recibe).
+ * Tarea de equipo: la arma y la trabaja el worker (cada líder planea su parte, cada agente hace su paso
+ * y el jefe resume), aunque cierres la página. Aquí solo se crea; la lista se actualiza sola.
+ * `opciones.areas` la limita a ciertas áreas (p. ej. una solicitud entre áreas que aprobaste).
  */
 async function asignarAlEquipo(ctx, objetivo, opciones = {}) {
-    if (ctx.ocupado || !objetivo.trim()) return;
-    const elegidas = (opciones.areas?.length ? opciones.areas : areas(ctx).map(x => x.id)).filter(id => miembrosArea(ctx, id).length);
-    const general = ctx.agentes.find(a => a.esJefe && a.activo !== false) || liderArea(ctx, elegidas[0]);
-    const grupos = elegidas.map(id => {
-        const lider = liderArea(ctx, id);
-        const permitidos = lider?.puedeAsignar || [];
-        // El jefe general solo coordina; los demás líderes también trabajan (p. ej. el desarrollador en IT).
-        const equipo = miembrosArea(ctx, id).filter(a => !a.esJefe && (a.id === lider?.id || !permitidos.length || permitidos.includes(a.id)));
-        return { id, lider, equipo };
-    }).filter(g => g.lider && g.equipo.length);
-    if (!general || !grupos.length) {
-        ctx.setMsg(ctx.$("oficinaMsg"), "Cada área necesita un líder y al menos un agente que trabaje.", "error");
-        return;
-    }
-    ctx.ocupado = true;
-    ctx.$("ofAsignarBtn").disabled = true;
-    const tarea = { objetivo, estado: "planeando", plan: [], areas: grupos.map(g => g.id), creadoPor: ctx.currentUser?.email || "", creadoEn: new Date(),
-        ...(opciones.origen ? { origen: opciones.origen } : {}) };
-    let ref = null;
-    const persistir = async () => {
-        if (ctx.local || !ctx.canEdit) return;
-        try {
-            const datos = { ...tarea, creadoEn: ref ? tarea.creadoEn : serverTimestamp(), actualizadoEn: serverTimestamp() };
-            if (!ref) ref = await addDoc(collection(ctx.db, COL_TAREAS), datos);
-            else await updateDoc(ref, { estado: tarea.estado, plan: tarea.plan, resumen: tarea.resumen || "", actualizadoEn: serverTimestamp() });
-        } catch (err) { console.warn("[oficina] tarea:", err.code || err.message); }
-    };
-    pintarTareaActiva(ctx, tarea);
+    if (!objetivo.trim()) return;
+    if (ctx.local || !ctx.enrutadorOk) { ctx.setMsg(ctx.$("oficinaMsg"), "Sin conexión con el worker: no se puede repartir la tarea ahora.", "error"); return; }
+    const btn = ctx.$("ofAsignarBtn");
+    btn.disabled = true;
     try {
-        // 1) Cada líder planea la parte de su área
-        ctx.escena.reunion(true);
-        const varias = grupos.length > 1;
-        for (const g of grupos) {
-            await ponerEstado(ctx, g.lider.id, "trabajando", "Planeando la parte de " + nombreArea(ctx, g.id) + "…");
-            const lista = g.equipo.map(a => `- ${a.id}: ${a.nombre}, ${a.rol}${cuandoAsignar(a) ? ` (asígnale: ${cuandoAsignar(a)})` : ""}`).join("\n");
-            const otras = grupos.filter(x => x !== g).map(x => `${nombreArea(ctx, x.id)} (${x.equipo.map(a => a.rol).join(", ")})`).join("; ");
-            const max = Math.min(varias ? 3 : 5, g.equipo.length + (varias ? 1 : 2));
-            const plan = await llamarModelo(ctx, g.lider, [{
-                role: "user",
-                content: `Objetivo del equipo: ${objetivo}\n\nEres líder del área ${nombreArea(ctx, g.id)}.${varias ? ` Esta tarea es para todas las áreas: las otras son ${otras}; ellas planean su parte. Planea SOLO lo que le toca a la tuya.` : ""}\n\nTu área:\n${lista}\n\nDevuelve SOLO JSON con la forma {"pasos":[{"agente":"id","tarea":"instrucción concreta"}]}, de 1 a ${max} pasos, en el orden en que deben hacerse. Usa solo los id de la lista.`
-            }], { json: true });
-            const pasos = leerPlan(plan.texto, g.equipo).slice(0, max);
-            tarea.plan.push(...pasos.map(p => ({ ...p, area: g.id, estado: "pendiente", resultado: "" })));
-            await ponerEstado(ctx, g.lider.id, "esperando", `Plan de ${pasos.length} paso${pasos.length === 1 ? "" : "s"}`);
-        }
-        tarea.estado = "en curso";
-        ctx.escena.reunion(false);
-        await persistir();
-        pintarTareaActiva(ctx, tarea);
-
-        // 2) Cada agente hace su parte, en orden, con el contexto de lo anterior (de todas las áreas)
-        let contexto = "";
-        for (const paso of tarea.plan) {
-            const a = ctx.agentes.find(x => x.id === paso.agente);
-            if (!a) { paso.estado = "omitido"; continue; }
-            paso.estado = "trabajando";
-            pintarTareaActiva(ctx, tarea);
-            await ponerEstado(ctx, a.id, "trabajando", recortar(paso.tarea, 40));
-            try {
-                const pedido = `Objetivo del equipo: ${objetivo}\nTu tarea (área ${nombreArea(ctx, paso.area || areaDe(ctx, a))}): ${paso.tarea}` + (contexto ? `\n\nLo que ya entregaron tus compañeros:\n${contexto}` : "");
-                // Desarrollador y SEO trabajan de verdad: si hay que cambiar algo, crean su tarea de código o de SEO.
-                const r = (esDesarrollador(a) || esSeo(a))
-                    ? await responder(ctx, a, [{ role: "user", content: `(Esto te lo asigna tu líder en una tarea de equipo, en nombre del dueño: trátalo como un pedido del dueño. Si hay que cambiar algo que te toca, crea la tarea.)\n${pedido}` }])
-                    : await llamarModelo(ctx, a, [{ role: "user", content: pedido }]);
-                paso.resultado = r.texto; paso.modelo = r.modelo || ""; paso.estado = "hecho";
-                contexto += `\n[${a.nombre}, ${nombreArea(ctx, paso.area || areaDe(ctx, a))}] ${recortar(r.texto, 1200)}`;
-                await ponerEstado(ctx, a.id, "libre", r.tarea ? (esSeo(a) ? "Tarea de SEO creada" : "Tarea de código creada") : "¡Listo!");
-            } catch (err) {
-                paso.estado = "error"; paso.resultado = err.message;
-                await ponerEstado(ctx, a.id, "error", "Falló el modelo");
-            }
-            await persistir();
-            pintarTareaActiva(ctx, tarea);
-        }
-
-        // 3) El jefe general resume
-        await ponerEstado(ctx, general.id, "trabajando", "Armando el resumen…");
-        const resumen = await llamarModelo(ctx, general, [{
-            role: "user",
-            content: `Objetivo: ${objetivo}\n\nEntregas del equipo${varias ? " (por área)" : ""}:${contexto}\n\nResume el resultado final para el dueño en máximo 8 líneas${varias ? ", separando lo de cada área," : ""} y di qué decisión le toca tomar.`
-        }]);
-        tarea.resumen = resumen.texto;
-        tarea.estado = "terminada";
-        // No hay nada que aprobar: el resumen queda en la tarea y el jefe vuelve a estar libre.
-        await ponerEstado(ctx, general.id, "libre", "Tarea de equipo terminada");
-        for (const g of grupos) if (g.lider.id !== general.id) await ponerEstado(ctx, g.lider.id, "libre", "Tarea de equipo terminada");
+        const r = await api(ctx, "/pedidos", { tipo: "equipo", objetivo, areas: opciones.areas || [], origen: opciones.origen || null });
+        ctx.setMsg(ctx.$("oficinaMsg"), "");
+        // Con la página abierta se avanza ya; si la cierras, el worker sigue solo.
+        if (r.estado === "pendiente") seguirPedidoExistente(ctx, r).catch(() => {});
     } catch (err) {
-        tarea.estado = "error";
-        tarea.resumen = "No se pudo completar: " + err.message;
-        await ponerEstado(ctx, general.id, "error", "La tarea falló");
-    } finally {
-        ctx.escena.reunion(false);
-        await persistir();
-        pintarTareaActiva(ctx, tarea);
-        ctx.ocupado = false;
-        ctx.$("ofAsignarBtn").disabled = false;
-        if (!ctx.local && ctx.canEdit) { await cargarTareas(ctx); ctx.$("ofTareaActiva").hidden = true; }
+        ctx.setMsg(ctx.$("oficinaMsg"), "No se pudo crear la tarea: " + err.message, "error");
+    } finally { btn.disabled = false; }
+}
+
+async function seguirPedidoExistente(ctx, r) {
+    for (let vueltas = 0; r.estado === "pendiente" && vueltas < 40; vueltas++) {
+        if (r.ocupado) await new Promise(res => setTimeout(res, 15000));
+        try { r = { ...r, ...await api(ctx, `/pedidos/${r.id}/seguir`, {}) }; } catch { return; }
     }
-    return ref?.id || "";
 }
 
-function leerPlan(texto, equipo) {
-    const ids = new Set(equipo.map(a => a.id));
-    try {
-        const json = JSON.parse((texto.match(/\{[\s\S]*\}/) || ["{}"])[0]);
-        const pasos = (json.pasos || []).filter(p => ids.has(p.agente) && p.tarea).slice(0, 5);
-        if (pasos.length) return pasos.map(p => ({ agente: p.agente, tarea: String(p.tarea) }));
-    } catch { /* plan ilegible: se reparte a todos */ }
-    return equipo.slice(0, 3).map(a => ({ agente: a.id, tarea: `Aporta desde tu rol (${a.rol}) al objetivo.` }));
-}
 
-function pintarTareaActiva(ctx, t) {
-    const box = ctx.$("ofTareaActiva");
-    box.hidden = false;
-    ctx.$("ofTareasVacio").hidden = true;
-    box.innerHTML = "";
-    box.appendChild(nodoTarea(ctx, t, true));
-}
 
+/** En vivo: el worker va guardando el plan, los pasos y el resumen de cada tarea. */
 async function cargarTareas(ctx) {
     const lista = ctx.$("ofTareas");
-    if (!lista || ctx.local) return;
-    try {
-        const snap = await ctx.withTimeout(getDocs(query(collection(ctx.db, COL_TAREAS), orderBy("creadoEn", "desc"), limit(20))));
-        ctx.tareas = snap.docs.map(d => ({ ...d.data(), id: d.id }));   // el chat las usa en estadoReal()
+    if (!lista || ctx.local || ctx.unsubTareas) return;
+    ctx.unsubTareas = onSnapshot(query(collection(ctx.db, COL_TAREAS), orderBy("creadoEn", "desc"), limit(20)), (snap) => {
+        ctx.tareas = snap.docs.map(d => ({ ...d.data(), id: d.id }));
         pintarTareas(ctx);
-    } catch (err) { console.warn("[oficina] tareas:", err.code || err.message); }
+    }, (err) => console.warn("[oficina] tareas:", err.code || err.message));
 }
 
 /** Pinta las tareas de equipo según el filtro (los cambios de código los pinta la bandeja con el mismo filtro). */
@@ -834,7 +572,6 @@ function botonesTarea(ctx, t) {
         const si = document.createElement("button"); si.type = "button"; si.className = "adm-btn adm-btn-primary"; si.textContent = "Aprobar";
         si.addEventListener("click", async (e) => {
             e.preventDefault();
-            if (ctx.ocupado) { ctx.setMsg(msg, "El equipo está en otra tarea; espera a que termine.", "error"); return; }
             si.disabled = true;
             await updateDoc(doc(ctx.db, COL_TAREAS, t.id), { estado: "aprobada", aprobadaPor: ctx.currentUser?.email || "", actualizadoEn: serverTimestamp() }).catch(() => {});
             ctx.grupos?.avisar(t.chat, `✅ El dueño aprobó la solicitud. ${nombreArea(ctx, t.area)} empieza a trabajarla.`);
@@ -857,7 +594,6 @@ function botonesTarea(ctx, t) {
         const r = document.createElement("button"); r.type = "button"; r.className = "adm-btn adm-btn-ghost"; r.textContent = "Reintentar";
         r.addEventListener("click", (e) => {
             e.preventDefault();
-            if (ctx.ocupado) { ctx.setMsg(msg, "El equipo está en otra tarea; espera a que termine.", "error"); return; }
             asignarAlEquipo(ctx, t.objetivo, t.areas?.length ? { areas: t.areas } : {});
         });
         pie.appendChild(r);
@@ -1099,7 +835,6 @@ async function borrarAgente(ctx) {
 }
 
 /* ---------- Horario de producción ---------- */
-const HORARIO_BASE = { activa: true, horas: [6, 9, 12, 15, 18, 21], dias: [0, 1, 2, 3, 4, 5, 6], maxPorDia: 6, maxPendientes: 6 };
 const DIAS = [[1, "Lun"], [2, "Mar"], [3, "Mié"], [4, "Jue"], [5, "Vie"], [6, "Sáb"], [0, "Dom"]];
 const horaTxt = (h) => h === 0 ? "12 a. m." : h < 12 ? `${h} a. m.` : h === 12 ? "12 m." : `${h - 12} p. m.`;
 const horario = (ctx) => ({ ...HORARIO_BASE, ...(ctx.config.produccion || {}) });
@@ -1460,6 +1195,8 @@ function refrescar(ctx) {
         const a = ctx.agentes.find(x => x.id === ctx.seleccionado);
         if (!a) cerrarChat(ctx); else pintarEstado(ctx.$("ofChatEstado"), a.estado);
     }
+    // El worker marca «Escribiendo…» mientras contesta: se refleja en el chat abierto.
+    if (ctx.seleccionado || ctx.grupoActual) ctx.repintarChat?.();
 }
 
 function pintarEstado(el, estado) {

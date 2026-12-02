@@ -12,10 +12,10 @@ import { atender } from "./produccion.js";
 const PREFIJO_OFICINA = "/api/oficina";
 
 export default {
-    async fetch(request, env) {
+    async fetch(request, env, ctx) {
         const url = new URL(request.url);
         if (url.pathname === PREFIJO_OFICINA || url.pathname.startsWith(PREFIJO_OFICINA + "/")) {
-            return manejarOficina(request, env, PREFIJO_OFICINA);
+            return manejarOficina(request, env, PREFIJO_OFICINA, ctx);
         }
         return env.ASSETS.fetch(request);
     },

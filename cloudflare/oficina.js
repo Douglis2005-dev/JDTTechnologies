@@ -13,6 +13,7 @@
  * Rutas (bajo /api/oficina):
  *   GET  /salud  -> { ok, proveedores: [...] }   (proveedores que tienen clave)
  *   GET  /uso    -> { fecha, uso: { "proveedor:modelo": n } }   (requiere KV "USO")
+ *   POST /pedidos, /pedidos/:id/seguir -> chats, grupos y tareas de equipo procesados aquí (conversaciones.js)
  *   POST /chat   -> { texto, modelo, intentos }
  *        body: { modelos: [{ id: "groq:llama-3.3-70b-versatile", limiteDia: 500 }], sistema, mensajes: [{ role, content }], json }
  */
@@ -20,6 +21,7 @@
 import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion } from "./produccion.js";
 import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pedirMuestra, cambioProbado, cambioAplicado } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
+import { crearPedido, avanzarPedido } from "./conversaciones.js";
 
 const PROVEEDORES = {
     openrouter: { clave: "OPENROUTER_API_KEY", tipo: "openai", url: "https://openrouter.ai/api/v1/chat/completions" },
@@ -38,7 +40,7 @@ const MAX_CARACTERES = 24000;
 /**
  * Atiende las rutas de la oficina. "prefijo" es donde vive dentro del sitio (p. ej. "/api/oficina").
  */
-export async function manejarOficina(request, env, prefijo = "") {
+export async function manejarOficina(request, env, prefijo = "", ctx = null) {
         const cors = corsHeaders(request, env);
         if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
         const responder = (data, status = 200) =>
@@ -90,6 +92,18 @@ export async function manejarOficina(request, env, prefijo = "") {
             if (ruta === "/uso" && request.method === "GET") {
                 return responder({ fecha: hoy(), uso: await leerUso(env) });
             }
+            // Chats, grupos y tareas de equipo: se procesan aquí aunque cierres la página (el cron termina lo que falte).
+            const avanzar = async (id) => {
+                const trabajo = avanzarPedido(env, id);
+                ctx?.waitUntil?.(trabajo.catch(() => {}));   // si se corta la conexión, sigue unos segundos más
+                return trabajo;
+            };
+            if (ruta === "/pedidos" && request.method === "POST") {
+                const creado = await crearPedido(env, await request.json(), usuario.email);
+                return responder({ ...creado, ...(creado.reusado ? {} : await avanzar(creado.id)) });
+            }
+            const pedido = ruta.match(/^\/pedidos\/([A-Za-z0-9_-]+)\/seguir$/);
+            if (pedido && request.method === "POST") return responder(await avanzar(pedido[1]));
             if (ruta === "/chat" && request.method === "POST") {
                 const body = await request.json();
                 return responder(await chat({ ...body, maxCaracteres: undefined, limiteMs: LIMITE_CHAT_MS }, env));

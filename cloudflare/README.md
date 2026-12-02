@@ -65,6 +65,24 @@ match /OficinaLecciones/{id} { allow read: if esAdmin(); allow write: if false; 
 
 Sin estas reglas la oficina abre en **modo local** (equipo de ejemplo, sin guardar nada).
 
+## Chats, grupos y tareas de equipo: los procesa el worker (no la página)
+
+Antes el navegador llamaba al modelo y guardaba la respuesta: si cerrabas la página o el celular se
+bloqueaba, salía «Failed to fetch». Ahora (`conversaciones.js`):
+
+- La página guarda tu mensaje y llama `POST /api/oficina/pedidos` (`{ tipo: "chat", agente }`,
+  `{ tipo: "grupo", grupo }` o `{ tipo: "equipo", objetivo, areas }`). El worker crea `OficinaPedidos/{id}`.
+- Cada llamada avanza **una fase** (contestar, llamar a alguien del grupo, escribir a otra área, planear,
+  un paso de la tarea, el resumen). Con la página abierta, ella pide `POST /pedidos/:id/seguir` hasta
+  terminar; si la cierras, el cron sigue con una fase por minuto (ese minuto la producción espera).
+- Un pedido tomado queda bloqueado 3 minutos; si una llamada se corta, el cron lo retoma. Si el modelo
+  falla 3 veces, queda un aviso en el chat (o en la tarea) y el agente no se queda «trabajando».
+- Mientras contesta, el agente queda «trabajando» con «Escribiendo…»: la página muestra los puntitos.
+- Andrés y Sara usan el mismo material que antes (errores reales y scripts; la página publicada, leída
+  con el binding `ASSETS`) y crean sus tareas directamente en el worker.
+- Los textos fijos (reglas de la oficina, del desarrollador y de SEO) viven en
+  `JDTTechnologies/wwwroot/js/admin-oficina-textos.js`: los usan la página y el worker.
+
 ## Áreas, grupos y el área de IT (SEO)
 
 - **Áreas** (`Oficina/config.areas`, botón «Áreas»): cada una con nombre, color, líder e **instrucciones del área**

@@ -18,6 +18,7 @@
 import { chatConCadena } from "./oficina.js";
 import { firestore } from "./firestore.js";
 import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias, revisarPruebasWeb } from "./desarrollo.js";
+import { atenderPedidos } from "./conversaciones.js";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO_CONTENIDO}/main/`;
@@ -545,6 +546,10 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
     if (ahora.getUTCMinutes() % 2 === 0) resumen.web = await revisarPruebasWeb(env, fs).catch(err => ({ error: err.message }));
     // Cada minuto solo se lee Oficina/produccion; el vigilante completo corre cada 5 (cuida la cuota de lecturas).
     if (!vigilar) {
+        // Chats, grupos y tareas de equipo que quedaron a medias (la página se cerró): una fase por turno.
+        // Si se avanzó una, la producción espera al siguiente minuto (límite de peticiones por invocación).
+        resumen.pedido = await atenderPedidos(env, fs).catch(err => ({ error: err.message }));
+        if (resumen.pedido && !resumen.pedido.error && !resumen.pedido.ocupado) return resumen;
         const prod = (await fs.get("Oficina/produccion")) || {};
         if (prod.enCurso) resumen.etapa = await avanzar(env, fs);
         else if (prod.solicitud?.en) {

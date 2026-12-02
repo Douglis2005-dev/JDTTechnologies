@@ -8,22 +8,21 @@
      especialista SEO crean sus tareas de verdad) y puede escribirle a otra área: esa conversación
      queda en el grupo «Área ↔ Área», que tú ves. Si implica trabajo, queda como solicitud en
      «Tareas del equipo» y solo arranca cuando la apruebas.
+   - Todo eso lo hace el WORKER (cloudflare/conversaciones.js), no esta página: aquí solo se guarda tu
+     mensaje y se crea el pedido. Si cierras la página, el worker termina igual.
 
    Datos (sin reglas nuevas de Firestore):
    - Oficina/chats                 -> { grupos: [{ id, nombre, tipo, areas, miembros }], ultimos: { id: {...} } }
    - Agentes/grupo-<id>/mensajes   -> mensajes del grupo (misma regla que los chats de cada agente)
    ============================================ */
 import {
-    collection, doc, getDoc, getDocs, setDoc, addDoc, onSnapshot, query, orderBy, limit, serverTimestamp
+    collection, doc, setDoc, addDoc, onSnapshot, query, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { dibujarRetrato } from "./admin-oficina-escena.js";
 
 const DOC_CHATS = ["Oficina", "chats"];
-const COL_TAREAS = "OficinaTareas";
-const MAX_LLAMADOS = 2;
 const ruta = (id) => ["Agentes", "grupo-" + id, "mensajes"];
 const recortar = (t, n) => { t = String(t || ""); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
-const leerJSON = (t) => { try { return JSON.parse(String(t).replace(/^```(?:json)?\s*|\s*```$/g, "").match(/\{[\s\S]*\}/)?.[0] || "{}"); } catch { return {}; } };
 
 /**
  * fn: funciones de admin-oficina.js que hacen falta aquí (modelos, estados, áreas y pintar mensajes).
@@ -59,15 +58,15 @@ export function iniciarGrupos(ctx, fn) {
         return `${ms.length} agente${ms.length === 1 ? "" : "s"}${l ? " · contesta " + l.nombre : ""}`;
     }
 
-    async function cargar() {
+    // En vivo: el worker agrega el grupo «Área ↔ Área» y la vista previa del último mensaje.
+    function cargar() {
         if (ctx.local) { estado.guardados = estado.local; pintar(); return; }
-        try {
-            const snap = await getDoc(doc(ctx.db, ...DOC_CHATS));
+        estado.unsubLista = onSnapshot(doc(ctx.db, ...DOC_CHATS), (snap) => {
             const d = snap.exists() ? snap.data() : {};
             estado.guardados = Array.isArray(d.grupos) ? d.grupos : [];
             estado.ultimos = d.ultimos || {};
-        } catch (err) { console.warn("[oficina] grupos:", err.code || err.message); }
-        pintar();
+            pintar();
+        }, (err) => console.warn("[oficina] grupos:", err.code || err.message));
     }
     async function guardarGrupos() {
         if (ctx.local || !ctx.canEdit) { estado.local = estado.guardados; return; }
@@ -148,7 +147,7 @@ export function iniciarGrupos(ctx, fn) {
                 const a = ctx.agentes.find(x => x.id === m.agente);
                 fn.pintarMensaje(lista, m.de, m.texto, m.modelo, a, m.de === "agente" ? (a?.nombre || m.nombre || "Agente") : "");
             });
-            if (estado.escribiendo) { const a = ctx.agentes.find(x => x.id === estado.escribiendo); if (a) fn.pintarEscribiendo(lista, a); }
+            miembros(g).filter(fn.escribiendo).forEach(a => fn.pintarEscribiendo(lista, a));
         };
         estado.repintar = pintarTodo;
         ctx.repintarChat = pintarTodo;
@@ -189,124 +188,21 @@ export function iniciarGrupos(ctx, fn) {
     }
     async function avisar(gid, texto) { if (gid) await guardar(gid, { de: "sistema", texto }); }
 
-    const comoMensajes = (historial, n = 12) => historial.slice(-n).filter(m => m.de !== "sistema").map(m => ({
-        role: m.de === "usuario" ? "user" : "assistant",
-        content: m.de === "usuario" ? `[Dueño] ${m.texto}` : `[${ctx.agentes.find(a => a.id === m.agente)?.nombre || "Agente"}] ${m.texto}`
-    }));
-
-    /* ---------- Escribir en un grupo: contesta el líder y llama a quien haga falta ---------- */
+    /* ---------- Escribir en un grupo: el worker hace que conteste el líder y llame a quien haga falta ---------- */
     async function enviar(texto) {
         const g = estado.actual;
         if (!g || !texto.trim() || estado.ocupado) return;
+        if (ctx.local || !ctx.enrutadorOk) { await avisar(g.id, "Sin conexión con el worker: el grupo no puede contestar ahora."); return; }
         estado.ocupado = true;
         $("ofEnviar").disabled = true;
-        const previos = [...estado.historial];
-        await guardar(g.id, { de: "usuario", texto, autor: ctx.currentUser?.email || "" });
-        const ms = miembros(g), l = lider(g);
         try {
-            if (!l) { await avisar(g.id, "Este grupo no tiene agentes activos."); return; }
-            const conversacion = [...comoMensajes(previos), { role: "user", content: `[Dueño] ${texto}` }];
-            const areaLider = fn.areaDe(l);
-            const otras = fn.areas().filter(ar => !(g.areas || []).includes(ar.id) && ar.id !== areaLider && fn.miembrosArea(ar.id).length);
-            const trabajaSolo = fn.esTecnico(l);
-            const extra = [`ESTÁS EN UN CHAT DE GRUPO («${g.nombre}») con el dueño. Eres ${l.nombre}, líder del área ${fn.nombreArea(areaLider)}: contestas tú en nombre del grupo. Los mensajes llevan entre corchetes quién habla.`,
-                "Miembros del grupo:", ...ms.map(a => `- ${a.id}: ${a.nombre}, ${a.rol} (área ${fn.nombreArea(fn.areaDe(a))})${a.id === l.id ? " ← tú" : ""}`),
-                `Si alguien del grupo debe contestar algo de su especialidad o hacer un trabajo (el desarrollador crea tareas de código; la especialista SEO, tareas de SEO de la página), llámalo en "llamar" (máximo ${MAX_LLAMADOS}) con un pedido concreto. No inventes lo que ellos saben ni digas que ya lo hicieron.${trabajaSolo ? " Si el trabajo te toca a ti, llámate a ti mismo con tu id." : ""}`,
-                otras.length ? `Si hace falta algo de otra área que NO está en este grupo (${otras.map(o => `${o.id}: ${o.nombre}`).join(", ")}), pídeselo en "pedir_a_area": {"area": "id", "pedido": "qué necesitas y para qué"}. Esa área te contesta en un chat que el dueño ve y, si implica trabajo, él lo aprueba antes. Úsalo solo si de verdad hace falta.` : "",
-                `Devuelve SOLO JSON: {"respuesta": "lo que le dices al dueño, corto", "llamar": [{"agente": "id", "pedido": "..."}], "pedir_a_area": null}`].filter(Boolean).join("\n");
-            estado.escribiendo = l.id; estado.repintar?.();
-            await fn.ponerEstado(l.id, "trabajando", `En el grupo ${g.nombre}…`);
-            const r = await fn.llamarModelo(l, conversacion, { json: true, extra });
-            const d = leerJSON(r.texto);
-            const respuesta = String(d.respuesta || (d.llamar?.length ? "" : r.texto) || "").trim();
-            estado.escribiendo = null;
-            if (respuesta) await guardar(g.id, { de: "agente", agente: l.id, texto: respuesta, modelo: r.modelo || "" });
-            await fn.ponerEstado(l.id, "libre", recortar(respuesta || "Llamé al equipo", 40));
-
-            // Llamados dentro del grupo
-            const llamados = (Array.isArray(d.llamar) ? d.llamar : [])
-                .map(x => ({ a: ms.find(m => m.id === String(x?.agente || "")), pedido: String(x?.pedido || "").trim() }))
-                .filter(x => x.a && x.pedido && (x.a.id !== l.id || trabajaSolo)).slice(0, MAX_LLAMADOS);
-            for (const { a, pedido } of llamados) {
-                estado.escribiendo = a.id; estado.repintar?.();
-                await fn.ponerEstado(a.id, "trabajando", recortar(pedido, 40));
-                try {
-                    const contexto = [...previos.slice(-6), { de: "usuario", texto }].map(m => `${m.de === "usuario" ? "Dueño" : (ctx.agentes.find(x => x.id === m.agente)?.nombre || "Oficina")}: ${recortar(m.texto, 400)}`).join("\n");
-                    const r2 = await fn.responder(a, [{ role: "user", content: `(Te llama ${l.nombre} en el grupo «${g.nombre}», en nombre del dueño. Lo último del grupo:\n${contexto})\n\n${pedido}` }]);
-                    estado.escribiendo = null;
-                    await guardar(g.id, { de: "agente", agente: a.id, texto: r2.texto, modelo: r2.modelo || "" });
-                    if (!r2.tarea) await fn.ponerEstado(a.id, "libre", recortar(r2.texto, 40));
-                } catch (err) {
-                    estado.escribiendo = null;
-                    await avisar(g.id, `${a.nombre} no pudo responder: ${err.message}`);
-                    await fn.ponerEstado(a.id, "error", "No pude responder");
-                }
-            }
-
-            // Pedido a otra área
-            const pa = d.pedir_a_area;
-            if (pa && otras.some(o => o.id === pa.area) && String(pa.pedido || "").trim()) {
-                await entreAreas(areaLider, pa.area, String(pa.pedido).trim(), g);
-            }
+            await guardar(g.id, { de: "usuario", texto, autor: ctx.currentUser?.email || "" });
+            await fn.seguirPedido({ tipo: "grupo", grupo: g.id });
         } catch (err) {
-            await avisar(g.id, "Error: " + err.message);
-            if (l) await fn.ponerEstado(l.id, "error", "No pude responder");
+            fn.pintarMensaje($("ofMensajes"), "sistema", "No pude enviarlo: " + err.message);
         } finally {
-            estado.escribiendo = null;
-            estado.repintar?.();
             estado.ocupado = false;
             $("ofEnviar").disabled = false;
-        }
-    }
-
-    /* ---------- Un área le escribe a otra (tú lo ves; el trabajo espera tu aprobación) ---------- */
-    async function entreAreas(desde, hacia, pedido, origen) {
-        const ld = fn.liderArea(desde), lh = fn.liderArea(hacia);
-        if (!ld || !lh) { if (origen) await avisar(origen.id, `${fn.nombreArea(hacia)} no tiene líder activo; no le pude escribir.`); return null; }
-        const ids = [desde, hacia].sort();
-        const gid = `entre-${ids.join("-")}`;
-        if (!estado.guardados.some(x => x.id === gid)) {
-            estado.guardados.push({ id: gid, nombre: ids.map(fn.nombreArea).join(" ↔ "), tipo: "entre_areas", areas: ids, miembros: [] });
-            await guardarGrupos().catch(() => {});
-        }
-        if (origen) await avisar(origen.id, `↪ ${ld.nombre} le escribió a ${fn.nombreArea(hacia)}. Lo ves en el grupo «${ids.map(fn.nombreArea).join(" ↔ ")}».`);
-        await guardar(gid, { de: "agente", agente: ld.id, texto: `Para ${fn.nombreArea(hacia)}: ${pedido}` });
-
-        // Historial de ese chat para que el otro líder tenga contexto
-        let historial = [];
-        if (!ctx.local) {
-            try {
-                const snap = await getDocs(query(collection(ctx.db, ...ruta(gid)), orderBy("creadoEn", "desc"), limit(10)));
-                historial = snap.docs.map(x => x.data()).reverse();
-            } catch { /* sin historial */ }
-        } else historial = estado.localMsgs?.[gid] || [];
-        const conversacion = comoMensajes(historial, 8);
-        if (!conversacion.length || !conversacion[conversacion.length - 1].content.includes(pedido)) conversacion.push({ role: "user", content: `[${ld.nombre}] Para ${fn.nombreArea(hacia)}: ${pedido}` });
-        else conversacion[conversacion.length - 1].role = "user";
-
-        await fn.ponerEstado(lh.id, "trabajando", `Le contesto a ${fn.nombreArea(desde)}…`);
-        const extra = [`CHAT ENTRE ÁREAS (el dueño lo ve). Eres ${lh.nombre}, líder del área ${fn.nombreArea(hacia)}. Te escribe ${ld.nombre}, líder de ${fn.nombreArea(desde)}.`,
-            `Contéstale. Si su pedido implica trabajo de tu área, propónlo en "tarea": un objetivo concreto para tu área (qué se entrega). El trabajo NO empieza hasta que el dueño lo apruebe: no digas que ya lo hiciste. Si es solo una duda, respóndela y deja "tarea" vacío.`,
-            `Devuelve SOLO JSON: {"respuesta": "...", "tarea": ""}`].join("\n");
-        try {
-            const r = await fn.llamarModelo(lh, conversacion, { json: true, extra });
-            const d = leerJSON(r.texto);
-            const respuesta = String(d.respuesta || r.texto || "").trim();
-            await guardar(gid, { de: "agente", agente: lh.id, texto: respuesta, modelo: r.modelo || "" });
-            const tarea = String(d.tarea || "").trim();
-            if (tarea && !ctx.local && ctx.canEdit) {
-                const datos = { objetivo: recortar(tarea, 400), estado: "por_aprobar", area: hacia, desde, chat: gid, plan: [], areas: [hacia],
-                    detalle: `${ld.nombre}: ${recortar(pedido, 600)}\n${lh.nombre}: ${recortar(respuesta, 600)}`, creadoPor: ctx.currentUser?.email || "", creadoEn: serverTimestamp(), actualizadoEn: serverTimestamp() };
-                await addDoc(collection(ctx.db, COL_TAREAS), datos);
-                await avisar(gid, `📋 Quedó una solicitud para ${fn.nombreArea(hacia)} esperando tu aprobación en «Tareas del equipo»: ${recortar(tarea, 160)}`);
-                await fn.recargarTareas();
-                await fn.ponerEstado(lh.id, "esperando", "Una solicitud espera tu aprobación");
-            } else await fn.ponerEstado(lh.id, "libre", recortar(respuesta, 40));
-            return gid;
-        } catch (err) {
-            await avisar(gid, `${lh.nombre} no pudo contestar: ${err.message}`);
-            await fn.ponerEstado(lh.id, "error", "No pude responder");
-            return null;
         }
     }
 
@@ -372,9 +268,10 @@ export function iniciarGrupos(ctx, fn) {
 
     cargar();
     return {
-        pintar, abrir, cerrar, enviar, avisar, entreAreas,
+        pintar, abrir, cerrar, enviar, avisar,
+        repintar: () => estado.repintar?.(),
         editarActual: () => estado.actual && abrirEditorGrupo(estado.guardados.find(x => x.id === estado.actual.id)),
         get actual() { return estado.actual; },
-        detener: () => estado.unsub?.()
+        detener: () => { estado.unsub?.(); estado.unsubLista?.(); }
     };
 }
