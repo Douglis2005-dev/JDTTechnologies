@@ -54,8 +54,29 @@ export function firestore(env) {
         },
         /** Lista una colección (hasta 300 docs). */
         async list(coleccion, { orden, limite = 300, campos = null } = {}) {
+            // Esta base de Firestore no acepta orderBy en el listado simple («order by is not supported»):
+            // con orden se usa runQuery, que sí lo admite (antes el error se tragaba y el chat no veía mensajes).
+            if (orden) {
+                const [campo, dir] = String(orden).trim().split(/\s+/);
+                const partes = coleccion.split("/");
+                const id = partes.pop(), padre = partes.join("/");
+                const desc = /^desc/i.test(dir || "");
+                const consulta = (conOrden) => pedir(`${base}${padre ? "/" + padre : ""}:runQuery`, {
+                    method: "POST",
+                    body: JSON.stringify({ structuredQuery: {
+                        ...(campos?.length ? { select: { fields: [...new Set([...campos, campo])].map(fieldPath => ({ fieldPath })) } } : {}),
+                        from: [{ collectionId: id }],
+                        ...(conOrden ? { orderBy: [{ field: { fieldPath: campo }, direction: desc ? "DESCENDING" : "ASCENDING" }], limit: limite } : { limit: 500 })
+                    } })
+                });
+                // Si la base tampoco ordena en runQuery, se traen hasta 500 y se ordenan aquí.
+                const d = await consulta(true).catch(err => /\b400\b/.test(err.message) ? consulta(false).then(r => ({ sinOrden: r })) : Promise.reject(err));
+                const filas = (d?.sinOrden || d || []).filter(x => x.document).map(x => ({ id: x.document.name.split("/").pop(), ...desdeCampos(x.document.fields || {}) }));
+                if (!d?.sinOrden) return filas;
+                const t = (v) => { const n = new Date(v).getTime(); return isNaN(n) ? (typeof v === "number" ? v : 0) : n; };
+                return filas.sort((a, b) => (t(a[campo]) - t(b[campo])) * (desc ? -1 : 1)).slice(0, limite);
+            }
             const q = new URLSearchParams({ pageSize: String(limite) });
-            if (orden) q.set("orderBy", orden);
             // Solo los campos pedidos: las propuestas traen progreso, trazas y guiones enteros, y leerlos completos
             // gasta el poco CPU del plan gratis del worker (los chats se cortaban sin responder).
             for (const c of campos || []) q.append("mask.fieldPaths", c);
