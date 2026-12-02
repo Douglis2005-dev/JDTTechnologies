@@ -6,7 +6,10 @@
    - Oficina/config            -> endpoint del enrutador de modelos y catálogo de modelos
    - Agentes/{id}              -> cada agente: nombre, rol, prompt, cadena de modelos, color, estado
    - Agentes/{id}/mensajes     -> historial de chat con ese agente
-   - OficinaTareas/{id}        -> tareas de equipo (objetivo, plan del jefe y resultados)
+   - OficinaTareas/{id}        -> tareas de equipo (objetivo, plan de cada área y resultados)
+   - Oficina/config.areas      -> áreas (Contenido, IT…) con su líder; cada agente tiene "area"
+   - Oficina/chats             -> grupos de chat (admin-oficina-grupos.js); sus mensajes van en
+                                  Agentes/grupo-<id>/mensajes (mismas reglas de Firestore que los chats)
 
    Cualquier proceso externo (n8n, GitHub Actions, el agente de contenido) puede
    escribir en Agentes/{id} los campos "estado" (libre | trabajando | esperando | error)
@@ -23,6 +26,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { crearEscena, dibujarRetrato, VESTUARIO } from "./admin-oficina-escena.js";
 import { iniciarBandeja, resumenBandeja, api, lineasCambios, pasaFiltroTarea } from "./admin-oficina-bandeja.js";
+import { iniciarGrupos } from "./admin-oficina-grupos.js";
 
 const COL_AGENTES = "Agentes";
 const COL_TAREAS = "OficinaTareas";
@@ -55,14 +59,25 @@ const CADENAS = {
     guionista: [G, GEMMA31, NEMO],
     disenador: [GEMMA26, G, OSS20],
     prospector: [OSS120, G],
-    revisor: [NEMO, G, OSS120]
+    revisor: [NEMO, G, OSS120],
+    seo: [G, OSS120, NEMO]
 };
+
+// Áreas de fábrica. El dueño las edita en «Áreas» (Oficina/config.areas): nombre, líder y color.
+const AREAS_BASE = [
+    { id: "contenido", nombre: "Contenido", lider: "jefe", color: "#FACC15" },
+    { id: "it", nombre: "IT", lider: "desarrollador", color: "#60a5fa" }
+];
+const AGENTE_SEO = { id: "seo", nombre: "Sara", rol: "Especialista SEO", area: "it", color: "#22d3ee", piel: 3, modelos: CADENAS.seo,
+    cuando: "posicionamiento en Google de la página de JDT: títulos, descripciones, textos, páginas de servicios, sitemap",
+    prompt: "Eres la especialista SEO del área de IT de JDT TECHNOLOGICS. Tu meta es que la página aparezca lo más arriba posible en Google cuando un negocio de Bogotá o Colombia busca software a medida, desarrollo web, apps móviles o automatizaciones. Hablas claro y sin tecnicismos innecesarios, y propones mejoras concretas." };
 
 // Se suma al prompt de cada agente en el chat y en las tareas de equipo: evita que prometan acciones que no pueden hacer.
 const REGLAS_OFICINA = `REGLAS DE LA OFICINA (obligatorias):
 - Solo puedes responder con texto en este chat. NO puedes subir, guardar, enviar ni publicar nada: no tienes acceso a Google Drive, correo, WhatsApp, Instagram, GitHub, Figma ni a ningún archivo o sistema.
 - Nunca digas que subiste, guardaste, enviaste, programaste o publicaste algo. Si te piden eso, explica que no puedes y entrega el texto listo para que el dueño lo use.
 - Los Reels y banners de JDT los arma el equipo en la Bandeja de aprobación; cuando el dueño aprueba, GitHub Actions genera el video y lo sube al repositorio jdt-contenido. Google Drive ya no se usa.
+- La oficina tiene áreas (aparecen en «ESTADO REAL DE LA OFICINA»): cada área tiene un líder. El área de IT tiene acceso a código: el desarrollador (scripts de jdt-contenido) y la especialista SEO (solo el SEO de la página de JDT). Si te piden algo de otra área, dilo y sugiere escribirle a esa área.
 - Los cambios al código de los scripts (jdt-contenido) los hace el agente desarrollador: el dueño se los pide en el chat del desarrollador (queda como tarea del equipo) o salen solos cuando el dueño rechaza una propuesta o falla un script (se ven dentro de esa propuesta). Se prueban en una rama aparte y solo llegan a main si el dueño los aprueba. Si no eres el desarrollador y te piden un cambio de código, sugiere pedírselo a él en su chat.
 - No inventes cifras, clientes, casos ni enlaces.
 - Si te preguntan cómo va el trabajo, qué hizo el equipo o en qué está alguien, responde SOLO con lo que dice «ESTADO REAL DE LA OFICINA». Lo que no aparezca ahí no pasó o no lo sabes: dilo así. Nunca inventes proyectos, desarrollos, clientes, reuniones ni avances.`;
@@ -108,10 +123,19 @@ export async function initOficinaModule({ db, currentUser, $, setMsg, withTimeou
     iniciarFiltroTareas(ctx);
     cargarTareas(ctx);
     ctx.bandeja = iniciarBandeja(ctx);
+    ctx.grupos = iniciarGrupos(ctx, {
+        areas: () => areas(ctx), areaDe: (a) => areaDe(ctx, a), nombreArea: (id) => nombreArea(ctx, id),
+        miembrosArea: (id) => miembrosArea(ctx, id), liderArea: (id) => liderArea(ctx, id),
+        colorArea: (id) => areas(ctx).find(x => x.id === id)?.color, esTecnico: (a) => esDesarrollador(a) || esSeo(a),
+        llamarModelo: (a, m, o) => llamarModelo(ctx, a, m, o), responder: (a, m) => responder(ctx, a, m),
+        ponerEstado: (id, e, b) => ponerEstado(ctx, id, e, b), recargarTareas: () => cargarTareas(ctx),
+        pintarMensaje: (lista, de, texto, modelo, agente, nombre) => pintarMensaje(ctx, lista, de, texto, modelo, agente, nombre),
+        pintarEscribiendo
+    });
 
     return {
         reload: () => { ctx.escena.ajustar(); cargarTareas(ctx); },
-        detener: () => { ctx.unsubAgentes?.(); ctx.unsubChat?.(); ctx.bandeja?.detener(); ctx.escena.detener(); }
+        detener: () => { ctx.unsubAgentes?.(); ctx.unsubChat?.(); ctx.bandeja?.detener(); ctx.grupos?.detener(); ctx.escena.detener(); }
     };
 }
 
@@ -123,7 +147,7 @@ async function cargarConfig(ctx) {
         const snap = await ctx.withTimeout(getDoc(doc(ctx.db, ...DOC_CONFIG)));
         if (snap.exists()) {
             const d = snap.data();
-            ctx.config = { endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE, produccion: d.produccion || {}, reglas: d.reglas || {}, flujo: d.flujo || null };
+            ctx.config = { endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE, produccion: d.produccion || {}, reglas: d.reglas || {}, flujo: d.flujo || null, areas: Array.isArray(d.areas) && d.areas.length ? d.areas : null, seoCreado: !!d.seoCreado };
         }
     } catch (err) {
         console.warn("[oficina] config:", err.code || err.message);
@@ -159,6 +183,7 @@ function escucharAgentes(ctx) {
                 ? "Tu oficina está vacía. Crea el equipo base o agrega agentes."
                 : "Aún no hay agentes configurados.");
         } else ctx.setMsg(msg, "");
+        asegurarSeo(ctx);
         refrescar(ctx);
     }, (err) => {
         // Sin permisos de lectura (reglas de Firestore sin configurar): oficina local de prueba.
@@ -169,6 +194,20 @@ function escucharAgentes(ctx) {
             + "). Revisa las reglas de Firestore; los cambios no se guardarán.", "error");
         refrescar(ctx);
     });
+}
+
+/** El área de IT trae a la especialista SEO: se crea una sola vez (si el dueño la borra, no vuelve). */
+async function asegurarSeo(ctx) {
+    if (ctx.local || !ctx.canEdit || ctx.config.seoCreado || ctx._creandoSeo || !ctx.agentes.length) return;
+    if (ctx.agentes.some(esSeo)) { ctx.config.seoCreado = true; return; }
+    ctx._creandoSeo = true;
+    try {
+        const { id, ...datos } = AGENTE_SEO;
+        await guardarAgente(ctx, id, { ...datos, orden: ctx.agentes.length, activo: true, estado: "libre", burbuja: "" });
+        await setDoc(doc(ctx.db, ...DOC_CONFIG), { seoCreado: true }, { merge: true });
+        ctx.config.seoCreado = true;
+    } catch (err) { console.warn("[oficina] agente SEO:", err.code || err.message); }
+    finally { ctx._creandoSeo = false; }
 }
 
 async function guardarAgente(ctx, id, datos) {
@@ -240,7 +279,12 @@ async function llamarModelo(ctx, agente, mensajes, { json = false, extra = "" } 
 // Va en cada llamada para que el agente no rellene con proyectos inventados.
 function estadoReal(ctx, agente) {
     const ahora = new Date().toLocaleString("es-CO", { timeZone: "America/Bogota", weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" });
-    const equipo = (ctx.agentes || []).map(a => `- ${a.nombre}${a.id === agente.id ? " (tú)" : ""}, ${a.rol}: ${a.estado || "libre"}${a.burbuja ? ` («${recortar(a.burbuja, 60)}»)` : ""}`);
+    const equipo = areas(ctx).flatMap(ar => {
+        const lider = liderArea(ctx, ar.id);
+        const ms = miembrosArea(ctx, ar.id);
+        if (!ms.length) return [];
+        return [`Área ${ar.nombre} (líder: ${lider?.nombre || "sin líder"}):`, ...ms.map(a => `- ${a.nombre}${a.id === agente.id ? " (tú)" : ""}, ${a.rol}: ${a.estado || "libre"}${a.burbuja ? ` («${recortar(a.burbuja, 60)}»)` : ""}`)];
+    });
     const tareas = (ctx.tareas || []).slice(0, 5).map(t => {
         const plan = t.plan || [];
         return `- «${recortar(t.objetivo || "", 80)}»: ${t.estado || "?"}${plan.length ? `, ${plan.filter(p => p.estado === "hecho").length} de ${plan.length} pasos` : ""}`;
@@ -292,6 +336,7 @@ async function salud(ctx, endpoint) {
 function abrirAgente(ctx, id) {
     const a = ctx.agentes.find(x => x.id === id);
     if (!a) return;
+    if (ctx.grupoActual) ctx.grupos?.cerrar();
     ctx.seleccionado = id;
     ctx.escena.seleccionar(id);
     const $ = ctx.$;
@@ -333,6 +378,7 @@ function abrirAgente(ctx, id) {
 }
 
 function cerrarChat(ctx) {
+    if (ctx.grupoActual) ctx.grupos?.cerrar();
     ctx.seleccionado = null;
     ctx.unsubChat?.();
     ctx.escena.seleccionar(null);
@@ -340,7 +386,7 @@ function cerrarChat(ctx) {
     ctx.$("ofListaWrap").hidden = false;
 }
 
-function pintarMensaje(ctx, lista, de, texto, modelo, agente) {
+function pintarMensaje(ctx, lista, de, texto, modelo, agente, nombre = "") {
     const li = document.createElement("li");
     li.className = "of-msg of-msg-" + de;
     if (de === "agente" && agente) {
@@ -350,6 +396,11 @@ function pintarMensaje(ctx, lista, de, texto, modelo, agente) {
         li.appendChild(av);
     }
     const cuerpo = document.createElement("div");
+    if (nombre) {
+        const n = document.createElement("b"); n.className = "of-msg-nombre"; n.textContent = nombre;
+        if (agente?.color) n.style.color = agente.color;
+        cuerpo.appendChild(n);
+    }
     const p = document.createElement("p");
     p.textContent = texto;
     cuerpo.appendChild(p);
@@ -377,6 +428,7 @@ function pintarEscribiendo(lista, agente) {
 }
 
 async function enviarMensaje(ctx, texto) {
+    if (ctx.grupoActual) return ctx.grupos.enviar(texto);
     const a = ctx.agentes.find(x => x.id === ctx.seleccionado);
     if (!a || !texto.trim() || ctx.escribiendo) return;
     const guardar = async (m) => {
@@ -393,7 +445,7 @@ async function enviarMensaje(ctx, texto) {
     ctx.$("ofEnviar").disabled = true;
     await ponerEstado(ctx, a.id, "trabajando", "Pensando…");
     try {
-        const r = esDesarrollador(a) ? await responderDesarrollador(ctx, a, mensajes) : await llamarModelo(ctx, a, mensajes);
+        const r = await responder(ctx, a, mensajes);
         ctx.escribiendo = null;
         await guardar({ de: "agente", texto: r.texto, modelo: r.modelo || "" });
         if (!r.tarea) await ponerEstado(ctx, a.id, "libre", recortar(r.texto, 40));
@@ -410,6 +462,23 @@ async function enviarMensaje(ctx, texto) {
 
 /* ---------- Chat con el desarrollador: lo que le pidas queda como tarea ---------- */
 function esDesarrollador(a) { return a.id === "desarrollador" || /desarroll/i.test(a.rol || ""); }
+function esSeo(a) { return a.id === "seo" || /\bseo\b/i.test(a.rol || ""); }
+
+/* ---------- Áreas ---------- */
+function areas(ctx) { return ctx.config.areas?.length ? ctx.config.areas : AREAS_BASE; }
+function areaDe(ctx, a) {
+    const ids = areas(ctx).map(x => x.id);
+    if (a?.area && ids.includes(a.area)) return a.area;
+    return (a && (esDesarrollador(a) || esSeo(a)) && ids.includes("it")) ? "it" : ids[0];
+}
+const yE = (a, b) => `${a} ${/^h?[ií]/i.test(b) ? "e" : "y"} ${b}`;
+function nombreArea(ctx, id) { return areas(ctx).find(x => x.id === id)?.nombre || id; }
+function miembrosArea(ctx, id) { return ctx.agentes.filter(a => a.activo !== false && areaDe(ctx, a) === id); }
+function liderArea(ctx, id) {
+    const ar = areas(ctx).find(x => x.id === id);
+    const ms = miembrosArea(ctx, id);
+    return ms.find(a => a.id === ar?.lider) || ms.find(a => a.esJefe) || ms[0] || null;
+}
 /** «Cuándo asignarle trabajo» de la ficha; el desarrollador trae uno por defecto mientras no lo edites. */
 function cuandoAsignar(a) {
     return (a.cuando || "").trim() || (esDesarrollador(a) ? "errores y fallos de ejecución de los scripts, y cambios a los scripts y plantillas de jdt-contenido (ve los errores reales y el código, y crea tareas de código que se prueban en GitHub)" : "");
@@ -507,22 +576,93 @@ async function responderDesarrollador(ctx, a, mensajes) {
     return { ...r, texto, tarea };
 }
 
+/* ---------- Chat de la especialista SEO: ve la página publicada y lo que pidas queda como tarea ---------- */
+const REGLAS_SEO = `EXCEPCIÓN PARA TI (ESPECIALISTA SEO DEL ÁREA DE IT), por encima de las reglas de la oficina:
+- Sí puedes leer la página publicada de JDT: arriba de cada mensaje te llega «MATERIAL SEO» con el title, la description, los encabezados y el canonical reales de cada página. Úsalo; no inventes lo que no está ahí.
+- Sí puedes cambiar la página, pero SOLO para SEO (títulos, descripciones, textos, encabezados, enlaces internos, alt, JSON-LD, sitemap, robots y páginas de servicios nuevas): creas una tarea, se prueba en una rama aparte (GitHub arma la página y la audita) y llega a main solo si el dueño la aprueba.
+- Nada de diseño, scripts, formularios, el admin ni la oficina: eso no es tu área. Tampoco puedes tocar jdt-contenido (eso es del desarrollador).
+- Nadie puede garantizar el primer lugar en Google: no lo prometas. Explica qué mejora las probabilidades y por qué.`;
+const FORMATO_SEO = `TU CHAT CREA TAREAS DE SEO:
+- Si el dueño te pide un cambio concreto en la página (o te pide mejorar el SEO y ya está claro qué hacer), crea la tarea: "crear_tarea": true y en "pedido" escribe la instrucción completa y autocontenida: qué página o archivo, qué texto cambia y por qué (palabras clave, intención de búsqueda).
+- Si solo pregunta o pide un diagnóstico, responde con lo que ves en el MATERIAL SEO y propone los 3 cambios con más impacto; "crear_tarea": false.
+- Nunca digas que ya cambiaste la página: la tarea se prueba y el dueño la aprueba en «Tareas del equipo».
+Devuelve SOLO JSON: {"respuesta": "lo que le contestas al dueño, corto", "crear_tarea": true|false, "pedido": "instrucción para la tarea o vacío"}`;
+
+/** Lo que Google ve hoy en cada página pública (misma web: sin CORS ni proxies). */
+async function materialSeo() {
+    const leerPagina = async (url) => {
+        const html = await fetch(url, { cache: "no-store" }).then(r => r.ok ? r.text() : "").catch(() => "");
+        if (!html) return `- ${url}: no se pudo leer.`;
+        const d = new DOMParser().parseFromString(html, "text/html");
+        const meta = (n) => d.querySelector(`meta[name="${n}"]`)?.content || d.querySelector(`meta[property="${n}"]`)?.content || "";
+        const hs = (t) => [...d.querySelectorAll(t)].map(h => h.textContent.replace(/\s+/g, " ").trim()).filter(Boolean);
+        const sinAlt = [...d.querySelectorAll("img")].filter(i => !i.hasAttribute("alt")).length;
+        return [`- ${url}`, `  title (${d.title.length}): ${d.title}`, `  description (${meta("description").length}): ${meta("description")}`,
+            `  h1: ${hs("h1").join(" | ") || "(ninguno)"}`, `  h2: ${hs("h2").slice(0, 10).join(" | ")}`,
+            `  canonical: ${d.querySelector('link[rel="canonical"]')?.href || "(no tiene)"} · og:title: ${meta("og:title") ? "sí" : "no"} · JSON-LD: ${d.querySelectorAll('script[type="application/ld+json"]').length} · imágenes sin alt: ${sinAlt}`].join("\n");
+    };
+    const sitemap = await fetch("/sitemap.xml", { cache: "no-store" }).then(r => r.ok ? r.text() : "").catch(() => "");
+    const urls = [...new Set(["/", ...[...sitemap.matchAll(/<loc>[^<]*?(\/[^<]*)<\/loc>/g)].map(m => new URL(m[1], location.origin).pathname)])].slice(0, 12);
+    const paginas = await Promise.all(urls.map(u => leerPagina(u)));
+    const robots = await fetch("/robots.txt", { cache: "no-store" }).then(r => r.ok ? r.text() : "").catch(() => "");
+    return ["MATERIAL SEO (la página publicada ahora mismo, datos reales):", ...paginas,
+        `robots.txt: ${robots.replace(/\s+/g, " ").trim().slice(0, 300) || "(no se pudo leer)"}`,
+        `Sitemap: ${urls.length} URL.`].join("\n").slice(0, MAX_MATERIAL);
+}
+
+async function responderSeo(ctx, a, mensajes) {
+    const material = await materialSeo();
+    const conMaterial = mensajes.map((m, i) => i === mensajes.length - 1 ? { ...m, content: `${material}\n\nMENSAJE DEL DUEÑO:\n${m.content}` } : m);
+    const r = await llamarModelo(ctx, a, conMaterial, { json: true, extra: `${REGLAS_SEO}\n\n${FORMATO_SEO}` });
+    let d;
+    try { d = JSON.parse(String(r.texto).replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return r; }
+    let texto = String(d.respuesta || "").trim() || "Listo.";
+    let tarea = false;
+    if (d.crear_tarea && String(d.pedido || "").trim() && !ctx.local) {
+        try {
+            const c = await api(ctx, "/cambios", { pedido: d.pedido, origen: "chat", destino: "web" });
+            if (c.omitido) texto += `\n\n(No pude crear la tarea: ${c.omitido})`;
+            else { texto += "\n\n📋 Quedó como tarea de SEO en «Tareas del equipo». GitHub arma la página con el cambio y la audita; tú la apruebas o rechazas."; tarea = true; }
+        } catch (err) { texto += `\n\n(No pude crear la tarea: ${err.message})`; }
+    }
+    return { ...r, texto, tarea };
+}
+
+/** Quien tiene herramientas reales responde con ellas; los demás, con su modelo. */
+function responder(ctx, a, mensajes, extra = "") {
+    if (esDesarrollador(a)) return responderDesarrollador(ctx, a, mensajes);
+    if (esSeo(a)) return responderSeo(ctx, a, mensajes);
+    return llamarModelo(ctx, a, mensajes, extra ? { extra } : {});
+}
+
 /* ============================================
    TAREA DE EQUIPO (orquestación)
    ============================================ */
-async function asignarAlEquipo(ctx, objetivo) {
+/**
+ * Tarea de equipo: por defecto va a TODAS las áreas. El líder de cada área planea su parte con su gente
+ * (lo marcado en «Puede asignar trabajo a»), cada agente hace su paso con lo que entregaron antes
+ * (también los de la otra área) y el jefe general resume. `opciones.areas` limita a ciertas áreas
+ * (una solicitud entre áreas que aprobaste va solo al área que la recibe).
+ */
+async function asignarAlEquipo(ctx, objetivo, opciones = {}) {
     if (ctx.ocupado || !objetivo.trim()) return;
-    const jefe = ctx.agentes.find(a => a.esJefe) || ctx.agentes[0];
-    // A quién puede repartir el jefe: lo que marcaste en su ficha («Puede asignar trabajo a»); sin marcar, a todos.
-    const permitidos = jefe?.puedeAsignar || [];
-    const equipo = ctx.agentes.filter(a => a.id !== jefe?.id && a.activo !== false && (!permitidos.length || permitidos.includes(a.id)));
-    if (!jefe || !equipo.length) {
-        ctx.setMsg(ctx.$("oficinaMsg"), "Necesitas un agente jefe y al menos otro agente.", "error");
+    const elegidas = (opciones.areas?.length ? opciones.areas : areas(ctx).map(x => x.id)).filter(id => miembrosArea(ctx, id).length);
+    const general = ctx.agentes.find(a => a.esJefe && a.activo !== false) || liderArea(ctx, elegidas[0]);
+    const grupos = elegidas.map(id => {
+        const lider = liderArea(ctx, id);
+        const permitidos = lider?.puedeAsignar || [];
+        // El jefe general solo coordina; los demás líderes también trabajan (p. ej. el desarrollador en IT).
+        const equipo = miembrosArea(ctx, id).filter(a => !a.esJefe && (a.id === lider?.id || !permitidos.length || permitidos.includes(a.id)));
+        return { id, lider, equipo };
+    }).filter(g => g.lider && g.equipo.length);
+    if (!general || !grupos.length) {
+        ctx.setMsg(ctx.$("oficinaMsg"), "Cada área necesita un líder y al menos un agente que trabaje.", "error");
         return;
     }
     ctx.ocupado = true;
     ctx.$("ofAsignarBtn").disabled = true;
-    const tarea = { objetivo, estado: "planeando", plan: [], creadoPor: ctx.currentUser?.email || "", creadoEn: new Date() };
+    const tarea = { objetivo, estado: "planeando", plan: [], areas: grupos.map(g => g.id), creadoPor: ctx.currentUser?.email || "", creadoEn: new Date(),
+        ...(opciones.origen ? { origen: opciones.origen } : {}) };
     let ref = null;
     const persistir = async () => {
         if (ctx.local || !ctx.canEdit) return;
@@ -534,23 +674,28 @@ async function asignarAlEquipo(ctx, objetivo) {
     };
     pintarTareaActiva(ctx, tarea);
     try {
-        // 1) El jefe planea
-        await ponerEstado(ctx, jefe.id, "trabajando", "Repartiendo tareas…");
+        // 1) Cada líder planea la parte de su área
         ctx.escena.reunion(true);
-        const lista = equipo.map(a => `- ${a.id}: ${a.nombre}, ${a.rol}${cuandoAsignar(a) ? ` (asígnale: ${cuandoAsignar(a)})` : ""}`).join("\n");
-        const plan = await llamarModelo(ctx, { ...jefe, _equipo: equipo }, [{
-            role: "user",
-            content: `Objetivo: ${objetivo}\n\nEquipo disponible:\n${lista}\n\nDevuelve SOLO JSON con la forma {"pasos":[{"agente":"id","tarea":"instrucción concreta"}]}, de 1 a ${Math.min(5, equipo.length)} pasos, en el orden en que deben hacerse. Usa solo los id de la lista.`
-        }], { json: true });
-        const pasos = leerPlan(plan.texto, equipo);
-        tarea.plan = pasos.map(p => ({ ...p, estado: "pendiente", resultado: "" }));
+        const varias = grupos.length > 1;
+        for (const g of grupos) {
+            await ponerEstado(ctx, g.lider.id, "trabajando", "Planeando la parte de " + nombreArea(ctx, g.id) + "…");
+            const lista = g.equipo.map(a => `- ${a.id}: ${a.nombre}, ${a.rol}${cuandoAsignar(a) ? ` (asígnale: ${cuandoAsignar(a)})` : ""}`).join("\n");
+            const otras = grupos.filter(x => x !== g).map(x => `${nombreArea(ctx, x.id)} (${x.equipo.map(a => a.rol).join(", ")})`).join("; ");
+            const max = Math.min(varias ? 3 : 5, g.equipo.length + (varias ? 1 : 2));
+            const plan = await llamarModelo(ctx, g.lider, [{
+                role: "user",
+                content: `Objetivo del equipo: ${objetivo}\n\nEres líder del área ${nombreArea(ctx, g.id)}.${varias ? ` Esta tarea es para todas las áreas: las otras son ${otras}; ellas planean su parte. Planea SOLO lo que le toca a la tuya.` : ""}\n\nTu área:\n${lista}\n\nDevuelve SOLO JSON con la forma {"pasos":[{"agente":"id","tarea":"instrucción concreta"}]}, de 1 a ${max} pasos, en el orden en que deben hacerse. Usa solo los id de la lista.`
+            }], { json: true });
+            const pasos = leerPlan(plan.texto, g.equipo).slice(0, max);
+            tarea.plan.push(...pasos.map(p => ({ ...p, area: g.id, estado: "pendiente", resultado: "" })));
+            await ponerEstado(ctx, g.lider.id, "esperando", `Plan de ${pasos.length} paso${pasos.length === 1 ? "" : "s"}`);
+        }
         tarea.estado = "en curso";
-        await ponerEstado(ctx, jefe.id, "esperando", `Plan de ${pasos.length} pasos`);
         ctx.escena.reunion(false);
         await persistir();
         pintarTareaActiva(ctx, tarea);
 
-        // 2) Cada agente hace su parte, en orden, con el contexto de lo anterior
+        // 2) Cada agente hace su parte, en orden, con el contexto de lo anterior (de todas las áreas)
         let contexto = "";
         for (const paso of tarea.plan) {
             const a = ctx.agentes.find(x => x.id === paso.agente);
@@ -559,14 +704,14 @@ async function asignarAlEquipo(ctx, objetivo) {
             pintarTareaActiva(ctx, tarea);
             await ponerEstado(ctx, a.id, "trabajando", recortar(paso.tarea, 40));
             try {
-                const pedido = `Objetivo del equipo: ${objetivo}\nTu tarea: ${paso.tarea}` + (contexto ? `\n\nLo que ya entregaron tus compañeros:\n${contexto}` : "");
-                // El desarrollador trabaja de verdad: ve errores y código, y si hay que cambiar algo crea la tarea de código.
-                const r = esDesarrollador(a)
-                    ? await responderDesarrollador(ctx, a, [{ role: "user", content: `(Esto te lo asigna tu jefe en una tarea de equipo, en nombre del dueño: trátalo como un pedido del dueño. Si hay que cambiar o arreglar código, crea la tarea.)\n${pedido}` }])
+                const pedido = `Objetivo del equipo: ${objetivo}\nTu tarea (área ${nombreArea(ctx, paso.area || areaDe(ctx, a))}): ${paso.tarea}` + (contexto ? `\n\nLo que ya entregaron tus compañeros:\n${contexto}` : "");
+                // Desarrollador y SEO trabajan de verdad: si hay que cambiar algo, crean su tarea de código o de SEO.
+                const r = (esDesarrollador(a) || esSeo(a))
+                    ? await responder(ctx, a, [{ role: "user", content: `(Esto te lo asigna tu líder en una tarea de equipo, en nombre del dueño: trátalo como un pedido del dueño. Si hay que cambiar algo que te toca, crea la tarea.)\n${pedido}` }])
                     : await llamarModelo(ctx, a, [{ role: "user", content: pedido }]);
                 paso.resultado = r.texto; paso.modelo = r.modelo || ""; paso.estado = "hecho";
-                contexto += `\n[${a.nombre}] ${recortar(r.texto, 1200)}`;
-                await ponerEstado(ctx, a.id, "libre", r.tarea ? "Tarea de código creada" : "¡Listo!");
+                contexto += `\n[${a.nombre}, ${nombreArea(ctx, paso.area || areaDe(ctx, a))}] ${recortar(r.texto, 1200)}`;
+                await ponerEstado(ctx, a.id, "libre", r.tarea ? (esSeo(a) ? "Tarea de SEO creada" : "Tarea de código creada") : "¡Listo!");
             } catch (err) {
                 paso.estado = "error"; paso.resultado = err.message;
                 await ponerEstado(ctx, a.id, "error", "Falló el modelo");
@@ -575,19 +720,20 @@ async function asignarAlEquipo(ctx, objetivo) {
             pintarTareaActiva(ctx, tarea);
         }
 
-        // 3) El jefe resume
-        await ponerEstado(ctx, jefe.id, "trabajando", "Armando el resumen…");
-        const resumen = await llamarModelo(ctx, jefe, [{
+        // 3) El jefe general resume
+        await ponerEstado(ctx, general.id, "trabajando", "Armando el resumen…");
+        const resumen = await llamarModelo(ctx, general, [{
             role: "user",
-            content: `Objetivo: ${objetivo}\n\nEntregas del equipo:${contexto}\n\nResume el resultado final para el dueño en máximo 8 líneas y di qué decisión le toca tomar.`
+            content: `Objetivo: ${objetivo}\n\nEntregas del equipo${varias ? " (por área)" : ""}:${contexto}\n\nResume el resultado final para el dueño en máximo 8 líneas${varias ? ", separando lo de cada área," : ""} y di qué decisión le toca tomar.`
         }]);
         tarea.resumen = resumen.texto;
         tarea.estado = "terminada";
-        await ponerEstado(ctx, jefe.id, "esperando", "Tu revisión, por favor");
+        await ponerEstado(ctx, general.id, "esperando", "Tu revisión, por favor");
+        for (const g of grupos) if (g.lider.id !== general.id) await ponerEstado(ctx, g.lider.id, "libre", "Tarea de equipo terminada");
     } catch (err) {
         tarea.estado = "error";
         tarea.resumen = "No se pudo completar: " + err.message;
-        await ponerEstado(ctx, jefe.id, "error", "La tarea falló");
+        await ponerEstado(ctx, general.id, "error", "La tarea falló");
     } finally {
         ctx.escena.reunion(false);
         await persistir();
@@ -596,6 +742,7 @@ async function asignarAlEquipo(ctx, objetivo) {
         ctx.$("ofAsignarBtn").disabled = false;
         if (!ctx.local && ctx.canEdit) { await cargarTareas(ctx); ctx.$("ofTareaActiva").hidden = true; }
     }
+    return ref?.id || "";
 }
 
 function leerPlan(texto, equipo) {
@@ -660,12 +807,32 @@ function botonesTarea(ctx, t) {
     if (!ctx.canEdit || ctx.local || !t.id) return null;
     const pie = document.createElement("footer"); pie.className = "of-prop-acciones";
     const msg = document.createElement("p"); msg.className = "adm-msg";
-    if (t.estado !== "planeando" && t.estado !== "en curso") {
+    if (t.estado === "por_aprobar") {
+        // Solicitud entre áreas: el trabajo solo arranca con tu visto bueno.
+        const si = document.createElement("button"); si.type = "button"; si.className = "adm-btn adm-btn-primary"; si.textContent = "Aprobar";
+        si.addEventListener("click", async (e) => {
+            e.preventDefault();
+            if (ctx.ocupado) { ctx.setMsg(msg, "El equipo está en otra tarea; espera a que termine.", "error"); return; }
+            si.disabled = true;
+            await updateDoc(doc(ctx.db, COL_TAREAS, t.id), { estado: "aprobada", aprobadaPor: ctx.currentUser?.email || "", actualizadoEn: serverTimestamp() }).catch(() => {});
+            ctx.grupos?.avisar(t.chat, `✅ El dueño aprobó la solicitud. ${nombreArea(ctx, t.area)} empieza a trabajarla.`);
+            asignarAlEquipo(ctx, t.objetivo, { areas: [t.area], origen: { tipo: "entre_areas", desde: t.desde, solicitud: t.id } });
+        });
+        const no = document.createElement("button"); no.type = "button"; no.className = "adm-btn adm-btn-ghost"; no.textContent = "Rechazar";
+        no.addEventListener("click", async (e) => {
+            e.preventDefault();
+            no.disabled = true;
+            await updateDoc(doc(ctx.db, COL_TAREAS, t.id), { estado: "rechazada", actualizadoEn: serverTimestamp() }).catch(() => {});
+            ctx.grupos?.avisar(t.chat, "❌ El dueño rechazó la solicitud; no se hace.");
+            await cargarTareas(ctx);
+        });
+        pie.append(si, no);
+    } else if (t.estado !== "planeando" && t.estado !== "en curso" && t.estado !== "aprobada" && t.estado !== "rechazada") {
         const r = document.createElement("button"); r.type = "button"; r.className = "adm-btn adm-btn-ghost"; r.textContent = "Reintentar";
         r.addEventListener("click", (e) => {
             e.preventDefault();
             if (ctx.ocupado) { ctx.setMsg(msg, "El equipo está en otra tarea; espera a que termine.", "error"); return; }
-            asignarAlEquipo(ctx, t.objetivo);
+            asignarAlEquipo(ctx, t.objetivo, t.areas?.length ? { areas: t.areas } : {});
         });
         pie.appendChild(r);
     }
@@ -697,7 +864,10 @@ function nodoTarea(ctx, t, abierta) {
     izq.className = "of-tarea-info";
     const b = document.createElement("b"); b.textContent = t.objetivo;
     const meta = document.createElement("small");
-    meta.textContent = plan.length ? `${hechos} de ${plan.length} pasos` : "El jefe está armando el plan…";
+    meta.textContent = t.estado === "por_aprobar" ? `${nombreArea(ctx, t.desde)} le pide esto a ${nombreArea(ctx, t.area)} · espera tu aprobación`
+        : t.estado === "aprobada" ? `Aprobada: ${nombreArea(ctx, t.area)} la está trabajando como tarea de equipo`
+        : t.estado === "rechazada" ? `Rechazaste esta solicitud de ${nombreArea(ctx, t.desde)}`
+        : (plan.length ? `${hechos} de ${plan.length} pasos` : "Los líderes están armando el plan…") + ((t.areas || []).length > 1 ? ` · ${t.areas.map(x => nombreArea(ctx, x)).join(" + ")}` : "");
     izq.append(b, meta);
     const caras = document.createElement("div");
     caras.className = "of-caras";
@@ -708,7 +878,7 @@ function nodoTarea(ctx, t, abierta) {
         dibujarRetrato(c, a); caras.appendChild(c);
     });
     const est = document.createElement("span");
-    est.className = "of-pill"; est.textContent = t.estado;
+    est.className = "of-pill"; est.textContent = { por_aprobar: "por aprobar" }[t.estado] || t.estado;
     sum.append(izq, caras, est);
     det.appendChild(sum);
 
@@ -729,7 +899,7 @@ function nodoTarea(ctx, t, abierta) {
         if (a) dibujarRetrato(av, a);
         const cuerpo = document.createElement("div");
         const h = document.createElement("div"); h.className = "of-paso-head";
-        const nombre = document.createElement("strong"); nombre.textContent = a?.nombre || p.agente;
+        const nombre = document.createElement("strong"); nombre.textContent = (a?.nombre || p.agente) + (p.area && (t.areas || []).length > 1 ? ` · ${nombreArea(ctx, p.area)}` : "");
         const est2 = document.createElement("em"); est2.textContent = p.estado + (p.modelo ? " · " + nombreModelo(ctx, p.modelo) : "");
         h.append(nombre, est2);
         const tarea = document.createElement("span"); tarea.className = "of-paso-tarea"; tarea.textContent = p.tarea;
@@ -739,6 +909,12 @@ function nodoTarea(ctx, t, abierta) {
         ol.appendChild(li);
     });
     det.appendChild(ol);
+    if (t.estado === "por_aprobar" || t.detalle) {
+        const r = document.createElement("div"); r.className = "of-resumen";
+        const h = document.createElement("strong"); h.textContent = `Lo que se dijeron ${yE(nombreArea(ctx, t.desde), nombreArea(ctx, t.area))}`;
+        const p = document.createElement("p"); p.textContent = t.detalle || "";
+        r.append(h, p); det.appendChild(r);
+    }
     if (t.resumen) {
         const r = document.createElement("div"); r.className = "of-resumen";
         const h = document.createElement("strong"); h.textContent = "Resumen del jefe";
@@ -761,6 +937,10 @@ function abrirEditor(ctx, id) {
     $("ofaRol").value = a.rol || "";
     $("ofaPrompt").value = a.prompt || "";
     $("ofaCuando").value = a.cuando || "";
+    const selArea = $("ofaArea");
+    selArea.innerHTML = "";
+    areas(ctx).forEach(ar => { const o = document.createElement("option"); o.value = ar.id; o.textContent = ar.nombre; selArea.appendChild(o); });
+    selArea.value = id ? areaDe(ctx, a) : areas(ctx)[0].id;
     const asig = $("ofaAsignables");
     asig.innerHTML = "";
     ctx.agentes.filter(x => x.id !== id).forEach(x => {
@@ -801,6 +981,7 @@ async function guardarEditor(ctx) {
         await guardarAgente(ctx, id, {
             nombre, rol: $("ofaRol").value.trim() || "Agente", prompt: $("ofaPrompt").value.trim(),
             cuando: $("ofaCuando").value.trim(),
+            area: $("ofaArea").value || areas(ctx)[0].id,
             puedeAsignar: [...$("ofaAsignables").querySelectorAll("input:checked")].map(i => i.value),
             ...leerVestuario(ctx), esJefe, modelos,
             activo: $("ofaActivo").checked,
@@ -1027,6 +1208,67 @@ async function guardarFlujo(ctx) {
 
 /* ---------- Reglas de los agentes (Oficina/config.reglas) ---------- */
 // Si no se han editado, valen las de fábrica (REGLAS_OFICINA y REGLAS_DESARROLLADOR).
+/* ---------- Áreas: nombre, líder y color (Oficina/config.areas) ---------- */
+function abrirAreas(ctx) {
+    ctx.areasEdit = areas(ctx).map(x => ({ ...x }));
+    pintarAreas(ctx);
+    ctx.setMsg(ctx.$("ofarMsg"), "");
+    ctx.$("oficinaAreasDialog").showModal();
+}
+
+function pintarAreas(ctx) {
+    const ul = ctx.$("ofarLista");
+    ul.innerHTML = "";
+    ctx.areasEdit.forEach((ar, i) => {
+        const li = document.createElement("li"); li.className = "of-area-fila";
+        const ms = ar.id ? miembrosArea(ctx, ar.id) : [];
+        li.innerHTML = `<input type="color" aria-label="Color del área">
+            <label class="adm-field"><span>Nombre</span><input type="text" maxlength="30" required></label>
+            <label class="adm-field"><span>Líder</span><select></select></label>
+            <small class="of-area-miembros"></small>
+            <button type="button" class="adm-link of-peligro" aria-label="Quitar área">Quitar</button>`;
+        const [color, nombre] = li.querySelectorAll("input");
+        const sel = li.querySelector("select");
+        color.value = ar.color || "#94A3B8";
+        nombre.value = ar.nombre || "";
+        color.addEventListener("input", () => { ar.color = color.value; });
+        nombre.addEventListener("input", () => { ar.nombre = nombre.value; });
+        const opciones = ms.length ? ms : ctx.agentes;
+        sel.innerHTML = `<option value="">— Elige —</option>`;
+        opciones.forEach(a => { const o = document.createElement("option"); o.value = a.id; o.textContent = `${a.nombre} · ${a.rol}`; sel.appendChild(o); });
+        sel.value = opciones.some(a => a.id === ar.lider) ? ar.lider : (liderArea(ctx, ar.id)?.id || "");
+        ar.lider = sel.value;
+        sel.addEventListener("change", () => { ar.lider = sel.value; });
+        li.querySelector(".of-area-miembros").textContent = ms.length ? ms.map(a => a.nombre).join(", ") : "Sin agentes todavía: asígnalos desde la ficha de cada agente («Área»).";
+        const quitar = li.querySelector("button");
+        quitar.hidden = ctx.areasEdit.length <= 1;
+        quitar.addEventListener("click", () => {
+            if (ms.length && !confirm(`${ar.nombre} tiene ${ms.length} agente(s). Pasarán al área ${ctx.areasEdit.find(x => x !== ar)?.nombre}. ¿Quitar el área?`)) return;
+            ctx.areasEdit.splice(i, 1); pintarAreas(ctx);
+        });
+        ul.appendChild(li);
+    });
+}
+
+async function guardarAreas(ctx) {
+    const lista = ctx.areasEdit.map(a => ({ ...a, nombre: String(a.nombre || "").trim() }));
+    if (lista.some(a => !a.nombre)) { ctx.setMsg(ctx.$("ofarMsg"), "Cada área necesita un nombre.", "error"); return; }
+    const usados = new Set();
+    for (const a of lista) {
+        if (!a.id) a.id = slug(a.nombre) || "area";
+        while (usados.has(a.id)) a.id += "-2";
+        usados.add(a.id);
+    }
+    try {
+        // Los agentes de un área que se quitó pasan a la primera área.
+        const ids = new Set(lista.map(a => a.id));
+        for (const ag of ctx.agentes.filter(x => x.area && !ids.has(x.area))) await guardarAgente(ctx, ag.id, { area: lista[0].id });
+        await guardarConfig(ctx, { ...ctx.config, areas: lista });
+        ctx.$("oficinaAreasDialog").close();
+        refrescar(ctx);
+    } catch (err) { ctx.setMsg(ctx.$("ofarMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
+}
+
 function reglas(ctx) {
     const r = ctx.config.reglas || {};
     return { generales: (r.generales || "").trim() || REGLAS_OFICINA, desarrollador: (r.desarrollador || "").trim() || REGLAS_DESARROLLADOR };
@@ -1111,7 +1353,8 @@ function wireUI(ctx) {
     $("ofEquipoForm").addEventListener("submit", (e) => {
         e.preventDefault();
         const t = $("ofObjetivo").value; $("ofObjetivo").value = "";
-        asignarAlEquipo(ctx, t);
+        const area = $("ofAreasTarea")?.value || "";
+        asignarAlEquipo(ctx, t, area ? { areas: [area] } : {});
     });
     $("oficinaSeedBtn").addEventListener("click", () => crearEquipoBase(ctx));
     $("oficinaNuevoBtn").addEventListener("click", () => abrirEditor(ctx, null));
@@ -1136,7 +1379,13 @@ function wireUI(ctx) {
     $("ofhCancelar").addEventListener("click", () => $("oficinaHorarioDialog").close());
     $("oficinaNuevoBtn").hidden = !ctx.canEdit;
     $("oficinaConfigBtn").hidden = !ctx.canEdit;
-    $("ofEditarBtn").addEventListener("click", () => abrirEditor(ctx, ctx.seleccionado));
+    $("ofEditarBtn").addEventListener("click", () => ctx.grupoActual ? ctx.grupos.editarActual() : abrirEditor(ctx, ctx.seleccionado));
+    $("oficinaAreasBtn").addEventListener("click", () => abrirAreas(ctx));
+    $("oficinaAreasBtn").hidden = !ctx.canEdit;
+    $("ofarForm").addEventListener("submit", (e) => { e.preventDefault(); guardarAreas(ctx); });
+    $("ofarAgregar").addEventListener("click", () => { ctx.areasEdit.push({ id: "", nombre: "", lider: "", color: "#a78bfa" }); pintarAreas(ctx); });
+    $("ofarCerrar").addEventListener("click", () => $("oficinaAreasDialog").close());
+    $("ofarCancelar").addEventListener("click", () => $("oficinaAreasDialog").close());
 
     const dlgA = $("oficinaAgenteDialog");
     $("ofaForm").addEventListener("submit", (e) => { e.preventDefault(); guardarEditor(ctx); });
@@ -1162,6 +1411,14 @@ function wireUI(ctx) {
 function refrescar(ctx) {
     ctx.escena.sincronizar(ctx.agentes);
     pintarLista(ctx);
+    ctx.grupos?.pintar();
+    const sel = ctx.$("ofAreasTarea");
+    if (sel) {
+        const antes = sel.value;
+        sel.innerHTML = `<option value="">Todas las áreas</option>` + areas(ctx).filter(ar => miembrosArea(ctx, ar.id).length).map(ar => `<option value="${ar.id}"></option>`).join("");
+        [...sel.options].slice(1).forEach(o => { o.textContent = "Solo " + nombreArea(ctx, o.value); });
+        sel.value = [...sel.options].some(o => o.value === antes) ? antes : "";
+    }
     const cuenta = (e) => ctx.agentes.filter(a => (a.estado || "libre") === e).length;
     ctx.$("ofStatTotal").textContent = ctx.agentes.length;
     ctx.$("ofStatTrabajando").textContent = cuenta("trabajando");
@@ -1183,7 +1440,19 @@ function pintarEstado(el, estado) {
 function pintarLista(ctx) {
     const ul = ctx.$("ofLista");
     ul.innerHTML = "";
-    ctx.agentes.forEach(a => {
+    const porArea = areas(ctx).map(ar => [ar, ctx.agentes.filter(a => areaDe(ctx, a) === ar.id)]).filter(([, ms]) => ms.length);
+    porArea.forEach(([ar, ms]) => {
+        const h = document.createElement("li"); h.className = "of-lista-seccion";
+        h.style.setProperty("--c", ar.color || "#94A3B8");
+        const lider = liderArea(ctx, ar.id);
+        h.textContent = `${ar.nombre}${lider ? " · líder " + lider.nombre : ""}`;
+        ul.appendChild(h);
+        ms.forEach(a => pintarAgenteLista(ctx, ul, a));
+    });
+}
+
+function pintarAgenteLista(ctx, ul, a) {
+    {
         const li = document.createElement("li");
         const btn = document.createElement("button");
         btn.type = "button";
@@ -1202,7 +1471,7 @@ function pintarLista(ctx) {
         btn.addEventListener("click", () => abrirAgente(ctx, a.id));
         li.appendChild(btn);
         ul.appendChild(li);
-    });
+    }
 }
 
 function nombreModelo(ctx, id) {

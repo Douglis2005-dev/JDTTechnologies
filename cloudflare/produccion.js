@@ -17,7 +17,7 @@
  */
 import { chatConCadena } from "./oficina.js";
 import { firestore } from "./firestore.js";
-import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias } from "./desarrollo.js";
+import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias, revisarPruebasWeb } from "./desarrollo.js";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO_CONTENIDO}/main/`;
@@ -526,6 +526,8 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
     const fs = firestore(env);
     const resumen = { colgadas: [], agentesLiberados: 0 };
     const ahora = new Date();
+    // Cada 2 minutos: resultado de las pruebas SEO de la página (GitHub Actions en JDTTechnologies).
+    if (ahora.getUTCMinutes() % 2 === 0) resumen.web = await revisarPruebasWeb(env, fs).catch(err => ({ error: err.message }));
     // Cada minuto solo se lee Oficina/produccion; el vigilante completo corre cada 5 (cuida la cuota de lecturas).
     if (!vigilar) {
         const prod = (await fs.get("Oficina/produccion")) || {};

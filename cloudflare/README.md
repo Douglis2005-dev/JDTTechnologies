@@ -65,6 +65,25 @@ match /OficinaLecciones/{id} { allow read: if esAdmin(); allow write: if false; 
 
 Sin estas reglas la oficina abre en **modo local** (equipo de ejemplo, sin guardar nada).
 
+## Áreas, grupos y el área de IT (SEO)
+
+- **Áreas** (`Oficina/config.areas`, botón «Áreas»): cada una con nombre, color y líder. Cada agente elige su
+  área en su ficha. De fábrica: **Contenido** (Dana lidera) e **IT** (Andrés lidera, con Sara, la especialista SEO).
+- **Tareas de equipo**: van a todas las áreas (o a una, con el selector). El líder de cada área planea su parte,
+  cada agente trabaja con lo que entregaron antes (también la otra área) y el jefe general resume.
+- **Grupos** (pestaña «Grupos» del panel): uno por área y los que crees tú. Contesta el líder y llama a quien
+  haga falta; el desarrollador y la SEO crean sus tareas de verdad. Si el líder necesita algo de otra área se lo
+  pide en el grupo «Área ↔ Área» (lo ves) y, si implica trabajo, queda **por aprobar** en «Tareas del equipo».
+  Datos: `Oficina/chats` (lista de grupos) y `Agentes/grupo-<id>/mensajes` (no necesita reglas nuevas).
+- **SEO de la página** (`destino: "web"` en los cambios): Sara solo puede tocar lo que dice `seo-reglas.mjs`
+  (layout público, inicio, robots, sitemap y páginas de servicio `wwwroot/<slug>/index.html`), sin scripts en
+  línea, formularios, iframes ni Razor. El worker crea la rama `oficina/seo-<id>` por la API de GitHub;
+  `.github/workflows/oficina-seo.yml` (sin secretos) arma la página con `build.mjs` y audita title, description,
+  h1, canonical, JSON-LD, sitemap y robots; el worker lee el resultado cada 2 minutos. Al aprobar, el worker
+  revisa otra vez la rama y hace el merge a `main` (Cloudflare publica solo).
+  **Requisito:** el `GITHUB_TOKEN` del worker debe tener acceso a `JDTTechnologies` con *Contents* de lectura y
+  escritura y *Actions* de lectura (un token clásico con `repo` ya lo tiene).
+
 ## Producción autónoma (la oficina trabaja sola)
 
 Cada 3 horas, de 6 a. m. a 9 p. m. (cron en `wrangler.toml`), el equipo arma una propuesta de Reel + banner

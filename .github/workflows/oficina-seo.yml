@@ -1,0 +1,42 @@
+# Oficina de agentes · área de IT (SEO)
+#
+# El worker "jdt" crea la rama oficina/seo-<id> con el cambio que propuso el agente de SEO.
+# Este flujo NO tiene secretos ni permisos de escritura: solo prueba la rama.
+#   1) Las reglas y el script de prueba se toman de main (la rama no puede cambiarlos).
+#   2) Comprueba que solo cambió lo permitido (seo-reglas.mjs), arma la página con build.mjs
+#      y audita title, description, h1, canonical, JSON-LD, sitemap y robots.
+# El worker lee el resultado (y las anotaciones) por la API, y solo hace el merge a main
+# cuando el dueño lo aprueba en /admin → Oficina → Tareas del equipo.
+name: Oficina · prueba SEO
+
+on:
+  push:
+    branches: ["oficina/seo-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oficina-seo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Reglas y prueba desde main
+        run: |
+          mkdir -p /tmp/seo
+          git show origin/main:cloudflare/seo-reglas.mjs > /tmp/seo/seo-reglas.mjs
+          git show origin/main:cloudflare/probar-seo.mjs > /tmp/seo/probar-seo.mjs
+          git show origin/main:cloudflare/build.mjs > cloudflare/build.mjs
+      - name: Probar el cambio de SEO
+        run: node /tmp/seo/probar-seo.mjs origin/main

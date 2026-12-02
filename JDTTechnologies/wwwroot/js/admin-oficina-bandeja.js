@@ -365,10 +365,12 @@ const ESTADOS_CAMBIO = {
 };
 const ORIGEN_CAMBIO = { chat: "Le pediste al desarrollador en su chat", manual: "Pedido tuyo", rechazo: "Por un rechazo", error: "Falló un script", tendencias: "Tendencias de la semana" };
 const REPO_CONTENIDO = "https://github.com/Douglis2005-dev/jdt-contenido";
+const REPO_WEB = "https://github.com/Douglis2005-dev/JDTTechnologies";
+const repoDe = (c) => c.destino === "web" ? REPO_WEB : REPO_CONTENIDO;
 
 /** Una línea por cambio de código, para el estado real que ven los agentes en el chat. */
 export function lineasCambios(ctx, n = 6) {
-    return (ctx.cambios || []).slice(0, n).map(c => `- «${String(c.pedido || "").slice(0, 80)}» (${ORIGEN_CAMBIO[c.origen] || c.origen}): ${(ESTADOS_CAMBIO[c.estado]?.txt || c.estado || "").toLowerCase()}`);
+    return (ctx.cambios || []).slice(0, n).map(c => `- ${c.destino === "web" ? "[SEO de la página] " : ""}«${String(c.pedido || "").slice(0, 80)}» (${ORIGEN_CAMBIO[c.origen] || c.origen}): ${(ESTADOS_CAMBIO[c.estado]?.txt || c.estado || "").toLowerCase()}`);
 }
 
 const abierto = (c) => /en_curso|probando|listo|aplicando/.test(c.estado || "");
@@ -431,8 +433,10 @@ function tarjetaCambio(ctx, c, anidado = false) {
     const art = el(anidado ? "section" : "article", (anidado ? "of-cambio of-cambio-anidado " : "of-prop of-cambio ") + "of-prop-" + (c.estado || ""));
     const head = el("header", "of-prop-head");
     const titulos = el("div", "of-prop-titulos");
-    const quien = (ctx.agentes || []).find(a => a.id === "desarrollador" || /desarroll/i.test(a.rol || ""))?.nombre || "El desarrollador";
-    titulos.append(el("small", "", [anidado ? `${quien} · cambio de código` : ORIGEN_CAMBIO[c.origen] || c.origen, c.creadaEn && fecha(c.creadaEn)].filter(Boolean).join(" · ")),
+    const quien = c.destino === "web" ? ((ctx.agentes || []).find(a => a.id === "seo" || /\bseo\b/i.test(a.rol || ""))?.nombre || "SEO")
+        : (ctx.agentes || []).find(a => a.id === "desarrollador" || /desarroll/i.test(a.rol || ""))?.nombre || "El desarrollador";
+    const sello = c.destino === "web" ? "IT · SEO de la página" : "";
+    titulos.append(el("small", "", [sello, anidado ? `${quien} · cambio de código` : ORIGEN_CAMBIO[c.origen] || c.origen, c.creadaEn && fecha(c.creadaEn)].filter(Boolean).join(" · ")),
         el(anidado ? "h4" : "h3", "", anidado ? (c.origen === "error" ? "Arreglar el script que falló" : "Ajustar el código por tu rechazo") : String(c.pedido || "Cambio").slice(0, 160)));
     const lado = el("div", "of-prop-lado");
     lado.appendChild(el("span", "of-pill of-pill-" + est.clase, est.txt));
@@ -452,14 +456,14 @@ function tarjetaCambio(ctx, c, anidado = false) {
     } else if (c.muestraError && c.estado === "cambio_listo") {
         art.appendChild(el("p", "of-prop-nota", "No se pudo generar la muestra: " + String(c.muestraError).split("\n").filter(Boolean).slice(-2).join(" ")));
     }
-    if (c.prueba?.diff) art.appendChild(detallesDiff("Ver los cambios en el código", c.prueba.diff, c.estado === "cambio_listo"));
-    if (c.prueba?.salida) art.appendChild(detalles("Resultado de las pruebas", c.prueba.salida));
+    if (c.prueba?.diff) art.appendChild(detallesDiff(c.destino === "web" ? "Ver los cambios en la página" : "Ver los cambios en el código", c.prueba.diff, c.estado === "cambio_listo"));
+    if (c.prueba?.salida) art.appendChild(detalles(c.destino === "web" ? "Auditoría SEO de GitHub" : "Resultado de las pruebas", c.prueba.salida));
     if (c.estado === "cambio_error" && c.error) art.appendChild(detalles("Detalle del error", c.error, true));
     if (c.estado === "cambio_rechazado" && c.motivo) art.appendChild(el("p", "of-prop-nota", "Tu motivo: " + c.motivo));
 
     const acciones = el("footer", "of-prop-acciones");
-    if (c.rama && c.estado === "cambio_listo") acciones.appendChild(enlace("Comparar en GitHub", `${REPO_CONTENIDO}/compare/main...${c.rama}`));
-    if (c.estado === "cambio_aplicado" && c.commit) acciones.appendChild(enlace("Ver el commit en main", `${REPO_CONTENIDO}/commit/${c.commit}`));
+    if (c.rama && c.estado === "cambio_listo") acciones.appendChild(enlace("Comparar en GitHub", `${repoDe(c)}/compare/main...${c.rama}`));
+    if (c.estado === "cambio_aplicado" && c.commit) acciones.appendChild(enlace("Ver el commit en main", `${repoDe(c)}/commit/${c.commit}`));
     if (c.ejecucion) acciones.appendChild(enlace("Ver ejecución en GitHub", c.ejecucion));
     if (ctx.canEdit && c.estado === "cambio_listo") {
         const msg = el("p", "adm-msg");
@@ -469,7 +473,7 @@ function tarjetaCambio(ctx, c, anidado = false) {
         motivo.placeholder = "¿Qué no te gustó del cambio? El desarrollador lo tendrá en cuenta (opcional)";
         const confirmar = boton("Rechazar", "adm-btn adm-btn-ghost of-peligro");
         rechazo.append(motivo, confirmar);
-        const aprobar = boton("Aprobar y pasar a main", "adm-btn adm-btn-primary");
+        const aprobar = boton(c.destino === "web" ? "Aprobar y publicar en la página" : "Aprobar y pasar a main", "adm-btn adm-btn-primary");
         const rechazar = boton("Rechazar…", "adm-btn adm-btn-ghost");
         aprobar.addEventListener("click", async () => {
             aprobar.disabled = rechazar.disabled = true;
@@ -504,7 +508,7 @@ function botonesDueño(ctx, c, acciones, msg) {
     };
     if (/error|descartado|rechazado|mostrado/.test(c.estado || "")) {
         const b = boton(c.estado === "cambio_mostrado" ? "Generar otra" : "Reintentar", "adm-btn adm-btn-ghost");
-        b.addEventListener("click", () => llamar(b, "reintentar", c.tipoTarea === "muestra" ? "Pidiendo otra muestra a GitHub…" : "El desarrollador lo retoma en los próximos minutos…"));
+        b.addEventListener("click", () => llamar(b, "reintentar", c.tipoTarea === "muestra" ? "Pidiendo otra muestra a GitHub…" : c.destino === "web" ? "La especialista SEO lo retoma en los próximos minutos…" : "El desarrollador lo retoma en los próximos minutos…"));
         acciones.appendChild(b);
     }
     if (!/probando|aplicando/.test(c.estado || "")) {
@@ -520,8 +524,8 @@ function botonesDueño(ctx, c, acciones, msg) {
 export function grupoTarea(estado) {
     const e = String(estado || "");
     if (/error/.test(e)) return "error";
-    if (/listo|mostrado/.test(e)) return "revisar";
-    if (/aplicado|descartado|rechazado|terminada/.test(e)) return "terminadas";
+    if (/listo|mostrado|por_aprobar/.test(e)) return "revisar";
+    if (/aplicado|descartado|rechazad|terminada|aprobada/.test(e)) return "terminadas";
     return "activas";
 }
 export function pasaFiltroTarea(ctx, estado) {

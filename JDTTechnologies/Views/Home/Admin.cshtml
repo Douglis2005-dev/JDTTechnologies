@@ -177,6 +177,7 @@
                 <div class="adm-form-grid">
                     <label class="adm-field"><span>Nombre</span><input type="text" id="ofaNombre" required maxlength="24"></label>
                     <label class="adm-field"><span>Rol</span><input type="text" id="ofaRol" maxlength="60" placeholder="Guionista, investigador…"></label>
+                    <label class="adm-field"><span>Área</span><select id="ofaArea"></select><small class="adm-hint">Las áreas se crean en «Áreas». El líder contesta en el grupo del área.</small></label>
                     <label class="adm-field adm-field-full"><span>Instrucciones (prompt del sistema)</span><textarea id="ofaPrompt" rows="4" maxlength="4000"></textarea></label>
                     <label class="adm-field adm-field-full"><span>Cuándo asignarle trabajo</span><input type="text" id="ofaCuando" maxlength="300" placeholder="Lo que el jefe lee al repartir: «errores de los scripts y cambios de código»"><small class="adm-hint">El jefe lo usa para decidir a quién le toca cada parte de una tarea de equipo.</small></label>
                     <fieldset class="adm-field adm-field-full of-asignables"><legend>Puede asignar trabajo a</legend><div id="ofaAsignables"></div><small class="adm-hint">Si es el jefe, solo reparte las tareas de equipo entre los que marques. Sin marcar ninguno, puede usar a todos.</small></fieldset>
@@ -258,6 +259,44 @@
                     <button type="button" class="adm-btn adm-btn-ghost" id="offFabrica">Flujo de fábrica</button>
                     <button type="button" class="adm-btn adm-btn-ghost" id="offCancelar">Cancelar</button>
                     <button type="submit" class="adm-btn adm-btn-primary">Guardar flujo</button>
+                </div>
+            </form>
+        </dialog>
+
+        <!-- Modal: áreas de la oficina (Oficina/config.areas) -->
+        <dialog id="oficinaAreasDialog" class="adm-dialog adm-dialog-wide">
+            <form id="ofarForm" method="dialog">
+                <div class="adm-dialog-head">
+                    <h2>Áreas</h2>
+                    <button type="button" class="adm-close" id="ofarCerrar" aria-label="Cerrar">×</button>
+                </div>
+                <p class="adm-hint">Cada área tiene un líder: contesta cuando le escribes al grupo del área y planea su parte de las tareas de equipo. A qué área pertenece cada agente se elige en su ficha. Las tareas de equipo van a todas las áreas.</p>
+                <ul class="of-areas" id="ofarLista"></ul>
+                <button type="button" class="adm-btn adm-btn-ghost" id="ofarAgregar">+ Agregar área</button>
+                <p class="adm-msg" id="ofarMsg" role="alert"></p>
+                <div class="adm-dialog-actions">
+                    <button type="button" class="adm-btn adm-btn-ghost" id="ofarCancelar">Cancelar</button>
+                    <button type="submit" class="adm-btn adm-btn-primary">Guardar áreas</button>
+                </div>
+            </form>
+        </dialog>
+
+        <!-- Modal: grupo de chat (Oficina/chats) -->
+        <dialog id="oficinaGrupoDialog" class="adm-dialog">
+            <form id="ofgForm" method="dialog">
+                <div class="adm-dialog-head">
+                    <h2 id="ofgTitulo">Nuevo grupo</h2>
+                    <button type="button" class="adm-close" id="ofgCerrar" aria-label="Cerrar">×</button>
+                </div>
+                <label class="adm-field"><span>Nombre</span><input type="text" id="ofgNombre" maxlength="40" placeholder="Lanzamiento, Clientes, Web…" required></label>
+                <fieldset class="adm-field of-asignables"><legend>Áreas completas</legend><div id="ofgAreas"></div></fieldset>
+                <fieldset class="adm-field of-asignables"><legend>Agentes sueltos</legend><div id="ofgAgentes"></div></fieldset>
+                <p class="adm-hint">Contesta el líder de la primera área del grupo (o el jefe); él llama a los demás cuando hace falta.</p>
+                <p class="adm-msg" id="ofgMsg" role="alert"></p>
+                <div class="adm-dialog-actions">
+                    <button type="button" class="adm-btn adm-btn-ghost of-peligro" id="ofgBorrar" hidden>Borrar grupo</button>
+                    <button type="button" class="adm-btn adm-btn-ghost" id="ofgCancelar">Cancelar</button>
+                    <button type="submit" class="adm-btn adm-btn-primary">Guardar grupo</button>
                 </div>
             </form>
         </dialog>
@@ -662,6 +701,7 @@
                         <button type="button" class="adm-btn adm-btn-ghost" id="oficinaHorarioBtn" data-perm="oficina_editar">Horario</button>
                         <button type="button" class="adm-btn adm-btn-ghost" id="oficinaFlujoBtn" data-perm="oficina_editar">Flujo</button>
                         <button type="button" class="adm-btn adm-btn-ghost" id="oficinaReglasBtn" data-perm="oficina_editar">Reglas</button>
+                        <button type="button" class="adm-btn adm-btn-ghost" id="oficinaAreasBtn" data-perm="oficina_editar">Áreas</button>
                         <button type="button" class="adm-btn adm-btn-ghost" id="oficinaConfigBtn" data-perm="oficina_editar">Modelos</button>
                         <button type="button" class="adm-btn adm-btn-ghost" id="oficinaNuevoBtn" data-perm="oficina_editar">Nuevo agente</button>
                         <button type="button" class="adm-btn adm-btn-primary" id="oficinaSeedBtn" hidden>Crear equipo base</button>
@@ -687,14 +727,23 @@
                         <form class="of-equipo" id="ofEquipoForm">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.4 5.5L20 8l-4.3 3.9L17 18l-5-3-5 3 1.3-6.1L4 8l5.6-.5z" /></svg>
                             <input type="text" id="ofObjetivo" maxlength="400" placeholder="Dale un objetivo al equipo: «Prepara el Reel y el banner de mañana sobre inventarios»" required>
+                            <select id="ofAreasTarea" aria-label="Áreas de la tarea"><option value="">Todas las áreas</option></select>
                             <button type="submit" class="adm-btn adm-btn-primary" id="ofAsignarBtn">Asignar</button>
                         </form>
                     </section>
 
                     <aside class="of-panel">
                         <div id="ofListaWrap">
-                            <div class="of-panel-top"><h2>Equipo</h2><small>Toca a alguien para hablarle</small></div>
+                            <div class="of-panel-top"><h2>Chats</h2><small>Háblale a alguien o a un área</small></div>
+                            <div class="of-tabs" role="tablist" aria-label="Tipo de chat">
+                                <button type="button" role="tab" class="is-on" aria-selected="true" data-of-tab="personas">Personas</button>
+                                <button type="button" role="tab" aria-selected="false" data-of-tab="grupos">Grupos</button>
+                            </div>
                             <ul class="of-lista" id="ofLista"></ul>
+                            <div id="ofGruposWrap" hidden>
+                                <ul class="of-lista" id="ofGrupos"></ul>
+                                <button type="button" class="adm-btn adm-btn-ghost of-nuevo-grupo" id="ofNuevoGrupoBtn" data-perm="oficina_editar">+ Nuevo grupo</button>
+                            </div>
                         </div>
                         <div id="ofChat" class="of-chat" hidden>
                             <div class="of-chat-head">

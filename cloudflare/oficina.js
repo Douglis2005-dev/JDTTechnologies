@@ -68,11 +68,11 @@ export async function manejarOficina(request, env, prefijo = "") {
                 return responder(await rechazar(env, id, String(body.motivo || ""), usuario.email));
             }
 
-            // Agente desarrollador: pedir, aprobar o rechazar cambios de código de jdt-contenido
+            // Cambios de código: jdt-contenido (desarrollador) o la página (SEO, destino "web"); pedir, aprobar, rechazar…
             if (ruta === "/cambios" && request.method === "POST") {
                 const body = await request.json().catch(() => ({}));
                 if (body.tipo === "muestra") return responder(await pedirMuestra(env, { pedido: body.pedido, voz: body.voz, propuestaId: body.propuestaId, quien: usuario.email }));
-                return responder(await pedirCambio(env, { pedido: body.pedido, origen: body.origen === "chat" ? "chat" : "manual", contexto: body.contexto, quien: usuario.email }));
+                return responder(await pedirCambio(env, { pedido: body.pedido, origen: body.origen === "chat" ? "chat" : "manual", contexto: body.contexto, quien: usuario.email, destino: body.destino === "web" ? "web" : "contenido" }));
             }
             const cambio = ruta.match(/^\/cambios\/([A-Za-z0-9_-]+)\/(aprobar|rechazar|reintentar|borrar)$/);
             if (cambio && request.method === "POST") {
