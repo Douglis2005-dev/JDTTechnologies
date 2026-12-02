@@ -22,7 +22,7 @@ import {
     onSnapshot, query, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { crearEscena, dibujarRetrato, VESTUARIO } from "./admin-oficina-escena.js";
-import { iniciarBandeja, resumenBandeja, api, lineasCambios } from "./admin-oficina-bandeja.js";
+import { iniciarBandeja, resumenBandeja, api, lineasCambios, pasaFiltroTarea } from "./admin-oficina-bandeja.js";
 
 const COL_AGENTES = "Agentes";
 const COL_TAREAS = "OficinaTareas";
@@ -105,6 +105,7 @@ export async function initOficinaModule({ db, currentUser, $, setMsg, withTimeou
     wireUI(ctx);
     await cargarConfig(ctx);
     escucharAgentes(ctx);
+    iniciarFiltroTareas(ctx);
     cargarTareas(ctx);
     ctx.bandeja = iniciarBandeja(ctx);
 
@@ -609,12 +610,69 @@ async function cargarTareas(ctx) {
     const lista = ctx.$("ofTareas");
     if (!lista || ctx.local) return;
     try {
-        const snap = await ctx.withTimeout(getDocs(query(collection(ctx.db, COL_TAREAS), orderBy("creadoEn", "desc"), limit(8))));
-        lista.innerHTML = "";
-        ctx.tareas = snap.docs.map(d => d.data());   // el chat las usa en estadoReal()
-        snap.docs.forEach(d => lista.appendChild(nodoTarea(ctx, d.data(), false)));
-        ctx.$("ofTareasVacio").hidden = snap.size > 0 || (ctx.cambiosTarea || []).length > 0;
+        const snap = await ctx.withTimeout(getDocs(query(collection(ctx.db, COL_TAREAS), orderBy("creadoEn", "desc"), limit(20))));
+        ctx.tareas = snap.docs.map(d => ({ ...d.data(), id: d.id }));   // el chat las usa en estadoReal()
+        pintarTareas(ctx);
     } catch (err) { console.warn("[oficina] tareas:", err.code || err.message); }
+}
+
+/** Pinta las tareas de equipo según el filtro (los cambios de código los pinta la bandeja con el mismo filtro). */
+function pintarTareas(ctx) {
+    const lista = ctx.$("ofTareas");
+    lista.innerHTML = "";
+    const visibles = (ctx.tareas || []).filter(t => pasaFiltroTarea(ctx, t.estado));
+    visibles.forEach(t => lista.appendChild(nodoTarea(ctx, t, false)));
+    ctx.tareasVisibles = visibles.length;
+    ctx.actualizarVacioTareas();
+}
+const VACIO_TAREAS = {
+    activas: "No hay tareas en curso. Escribe un objetivo arriba y el jefe lo reparte, o pídele un cambio al desarrollador en su chat.",
+    revisar: "No hay cambios esperando tu revisión.", terminadas: "Todavía no hay tareas terminadas.",
+    error: "Ninguna tarea quedó con error.", todas: "Aún no hay tareas. Escribe un objetivo arriba y el jefe lo reparte, o pídele un cambio al desarrollador en su chat."
+};
+function iniciarFiltroTareas(ctx) {
+    ctx.filtroTareas = "activas";
+    ctx.actualizarVacioTareas = () => {
+        const vacio = ctx.$("ofTareasVacio");
+        vacio.textContent = VACIO_TAREAS[ctx.filtroTareas] || VACIO_TAREAS.todas;
+        vacio.hidden = (ctx.tareasVisibles || 0) + (ctx.cambiosVisibles || 0) > 0;
+    };
+    document.querySelectorAll("[data-of-tfiltro]").forEach(b => b.addEventListener("click", () => {
+        ctx.filtroTareas = b.dataset.ofTfiltro;
+        document.querySelectorAll("[data-of-tfiltro]").forEach(x => x.classList.toggle("is-on", x === b));
+        pintarTareas(ctx);
+        ctx.repintarCambios?.();
+    }));
+}
+
+/** Reintentar (mismo objetivo, tarea nueva) y eliminar una tarea de equipo. */
+function botonesTarea(ctx, t) {
+    if (!ctx.canEdit || ctx.local || !t.id) return null;
+    const pie = document.createElement("footer"); pie.className = "of-prop-acciones";
+    const msg = document.createElement("p"); msg.className = "adm-msg";
+    if (t.estado !== "planeando" && t.estado !== "en curso") {
+        const r = document.createElement("button"); r.type = "button"; r.className = "adm-btn adm-btn-ghost"; r.textContent = "Reintentar";
+        r.addEventListener("click", (e) => {
+            e.preventDefault();
+            if (ctx.ocupado) { ctx.setMsg(msg, "El equipo está en otra tarea; espera a que termine.", "error"); return; }
+            asignarAlEquipo(ctx, t.objetivo);
+        });
+        pie.appendChild(r);
+    }
+    const b = document.createElement("button"); b.type = "button"; b.className = "adm-btn adm-btn-ghost of-peligro"; b.textContent = "Eliminar";
+    b.addEventListener("click", async (e) => {
+        e.preventDefault();
+        if (!confirm("¿Eliminar esta tarea de equipo y su historial?")) return;
+        b.disabled = true;
+        try {
+            await deleteDoc(doc(ctx.db, COL_TAREAS, t.id));
+            ctx.tareas = (ctx.tareas || []).filter(x => x.id !== t.id);
+            pintarTareas(ctx);
+        } catch (err) { ctx.setMsg(msg, "No se pudo eliminar: " + (err.code || err.message), "error"); b.disabled = false; }
+    });
+    pie.appendChild(b);
+    const caja = document.createElement("div"); caja.append(pie, msg);
+    return caja;
 }
 
 function nodoTarea(ctx, t, abierta) {
@@ -677,6 +735,7 @@ function nodoTarea(ctx, t, abierta) {
         const p = document.createElement("p"); p.textContent = t.resumen;
         r.append(h, p); det.appendChild(r);
     }
+    if (!abierta) { const acc = botonesTarea(ctx, t); if (acc) det.appendChild(acc); }
     return det;
 }
 

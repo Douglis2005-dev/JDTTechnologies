@@ -80,6 +80,11 @@ export function firestore(env) {
             const mask = Object.keys(datos).map(k => "updateMask.fieldPaths=" + encodeURIComponent("`" + k.replace(/`/g, "\\`") + "`")).join("&");
             await pedir(`${base}/${ruta}?${mask}`, { method: "PATCH", body: JSON.stringify({ fields: aCampos(datos) }) });
         },
+        /** Borra un documento (si no existe, no pasa nada). */
+        async borrar(ruta) {
+            const r = await fetch(`${base}/${ruta}`, { method: "DELETE", headers: { Authorization: "Bearer " + await token() } });
+            if (!r.ok && r.status !== 404) throw new Error(`Firestore ${r.status}: no se pudo borrar ${ruta}`);
+        },
         /** Varias actualizaciones en una sola petición: [{ ruta, datos }] */
         async lote(cambios) {
             if (!cambios.length) return;

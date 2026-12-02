@@ -743,6 +743,13 @@
 
                 <section class="of-tablero">
                     <div class="of-panel-top"><h2>Tareas del equipo <span class="of-contador" id="ofCambiosPend" hidden>0</span></h2><small>Lo que el jefe repartió, lo que le pediste al desarrollador en su chat y lo que entregó cada uno</small></div>
+                    <div class="of-filtros of-filtros-tareas" role="group" aria-label="Filtrar tareas">
+                        <button type="button" class="is-on" data-of-tfiltro="activas">Activas</button>
+                        <button type="button" data-of-tfiltro="revisar">Por revisar</button>
+                        <button type="button" data-of-tfiltro="terminadas">Terminadas</button>
+                        <button type="button" data-of-tfiltro="error">Con error</button>
+                        <button type="button" data-of-tfiltro="todas">Todas</button>
+                    </div>
                     <div id="ofTareaActiva" hidden></div>
                     <div class="of-props" id="ofCambios"></div>
                     <div id="ofTareas"></div>

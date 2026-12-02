@@ -396,9 +396,12 @@ function pintarCambios(ctx) {
     const ids = new Set((ctx.propuestas || []).map(p => p.id));
     const lista = (ctx.cambios || []).filter(c => !c.propuestaId || !ids.has(c.propuestaId));
     ctx.cambiosTarea = lista;
+    ctx.repintarCambios = () => pintarCambios(ctx);
     cont.innerHTML = "";
-    lista.slice(0, 10).forEach(c => cont.appendChild(tarjetaCambio(ctx, c)));
-    if (lista.length) ctx.$("ofTareasVacio").hidden = true;
+    const visibles = lista.filter(c => pasaFiltroTarea(ctx, c.estado));
+    visibles.slice(0, 15).forEach(c => cont.appendChild(tarjetaCambio(ctx, c)));
+    ctx.cambiosVisibles = visibles.length;
+    ctx.actualizarVacioTareas?.();
     const pend = lista.filter(c => c.estado === "cambio_listo").length;
     ctx.$("ofCambiosPend").textContent = pend;
     ctx.$("ofCambiosPend").hidden = pend === 0;
@@ -456,11 +459,49 @@ function tarjetaCambio(ctx, c, anidado = false) {
             catch (err) { ctx.setMsg(msg, "No se pudo rechazar: " + err.message, "error"); confirmar.disabled = false; }
         });
         acciones.append(aprobar, rechazar);
+        botonesDueño(ctx, c, acciones, msg);
         art.append(acciones, rechazo, msg);
         return art;
     }
-    if (acciones.children.length) art.appendChild(acciones);
+    const msg = el("p", "adm-msg");
+    botonesDueño(ctx, c, acciones, msg);
+    if (acciones.children.length) art.append(acciones, msg);
     return art;
+}
+
+/** Reintentar (si quedó en error, descartado o rechazado) y eliminar (si GitHub no está trabajando en él). */
+function botonesDueño(ctx, c, acciones, msg) {
+    if (!ctx.canEdit) return;
+    const llamar = async (b, ruta, aviso) => {
+        b.disabled = true; ctx.setMsg(msg, aviso);
+        try { await api(ctx, `/cambios/${c.id}/${ruta}`); ctx.setMsg(msg, ""); }
+        catch (err) { ctx.setMsg(msg, "No se pudo: " + err.message, "error"); b.disabled = false; }
+    };
+    if (/error|descartado|rechazado/.test(c.estado || "")) {
+        const b = boton("Reintentar", "adm-btn adm-btn-ghost");
+        b.addEventListener("click", () => llamar(b, "reintentar", "El desarrollador lo retoma en los próximos minutos…"));
+        acciones.appendChild(b);
+    }
+    if (!/probando|aplicando/.test(c.estado || "")) {
+        const b = boton("Eliminar", "adm-btn adm-btn-ghost of-peligro");
+        b.addEventListener("click", () => {
+            if (confirm("¿Eliminar este cambio de código? Se borra su historial" + (c.rama && c.estado !== "cambio_aplicado" ? " y su rama en GitHub" : "") + (c.estado === "cambio_aplicado" ? " (lo que ya está en main se queda)" : "") + ".")) llamar(b, "borrar", "Eliminando…");
+        });
+        acciones.appendChild(b);
+    }
+}
+
+/** Filtro de «Tareas del equipo»: activas (incluye las que esperan tu revisión), por revisar, terminadas, con error. */
+export function grupoTarea(estado) {
+    const e = String(estado || "");
+    if (/error/.test(e)) return "error";
+    if (/listo/.test(e)) return "revisar";
+    if (/aplicado|descartado|rechazado|terminada/.test(e)) return "terminadas";
+    return "activas";
+}
+export function pasaFiltroTarea(ctx, estado) {
+    const f = ctx.filtroTareas || "activas", g = grupoTarea(estado);
+    return f === "todas" || f === g || (f === "activas" && g === "revisar");
 }
 
 /** Diff con las líneas agregadas y quitadas en color. */

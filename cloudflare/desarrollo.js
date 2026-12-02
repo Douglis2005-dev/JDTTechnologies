@@ -90,6 +90,37 @@ export async function aprobarCambio(env, id, quien) {
     return { estado: "cambio_aplicando" };
 }
 
+/** El dueño pide reintentar: el mismo pedido vuelve a empezar desde el análisis (se descarta lo anterior). */
+export async function reintentarCambio(env, id, quien) {
+    const fs = firestore(env);
+    const c = await fs.get(`Propuestas/${id}`);
+    if (!c || c.clase !== "cambio") throw conEstado("El cambio no existe", 404);
+    if (/en_curso|probando|aplicando/.test(c.estado)) throw conEstado("El desarrollador ya está trabajando en este cambio", 409);
+    if (c.estado === "cambio_aplicado") throw conEstado("Este cambio ya está aplicado en main", 409);
+    if (c.rama) await despachar(env, "oficina-cambio-aplicar", { id, modo: "borrar", rama: c.rama }).catch(() => {});
+    const ahora = new Date();
+    const progreso = [...(c.progreso || []), { rol: "dueño", agente: "Tú", paso: "Pidió reintentar", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: "Se empieza de nuevo desde el análisis." }];
+    await fs.set(`Propuestas/${id}`, {
+        estado: "cambio_en_curso", etapa: "analizar", vueltas: 0, fallosEtapa: 0, ultimoError: "", error: "", razon: "", cambios: [], archivos: [],
+        plan: "", mapa: "", rama: "", prueba: null, ejecucion: "", reintentadoPor: quien, reintentos: (c.reintentos || 0) + 1, progreso, actualizadaEn: ahora
+    });
+    return { estado: "cambio_en_curso" };
+}
+
+/** El dueño borra un cambio (y su rama, si la tiene). No se puede mientras GitHub trabaja en él. */
+export async function borrarCambio(env, id) {
+    const fs = firestore(env);
+    const c = await fs.get(`Propuestas/${id}`);
+    if (!c) return { borrado: true };
+    if (c.clase !== "cambio") throw conEstado("Eso no es un cambio de código", 400);
+    if (/probando|aplicando/.test(c.estado)) throw conEstado("GitHub está trabajando en este cambio; espera a que termine", 409);
+    if (c.rama && c.estado !== "cambio_aplicado") await despachar(env, "oficina-cambio-aplicar", { id, modo: "borrar", rama: c.rama }).catch(() => {});
+    const d = (await fs.get("Oficina/desarrollo")) || {};
+    if (d.enCurso === id) await fs.set("Oficina/desarrollo", { enCurso: "", paso: null });
+    await fs.borrar(`Propuestas/${id}`);
+    return { borrado: true };
+}
+
 export async function rechazarCambio(env, id, motivo, quien) {
     const fs = firestore(env);
     const c = await fs.get(`Propuestas/${id}`);

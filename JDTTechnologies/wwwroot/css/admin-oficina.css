@@ -351,3 +351,6 @@
 
 .of-asignables > div { display: flex; flex-wrap: wrap; gap: .35rem .9rem; margin: .3rem 0; }
 .of-asignables label { display: inline-flex; align-items: center; gap: .35rem; font-size: .9rem; }
+
+.of-filtros-tareas { margin: .25rem 0 .85rem; flex-wrap: wrap; }
+.of-tarea .of-prop-acciones { margin-top: .6rem; }

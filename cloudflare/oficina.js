@@ -18,7 +18,7 @@
  */
 
 import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion } from "./produccion.js";
-import { pedirCambio, aprobarCambio, rechazarCambio, cambioProbado, cambioAplicado } from "./desarrollo.js";
+import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, cambioProbado, cambioAplicado } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
 
 const PROVEEDORES = {
@@ -73,10 +73,12 @@ export async function manejarOficina(request, env, prefijo = "") {
                 const body = await request.json().catch(() => ({}));
                 return responder(await pedirCambio(env, { pedido: body.pedido, origen: body.origen === "chat" ? "chat" : "manual", contexto: body.contexto, quien: usuario.email }));
             }
-            const cambio = ruta.match(/^\/cambios\/([A-Za-z0-9_-]+)\/(aprobar|rechazar)$/);
+            const cambio = ruta.match(/^\/cambios\/([A-Za-z0-9_-]+)\/(aprobar|rechazar|reintentar|borrar)$/);
             if (cambio && request.method === "POST") {
                 const [, id, que] = cambio;
                 if (que === "aprobar") return responder(await aprobarCambio(env, id, usuario.email));
+                if (que === "reintentar") return responder(await reintentarCambio(env, id, usuario.email));
+                if (que === "borrar") return responder(await borrarCambio(env, id));
                 const body = await request.json().catch(() => ({}));
                 return responder(await rechazarCambio(env, id, String(body.motivo || ""), usuario.email));
             }
