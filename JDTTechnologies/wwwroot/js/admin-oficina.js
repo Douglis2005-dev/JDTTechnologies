@@ -428,7 +428,7 @@ async function seguirPedido(ctx, body) {
     for (let vueltas = 0; r.estado === "pendiente" && vueltas < 40; vueltas++) {
         if (r.ocupado) await new Promise(res => setTimeout(res, 15000));
         try { r = { ...r, ...await api(ctx, `/pedidos/${r.id}/seguir`, {}) }; }
-        catch { return r; }   // sin red o página en segundo plano: lo termina el worker
+        catch (err) { return { ...r, aviso: err.message }; }   // sin red o el worker se cortó: lo retoma el cron
     }
     return r;
 }
@@ -440,16 +440,21 @@ async function enviarMensaje(ctx, texto) {
     if (ctx.local || !ctx.enrutadorOk) return enviarDemo(ctx, a, texto);
     ctx.escribiendo = a.id;
     ctx.$("ofEnviar").disabled = true;
+    let aviso = "";
     try {
         await addDoc(collection(ctx.db, COL_AGENTES, a.id, "mensajes"), { de: "usuario", texto, autor: ctx.currentUser?.email || "", creadoEn: serverTimestamp() });
         ctx.repintarChat?.();
-        await seguirPedido(ctx, { tipo: "chat", agente: a.id });
+        const r = await seguirPedido(ctx, { tipo: "chat", agente: a.id });
+        if (r?.aviso) aviso = `La oficina no alcanzó a responder (${r.aviso}). Lo retoma sola en el próximo minuto.`;
+        else if (r?.estado === "error" && r.error) aviso = "No se pudo responder: " + r.error;
     } catch (err) {
-        pintarMensaje(ctx, ctx.$("ofMensajes"), "sistema", "No pude enviarlo: " + err.message);
+        aviso = "No pude enviarlo: " + err.message;
     } finally {
         ctx.escribiendo = null;
         ctx.repintarChat?.();
         ctx.$("ofEnviar").disabled = false;
+        // Va después de repintar: antes el repintado borraba el error y el chat quedaba en silencio.
+        if (aviso) pintarMensaje(ctx, ctx.$("ofMensajes"), "sistema", aviso);
     }
 }
 

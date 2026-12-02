@@ -53,17 +53,21 @@ export function firestore(env) {
             return d ? { id: d.name.split("/").pop(), ...desdeCampos(d.fields || {}) } : null;
         },
         /** Lista una colección (hasta 300 docs). */
-        async list(coleccion, { orden, limite = 300 } = {}) {
+        async list(coleccion, { orden, limite = 300, campos = null } = {}) {
             const q = new URLSearchParams({ pageSize: String(limite) });
             if (orden) q.set("orderBy", orden);
+            // Solo los campos pedidos: las propuestas traen progreso, trazas y guiones enteros, y leerlos completos
+            // gasta el poco CPU del plan gratis del worker (los chats se cortaban sin responder).
+            for (const c of campos || []) q.append("mask.fieldPaths", c);
             const d = await pedir(`${base}/${coleccion}?${q}`);
             return (d?.documents || []).map(x => ({ id: x.name.split("/").pop(), ...desdeCampos(x.fields || {}) }));
         },
         /** Consulta simple: campo == valor. */
-        async where(coleccion, campo, valor, limite = 50) {
+        async where(coleccion, campo, valor, limite = 50, campos = null) {
             const d = await pedir(`${base}:runQuery`, {
                 method: "POST",
                 body: JSON.stringify({ structuredQuery: {
+                    ...(campos?.length ? { select: { fields: campos.map(fieldPath => ({ fieldPath })) } } : {}),
                     from: [{ collectionId: coleccion }],
                     where: { fieldFilter: { field: { fieldPath: campo }, op: "EQUAL", value: aValor(valor) } },
                     limit: limite

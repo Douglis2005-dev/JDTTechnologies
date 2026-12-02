@@ -78,19 +78,28 @@ export async function avanzarPedido(env, id, fs = firestore(env)) {
     if (!p) throw conEstado("El pedido no existe", 404);
     if (p.estado !== "pendiente") return { id, estado: p.estado };
     if (p.tomadoEn && minutosDesde(p.tomadoEn) < BLOQUEO_MIN) return { id, estado: "pendiente", fase: p.fase, ocupado: true };
-    await fs.set(`${COL}/${id}`, { tomadoEn: new Date() });
+    // Un pedido que se tomó varias veces sin terminar es uno que tumba al worker (CPU, límite de peticiones):
+    // se cierra con aviso en vez de reintentarlo para siempre y tapar la cola de todos los chats.
+    const tomas = (p.tomas || 0) + 1;
+    if (tomas > MAX_TOMAS) {
+        const msg = `El pedido se cortó ${MAX_TOMAS} veces sin terminar (el worker se quedó sin tiempo o sin peticiones). Escríbele de nuevo.`;
+        await fs.set(`${COL}/${id}`, { estado: "error", ultimoError: msg, tomadoEn: null, actualizadoEn: new Date() });
+        await fallo(fs, await cargarOficina(fs), p, msg).catch(() => {});
+        return { id, estado: "error", error: msg };
+    }
+    await fs.set(`${COL}/${id}`, { tomadoEn: new Date(), tomas });
     const of = await cargarOficina(fs);
     try {
         const r = await FASES[p.tipo](env, fs, of, p);
         const fin = !r?.siguiente;
-        await fs.set(`${COL}/${id}`, { ...(r?.datos || {}), fase: fin ? "fin" : r.siguiente, estado: fin ? "hecho" : "pendiente", tomadoEn: null, intentos: 0, actualizadoEn: new Date() });
+        await fs.set(`${COL}/${id}`, { ...(r?.datos || {}), fase: fin ? "fin" : r.siguiente, estado: fin ? "hecho" : "pendiente", tomadoEn: null, intentos: 0, tomas: 0, actualizadoEn: new Date() });
         if (fin) await avisoFinal(env, fs, of, p);
         return { id, estado: fin ? "hecho" : "pendiente", fase: fin ? "fin" : r.siguiente };
     } catch (err) {
         const intentos = (p.intentos || 0) + 1;
         const msg = String(err.message || err);
         if (intentos < MAX_INTENTOS) {
-            await fs.set(`${COL}/${id}`, { intentos, ultimoError: msg.slice(0, 800), tomadoEn: null, actualizadoEn: new Date() });
+            await fs.set(`${COL}/${id}`, { intentos, tomas: 0, ultimoError: msg.slice(0, 800), tomadoEn: null, actualizadoEn: new Date() });
             return { id, estado: "pendiente", fase: p.fase, reintento: intentos, error: msg.slice(0, 300) };
         }
         await fs.set(`${COL}/${id}`, { estado: "error", ultimoError: msg.slice(0, 800), tomadoEn: null, actualizadoEn: new Date() });
@@ -112,12 +121,16 @@ export async function atenderPedidos(env, fs = firestore(env)) {
 /* ============================================
    La oficina tal como está (para prompts y decisiones)
    ============================================ */
+// Lo único que el chat usa de cada propuesta o cambio (estadoReal, erroresRecientes).
+const CAMPOS_PROPUESTA = ["clase", "estado", "tema.titulo", "nota", "creadaEn", "error", "errores", "pedido", "destino", "propuestaId"];
+const MAX_TOMAS = 4;   // veces que un pedido se puede tomar sin terminar (el worker se cortó) antes de darlo por fallido
+
 async function cargarOficina(fs) {
     const [agentes, config, docs, tareas, prod, chats] = await Promise.all([
         fs.list("Agentes").catch(() => []),
         fs.get("Oficina/config").then(c => c || {}).catch(() => ({})),
-        fs.list("Propuestas", { orden: "creadaEn desc", limite: 15 }).catch(() => []),
-        fs.list("OficinaTareas", { orden: "creadoEn desc", limite: 6 }).catch(() => []),
+        fs.list("Propuestas", { orden: "creadaEn desc", limite: 15, campos: CAMPOS_PROPUESTA }).catch(() => []),
+        fs.list("OficinaTareas", { orden: "creadoEn desc", limite: 6, campos: ["objetivo", "estado", "plan"] }).catch(() => []),
         fs.get("Oficina/produccion").then(c => c || {}).catch(() => ({})),
         fs.get("Oficina/chats").then(c => c || {}).catch(() => ({}))
     ]);

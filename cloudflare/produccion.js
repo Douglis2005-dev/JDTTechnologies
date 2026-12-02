@@ -576,7 +576,8 @@ export async function revisarFallosSinIT(env, fs) {
     const caidas = (await fs.where("Propuestas", "estado", "error_previa", 20).catch(() => []))
         .filter(p => p.clase !== "cambio" && esErrorDeCodigo(p.error) && minutosDesde(p.actualizadaEn) < 7 * 24 * 60);
     if (!caidas.length) return [];
-    const cambios = (await fs.where("Propuestas", "clase", "cambio", 60).catch(() => []));
+    // Sin diffs ni progreso: solo lo necesario para ligar el error con su arreglo (los cambios pesan decenas de KB).
+    const cambios = (await fs.where("Propuestas", "clase", "cambio", 60, ["clase", "estado", "firma", "propuestaId", "propuestas", "aplicadoEn", "resumen", "razon", "pedido", "commit"]).catch(() => []));
     const abiertos = cambios.filter(c => /en_curso|probando|listo|aplicando/.test(c.estado || ""));
     const hechos = [];
     for (const p of caidas) {
