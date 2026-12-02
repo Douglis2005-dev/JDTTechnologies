@@ -551,7 +551,9 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
             resumen.produccion = await producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` });
         } else resumen.horario = await tocaHorario(env, fs, prod);
         // El desarrollador solo trabaja cuando el contenido no gastó el turno (límite de peticiones por invocación).
-        const ocupado = resumen.etapa || resumen.produccion || resumen.horario?.resultado;
+        // Si la producción solo está esperando su turno (candado de etapa) no gastó peticiones: el desarrollador y la SEO sí pueden trabajar.
+        const etapaCorrio = resumen.etapa && !resumen.etapa.nada && !resumen.etapa.ocupado;
+        const ocupado = etapaCorrio || resumen.produccion || resumen.horario?.resultado;
         if (!ocupado) {
             resumen.tendencias = await revisarTendencias(env, fs).catch(err => ({ error: err.message }));
             resumen.desarrollo = await avanzarDesarrollo(env, fs).catch(err => ({ error: err.message }));

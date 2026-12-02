@@ -184,7 +184,7 @@ export async function reintentarCambio(env, id, quien) {
     const ahora = new Date();
     const progreso = [...(c.progreso || []), { rol: "dueño", agente: "Tú", paso: "Pidió reintentar", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: "Se empieza de nuevo desde el análisis." }];
     await fs.set(`Propuestas/${id}`, {
-        estado: "cambio_en_curso", etapa: "analizar", vueltas: 0, fallosEtapa: 0, ultimoError: "", error: "", razon: "", cambios: [], archivos: [],
+        estado: "cambio_en_curso", etapa: "analizar", vueltas: 0, ampliaciones: 0, fallosEtapa: 0, ultimoError: "", error: "", razon: "", cambios: [], archivos: [],
         plan: "", mapa: "", rama: "", commitRama: "", prueba: null, ejecucion: "", muestra: null, muestraError: "", reintentadoPor: quien, reintentos: (c.reintentos || 0) + 1, progreso, actualizadaEn: ahora
     });
     return { estado: "cambio_en_curso" };
@@ -312,9 +312,9 @@ ${lista}
 ${mapa}
 ${lecciones ? `\nCosas que el dueño ya te rechazó antes:\n${lecciones}\n` : ""}
 Elige los archivos por lo que muestra el mapa del código real, no por suposición. Si el pedido da por hecho algo que no aparece en el código (por ejemplo un valor o una función que no existe), dilo en "razon" y planea sobre lo que sí hay.
-Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases", "archivos": ["máx. 3 de la lista"], "plan": "qué vas a cambiar en cada archivo, concreto, citando funciones o líneas del mapa"}.`;
+Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases", "archivos": ["TODOS los que vas a tocar, máx. ${dest.id === "web" ? 5 : 3}"], "plan": "qué vas a cambiar en cada archivo, concreto, citando funciones o líneas del mapa"}.`;
     const r = await llamar(env, fs, dev, dest.sis, pedido);
-    const archivos = [...new Set((r.json.archivos || []).map(String))].filter(dest.permitido).slice(0, 3);
+    const archivos = [...new Set((r.json.archivos || []).map(String))].filter(dest.permitido).slice(0, dest.id === "web" ? 5 : 3);
     const paso = { rol: "desarrollador", agente: dev.nombre, agenteId: dev.id, paso: "Analizar el pedido", inicio, fin: new Date().toISOString(), modelo: r.modelo };
     if (!r.json.necesita_cambio || !archivos.length) {
         const razon = recortar(r.json.razon || "No hace falta tocar código.", 600);
@@ -337,7 +337,7 @@ async function proponer(env, fs, c, dev) {
     // En una corrección, también lee los archivos que nombra el error (p. ej. una prueba vieja que ahora falla).
     const dest = destinoDe(c);
     const delError = c.ultimoError ? [...String(c.ultimoError).matchAll(dest.id === "web" ? /\b(JDTTechnologies\/[\w./-]+\.(?:cshtml|html|xml|txt))\b/g : /\b(tests\/test_\w+\.py|\w+\.py)\b/g)].map(m => m[1]) : [];
-    const archivos = [...new Set([...(c.archivos || []), ...delError])].filter(dest.permitido).slice(0, 5);
+    const archivos = [...new Set([...(c.archivos || []), ...delError])].filter(dest.permitido).slice(0, dest.id === "web" ? 6 : 5);
     // La página se lee en el commit exacto de main sobre el que después se crea la rama (sin caché vieja).
     const base = dest.id === "web" ? await shaMain(env) : "";
     const textos = {};
@@ -371,10 +371,16 @@ ${dest.crear}`;
             await estadoDev(fs, "error", "No logré escribir el cambio", dev);
             return { libre: true, error: detalle };
         }
-        // Si quiso tocar un archivo que no leyó, se lo damos en la siguiente vuelta.
+        // Si quiso tocar un archivo que no leyó, se lo damos en la siguiente vuelta. Si ese fue el ÚNICO problema,
+        // no es culpa del cambio: no gasta una de sus vueltas (máx. 2 veces, para no quedar en bucle).
         const pedidos = cambios.map(x => x.archivo).filter(a => dest.permitido(a) && !dest.nuevo(a) && !Object.hasOwn(textos, a));
-        await fs.set(`Propuestas/${c.id}`, { ultimoError: detalle, cambios, archivos: [...new Set([...archivos, ...pedidos])].slice(0, 5), vueltas: vueltas + 1, fallosEtapa: 0, progreso: [...(c.progreso || []), { ...paso, estado: "error", detalle }], actualizadaEn: new Date() });
-        return { reintento: vueltas + 1, problemas };
+        const soloFaltaban = pedidos.length && problemas.every(x => /no leíste ese archivo/.test(x));
+        const ampliar = soloFaltaban && (c.ampliaciones || 0) < 2;
+        const nuevos = [...new Set([...archivos, ...pedidos])].slice(0, dest.id === "web" ? 6 : 5);
+        await fs.set(`Propuestas/${c.id}`, { ultimoError: ampliar ? `Te faltaba leer ${pedidos.join(", ")}; ahora sí lo tienes. Escribe otra vez la lista completa de cambios.` : detalle,
+            cambios, archivos: nuevos, vueltas: ampliar ? vueltas : vueltas + 1, ampliaciones: (c.ampliaciones || 0) + (ampliar ? 1 : 0), fallosEtapa: 0,
+            progreso: [...(c.progreso || []), { ...paso, estado: ampliar ? "hecho" : "error", detalle: ampliar ? `Necesita leer también ${pedidos.join(", ")}; lo retoma con esos archivos.` : detalle }], actualizadaEn: new Date() });
+        return { reintento: ampliar ? vueltas : vueltas + 1, problemas, ampliar };
     }
     let rama, extra = {};
     if (dest.id === "web") {
