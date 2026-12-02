@@ -286,6 +286,20 @@ function tarjetaPropuesta(ctx, p) {
         art.append(acciones, rechazo, msg);
         return art;
     }
+    // Pieza con guion y banner que quedó en error (GitHub no respondió, falló la validación…): se puede repetir.
+    if (ctx.canEdit && (p.estado === "error" || p.estado === "error_previa") && p.guion && p.banner && !p.esperaIT) {
+        const msg = el("p", "adm-msg");
+        const b = boton("Reintentar", "adm-btn adm-btn-primary");
+        b.addEventListener("click", async () => {
+            b.disabled = true;
+            ctx.setMsg(msg, "Enviando la pieza otra vez a GitHub…");
+            try { await api(ctx, `/propuestas/${p.id}/reintentar`); ctx.setMsg(msg, ""); }
+            catch (err) { ctx.setMsg(msg, "No se pudo reintentar: " + err.message, "error"); b.disabled = false; }
+        });
+        acciones.appendChild(b);
+        art.append(acciones, msg);
+        return art;
+    }
     if (acciones.children.length) art.appendChild(acciones);
     return art;
 }

@@ -283,7 +283,7 @@ Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, con
         if ((rev.nota || 0) >= 8 || vuelta >= 2 || (!pideGuion && !pideBanner)) {
             h.termina("revisor", notaTxt, `Nota ${rev.nota}/10`);
             const sig = h.siguiente("revisar");
-            return sig === "cerrar" ? cerrar(h, p, env, fs) : sig;
+            return sig;   // «cerrar» va en su propio turno: aquí ya se gastaron peticiones en el revisor
         }
         h.termina("revisor", notaTxt, `Nota ${rev.nota}: a corregir`, "esperando");
         if (pideGuion) { h.empieza("guionista", `Corregir el guion (vuelta ${vuelta + 1})`); return "corregir_guion"; }
@@ -382,8 +382,17 @@ async function cerrar(h, p, env, fs) {
         nota: Number(rev.nota) || 0, revision: rev, notas: t.notas || [], agentes: p.agentes || {}, reparaciones: 0, actualizadaEn: new Date()
     };
     h.progreso.push({ rol: "scripts", agente: "GitHub", paso: "Validar con las reglas de los scripts", estado: "trabajando", inicio: new Date().toISOString() });
-    await fs.set(`Propuestas/${p.id}`, { ...propuesta, progreso: h.progreso, etapa: "", trabajo: null });
-    await despachar(env, "oficina-validar", { id: p.id, ...propuesta });
+    await fs.set(`Propuestas/${p.id}`, { ...propuesta, progreso: h.progreso, etapa: "", trabajo: null, despachadoEn: null, redespachos: 0 });
+    try {
+        await despachar(env, "oficina-validar", { id: p.id, ...propuesta });
+    } catch (err) {
+        // GitHub no recibió el pedido: la pieza vuelve a «produciendo» y este paso se repite en el próximo turno
+        // (antes quedaba en «validando» esperando 45 minutos una ejecución que nunca existió).
+        h.progreso.pop();
+        await fs.set(`Propuestas/${p.id}`, { estado: "produciendo", etapa: "cerrar", trabajo: p.trabajo }).catch(() => {});
+        throw err;
+    }
+    await fs.set(`Propuestas/${p.id}`, { despachadoEn: new Date() }).catch(() => {});
     h.estado("revisor", "libre", `Nota ${propuesta.nota}/10`);
     h.estado("jefe", "esperando", "Validando con los scripts…");
     await fs.lote([...h.cambios, { ruta: "Oficina/produccion", datos: { enCurso: "", paso: null } }]).catch(() => {});
@@ -444,6 +453,21 @@ export async function rechazar(env, id, motivo, quien) {
     // El desarrollador decide si el motivo es de los scripts (y lo arregla) o de contenido (y no hace nada).
     if (motivo?.trim()) await pedirCambio(env, { origen: "rechazo", pedido: motivo.trim(), contexto: resumenPieza(p), propuestaId: id, quien }, fs).catch(() => {});
     return { estado: "rechazada" };
+}
+
+/** Botón «Reintentar» de una pieza que quedó en error con guion y banner: vuelve a validarla en GitHub. */
+export async function reintentarPropuesta(env, id, quien, fs = firestore(env)) {
+    const p = await fs.get(`Propuestas/${id}`);
+    if (!p) throw conEstado("La propuesta no existe", 404);
+    if (!/^error/.test(p.estado || "")) throw conEstado("Solo se reintenta una pieza que quedó en error", 409);
+    if (!p.guion || !p.banner) throw conEstado("Esta pieza no alcanzó a tener guion y banner; usa «Producir ahora»", 409);
+    const evento = p.estado === "error_publicar" ? "oficina-aprobada" : "oficina-validar";
+    const progreso = avance(p, { agregar: [GITHUB(evento === "oficina-aprobada" ? "github" : "scripts", evento === "oficina-aprobada" ? "Subir otra vez al repositorio (lo pediste)" : "Validar otra vez con los scripts (lo pediste)")] });
+    await despachar(env, evento, { ...p, id });
+    await fs.set(`Propuestas/${id}`, { estado: evento === "oficina-aprobada" ? "publicando" : "validando", error: "", reparaciones: 0, renderReparaciones: 0,
+        redespachos: 0, despachadoEn: new Date(), reintentadaPor: quien, progreso, actualizadaEn: new Date() });
+    await moverEquipo(fs, "jefe", "esperando", "Validando con los scripts…");
+    return { estado: "validando" };
 }
 
 /** GitHub Actions avisa que la vista previa está lista (o que falló el render). */
@@ -597,6 +621,7 @@ export async function renderListo(env, { id, ok, resultado, commit, error, ejecu
    ============================================ */
 const MIN_COLGADA_PRODUCIENDO = 15;   // el equipo redactando
 const MIN_COLGADA_GITHUB = 45;        // validando / previsualizando / publicando en Actions
+const MIN_REDESPACHO = 12;            // sin respuesta y sin nada corriendo en Actions: se vuelve a enviar
 
 /* Horario de producción: se edita desde la oficina (botón «Horario») y vive en Oficina/config.produccion.
    horas y dias son de Bogotá; dias usa 0 = domingo … 6 = sábado. */
@@ -636,8 +661,7 @@ export async function solicitarProduccion(env, quien) {
 }
 
 /** Turno de cada minuto: avanza una etapa o atiende la solicitud manual. Cada 5 minutos, además, el vigilante libera lo colgado. */
-export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 === 0 } = {}) {
-    const fs = firestore(env);
+export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 === 0 } = {}, fs = firestore(env)) {
     const resumen = { colgadas: [], agentesLiberados: 0 };
     const ahora = new Date();
     // Cada 2 minutos: resultado de las pruebas SEO de la página (GitHub Actions en JDTTechnologies).
@@ -667,10 +691,28 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
 
     // 1) Vigilante: propuestas que no avanzan.
     const limites = { produciendo: MIN_COLGADA_PRODUCIENDO, validando: MIN_COLGADA_GITHUB, previsualizando: MIN_COLGADA_GITHUB, publicando: MIN_COLGADA_GITHUB };
+    let ocupadoGH = null;
     for (const [est, min] of Object.entries(limites)) {
         const lista = await fs.where("Propuestas", "estado", est, 20).catch(() => []);
         for (const p of lista) {
-            if (minutosDesde(p.actualizadaEn || p.creadaEn) < min) continue;
+            const espera = minutosDesde(p.actualizadaEn || p.creadaEn);
+            // GitHub sin respuesta: si no hay nada en cola ni corriendo, el pedido se perdió y se manda otra vez (una vez).
+            if (est !== "produciendo" && espera >= MIN_REDESPACHO && (p.redespachos || 0) < 1 && p.clase !== "cambio") {
+                if (ocupadoGH === null) ocupadoGH = await githubOcupado(env);
+                if (ocupadoGH && espera < min) continue;   // GitHub va lento pero está trabajando: se espera
+                if (!ocupadoGH) {
+                    const evento = { validando: "oficina-validar", previsualizando: "oficina-previa", publicando: "oficina-aprobada" }[est];
+                    const progreso = (Array.isArray(p.progreso) ? p.progreso : []).map(x => x.estado === "trabajando" && /^(scripts|render|github)$/.test(x.rol)
+                        ? { ...x, detalle: `GitHub no recibió el pedido a los ${Math.round(espera)} min; se envió otra vez.` } : x);
+                    const ok = await despachar(env, evento, { ...p, id: p.id }).then(() => true).catch(() => false);
+                    if (ok) {
+                        await fs.set(`Propuestas/${p.id}`, { redespachos: (p.redespachos || 0) + 1, despachadoEn: ahora, progreso, actualizadaEn: ahora }).catch(() => {});
+                        (resumen.redespachadas = resumen.redespachadas || []).push(p.id);
+                        continue;
+                    }
+                }
+            }
+            if (espera < min) continue;
             const motivo = est === "produciendo"
                 ? `El equipo no avanzó en ${min} minutos (probablemente se agotó el tiempo del worker o la cuota de los modelos).`
                 : `GitHub Actions no respondió en ${min} minutos. Revisa la pestaña Actions de jdt-contenido y que OFICINA_SECRETO sea igual en GitHub y Cloudflare.`;
@@ -896,12 +938,28 @@ export { despachar as despacharPropuesta };
 async function despachar(env, evento, propuesta) {
     if (!env.GITHUB_TOKEN) throw new Error("Falta el secreto GITHUB_TOKEN en el worker (permiso Contents: read/write en jdt-contenido)");
     const limpia = JSON.parse(JSON.stringify(propuesta, (k, v) => (["revision", "notas", "errores", "creadaEn", "actualizadaEn", "aprobadaEn", "listaEn", "error"].includes(k) ? undefined : v)));
-    const r = await fetch(`https://api.github.com/repos/${REPO_CONTENIDO}/dispatches`, {
+    const enviar = () => fetch(`https://api.github.com/repos/${REPO_CONTENIDO}/dispatches`, {
         method: "POST",
         headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "jdt-oficina", "Content-Type": "application/json" },
         body: JSON.stringify({ event_type: evento, client_payload: { propuesta: limpia } })
     });
+    // Un fallo de red o un 5xx de GitHub se reintenta una vez antes de rendirse.
+    let r = await enviar().catch(err => ({ ok: false, status: 0, text: async () => String(err.message || err) }));
+    if (!r.ok && (r.status === 0 || r.status >= 500)) {
+        await new Promise(res => setTimeout(res, 2000));
+        r = await enviar().catch(err => ({ ok: false, status: 0, text: async () => String(err.message || err) }));
+    }
     if (!r.ok) throw new Error(`GitHub no aceptó el envío (${r.status}): ${(await r.text()).slice(0, 200)}`);
+}
+
+/** ¿Hay alguna ejecución de jdt-contenido en cola o corriendo? (entonces GitHub va lento, no perdió el pedido) */
+async function githubOcupado(env) {
+    const r = await fetch(`https://api.github.com/repos/${REPO_CONTENIDO}/actions/runs?per_page=15`, {
+        headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "jdt-oficina" }
+    }).catch(() => null);
+    if (!r?.ok) return true;   // si no se puede saber, mejor esperar que duplicar
+    const d = await r.json().catch(() => ({}));
+    return (d.workflow_runs || []).some(x => x.status !== "completed" && /^oficina-(validar|previa|aprobada)/.test(x.display_title || x.event || ""));
 }
 
 export function leerJSON(texto) {
