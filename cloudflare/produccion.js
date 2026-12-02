@@ -427,6 +427,7 @@ export async function rechazar(env, id, motivo, quien) {
     const progreso = avance(p, { cerrar: { rol: "dueño", estado: "error", detalle: "Rechazada" + (motivo?.trim() ? ": " + motivo.trim() : "") } });
     await fs.set(`Propuestas/${id}`, { estado: "rechazada", motivo: motivo || "", rechazadaPor: quien, rechazadaEn: new Date(), progreso, actualizadaEn: new Date() });
     if (motivo?.trim()) await fs.add("OficinaLecciones", { texto: motivo.trim().slice(0, 500), propuesta: id, tema: p.tema?.titulo || "", fecha: new Date() });
+    await jefeSegunPendientes(fs, id, "Rechazaste la propuesta");
     // El desarrollador decide si el motivo es de los scripts (y lo arregla) o de contenido (y no hace nada).
     if (motivo?.trim()) await pedirCambio(env, { origen: "rechazo", pedido: motivo.trim(), contexto: resumenPieza(p), propuestaId: id, quien }, fs).catch(() => {});
     return { estado: "rechazada" };
@@ -585,8 +586,9 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
     if (prod.enCurso && !viva) await fs.set("Oficina/produccion", { enCurso: "" }).catch(() => {});
     if (!viva) {
         const agentes = await fs.list("Agentes").catch(() => []);
+        const esperandoSinMotivo = await esperandoSueltos(fs, agentes);
         const cambios = agentes
-            .filter(a => (a.estado === "trabajando" && minutosDesde(a.actualizadoEn) >= 10) || (a.estado === "error" && minutosDesde(a.actualizadoEn) >= 30))
+            .filter(a => (a.estado === "trabajando" && minutosDesde(a.actualizadoEn) >= 10) || (a.estado === "error" && minutosDesde(a.actualizadoEn) >= 30) || esperandoSinMotivo.has(a.id))
             .map(a => ({ ruta: `Agentes/${a.id}`, datos: { estado: "libre", burbuja: "", actualizadoEn: ahora } }));
         if (cambios.length) { await fs.lote(cambios).catch(() => {}); resumen.agentesLiberados = cambios.length; }
     }
@@ -681,6 +683,42 @@ async function cargarEquipo(fs) {
         revisor: por("revisor", "revis"),
         ...Object.fromEntries(agentes.map(a => ["agente:" + a.id, a]))   // los que se agregan al flujo
     };
+}
+
+/**
+ * Agentes en «te necesita» que ya no tienen nada tuyo pendiente (llevan 5+ min así): el jefe sin propuestas
+ * por aprobar, el desarrollador o la SEO sin cambios por revisar, y los líderes sin solicitudes entre áreas.
+ */
+export async function esperandoSueltos(fs, agentes) {
+    const esperando = agentes.filter(a => a.estado === "esperando" && minutosDesde(a.actualizadoEn) >= 5);
+    if (!esperando.length) return new Set();
+    const [pendientes, listos, mostrados, solicitudes, config] = await Promise.all([
+        fs.where("Propuestas", "estado", "pendiente", 5).catch(() => []),
+        fs.where("Propuestas", "estado", "cambio_listo", 10).catch(() => []),
+        fs.where("Propuestas", "estado", "cambio_mostrado", 10).catch(() => []),
+        fs.where("OficinaTareas", "estado", "por_aprobar", 10).catch(() => []),
+        fs.get("Oficina/config").then(c => c || {}).catch(() => ({}))
+    ]);
+    const areas = Array.isArray(config.areas) && config.areas.length ? config.areas : [{ id: "contenido", lider: "jefe" }, { id: "it", lider: "desarrollador" }];
+    const lideresConSolicitud = new Set(solicitudes.map(t => areas.find(a => a.id === t.area)?.lider).filter(Boolean));
+    const sueltos = new Set();
+    for (const a of esperando) {
+        const esSeo = a.id === "seo" || /\bseo\b/i.test(a.rol || "");
+        const esDev = !esSeo && (a.id === "desarrollador" || /desarroll/i.test(a.rol || ""));
+        let motivo = lideresConSolicitud.has(a.id);
+        if (a.esJefe || a.id === "jefe") motivo ||= pendientes.length > 0;
+        if (esDev) motivo ||= listos.some(c => c.destino !== "web") || mostrados.length > 0;
+        if (esSeo) motivo ||= listos.some(c => c.destino === "web");
+        if (!motivo) sueltos.add(a.id);
+    }
+    return sueltos;
+}
+
+/** Después de tu decisión: el jefe sigue «te necesita» solo si quedan otras propuestas esperando. */
+async function jefeSegunPendientes(fs, sinId, burbujaLibre) {
+    const pendientes = (await fs.where("Propuestas", "estado", "pendiente", 10).catch(() => [])).filter(x => x.id !== sinId);
+    await moverEquipo(fs, "jefe", pendientes.length ? "esperando" : "libre",
+        pendientes.length ? `${pendientes.length} propuesta${pendientes.length > 1 ? "s esperan" : " espera"} tu aprobación` : burbujaLibre);
 }
 
 async function moverEquipo(fs, rol, estado, burbuja) {

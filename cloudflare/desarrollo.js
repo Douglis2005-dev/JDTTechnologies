@@ -162,6 +162,7 @@ export async function aprobarCambio(env, id, quien) {
     await despachar(env, "oficina-cambio-aplicar", { id, modo: "aplicar", rama: c.rama });
     const progreso = avance(c, { agregar: [{ rol: "github", agente: "GitHub", paso: "Pasar a Claude-testing, main y SandBox" }], cerrar: { rol: "dueño", estado: "hecho", detalle: "Aprobado" } });
     await fs.set(`Propuestas/${id}`, { estado: "cambio_aplicando", aprobadaPor: quien, aprobadaEn: new Date(), progreso, actualizadaEn: new Date() });
+    await estadoDev(fs, "trabajando", "Pasando tu cambio aprobado a main…", null, destinoDe(c));
     return { estado: "cambio_aplicando" };
 }
 
@@ -201,6 +202,7 @@ export async function borrarCambio(env, id) {
     const d = (await fs.get("Oficina/desarrollo")) || {};
     if (d.enCurso === id) await fs.set("Oficina/desarrollo", { enCurso: "", paso: null });
     await fs.borrar(`Propuestas/${id}`);
+    await estadoTrasDecision(fs, c, "");
     return { borrado: true };
 }
 
@@ -213,6 +215,7 @@ export async function rechazarCambio(env, id, motivo, quien) {
     await fs.set(`Propuestas/${id}`, { estado: "cambio_rechazado", motivo, rechazadaPor: quien, rechazadaEn: new Date(), progreso, actualizadaEn: new Date() });
     if (motivo) await fs.add("OficinaLecciones", { tipo: destinoDe(c).leccion, texto: motivo, cambio: id, pedido: c.pedido || "", fecha: new Date() }).catch(() => {});
     if (c.rama) await borrarRama(env, c).catch(() => {});
+    await estadoTrasDecision(fs, c, "Rechazaste el cambio");
     return { estado: "cambio_rechazado" };
 }
 
@@ -252,7 +255,8 @@ export async function cambioAplicado(env, { id, ok, commit = "", error = "", eje
     await fs.set(`Propuestas/${id}`, ok
         ? { estado: "cambio_aplicado", commit, ejecucion, progreso, aplicadoEn: new Date(), actualizadaEn: new Date() }
         : { estado: "cambio_error", error: String(error).slice(-1500), ejecucion, progreso, actualizadaEn: new Date() });
-    await estadoDev(fs, ok ? "libre" : "error", ok ? "Cambio aplicado en main" : "No se pudo aplicar el cambio", null, destinoDe(c));
+    if (ok) await estadoTrasDecision(fs, c, "Cambio aplicado en main");
+    else await estadoDev(fs, "error", "No se pudo aplicar el cambio", null, destinoDe(c));
     return { estado: ok ? "cambio_aplicado" : "cambio_error" };
 }
 
@@ -621,7 +625,7 @@ async function aplicarWeb(env, fs, c, quien) {
     const progreso = avance({ ...c, progreso: avance(c, { cerrar: { rol: "dueño", estado: "hecho", detalle: "Aprobado" } }) }, {
         agregar: [{ rol: "github", agente: "GitHub", paso: "Pasar a main (Cloudflare publica la página)", estado: "hecho", fin: new Date().toISOString(), detalle: sha ? `En main (${sha.slice(0, 7)}). Cloudflare la publica en unos minutos.` : "Ya estaba en main." }] });
     await fs.set(`Propuestas/${c.id}`, { estado: "cambio_aplicado", commit: sha, aprobadaPor: quien, aprobadaEn: ahora, aplicadoEn: ahora, progreso, actualizadaEn: ahora });
-    await estadoDev(fs, "libre", "Cambio publicado en la página", null, DESTINOS.web);
+    await estadoTrasDecision(fs, c, "Cambio publicado en la página");
     return { estado: "cambio_aplicado", commit: sha };
 }
 
@@ -671,6 +675,13 @@ async function cargarAgente(fs, dest = DESTINOS.contenido) {
     const agentes = (await fs.list("Agentes").catch(() => [])).filter(a => a.activo !== false);
     const fijo = dest.id === "web" ? "seo" : "desarrollador";
     return agentes.find(a => a.id === fijo) || agentes.find(dest.agente) || null;
+}
+
+/** Tras aprobar, rechazar o borrar: sigue «te necesita» solo si le queda otro cambio por revisar. */
+async function estadoTrasDecision(fs, c, burbuja) {
+    const dest = destinoDe(c);
+    const quedan = (await fs.where("Propuestas", "estado", "cambio_listo", 10).catch(() => [])).filter(x => x.id !== c.id && destinoDe(x) === dest);
+    await estadoDev(fs, quedan.length ? "esperando" : "libre", quedan.length ? `${quedan.length} cambio${quedan.length > 1 ? "s esperan" : " espera"} tu revisión` : burbuja, null, dest);
 }
 
 async function estadoDev(fs, estado, burbuja, dev, dest) {

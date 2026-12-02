@@ -749,7 +749,8 @@ async function asignarAlEquipo(ctx, objetivo, opciones = {}) {
         }]);
         tarea.resumen = resumen.texto;
         tarea.estado = "terminada";
-        await ponerEstado(ctx, general.id, "esperando", "Tu revisión, por favor");
+        // No hay nada que aprobar: el resumen queda en la tarea y el jefe vuelve a estar libre.
+        await ponerEstado(ctx, general.id, "libre", "Tarea de equipo terminada");
         for (const g of grupos) if (g.lider.id !== general.id) await ponerEstado(ctx, g.lider.id, "libre", "Tarea de equipo terminada");
     } catch (err) {
         tarea.estado = "error";
@@ -837,6 +838,8 @@ function botonesTarea(ctx, t) {
             si.disabled = true;
             await updateDoc(doc(ctx.db, COL_TAREAS, t.id), { estado: "aprobada", aprobadaPor: ctx.currentUser?.email || "", actualizadoEn: serverTimestamp() }).catch(() => {});
             ctx.grupos?.avisar(t.chat, `✅ El dueño aprobó la solicitud. ${nombreArea(ctx, t.area)} empieza a trabajarla.`);
+            const lider = liderArea(ctx, t.area);
+            if (lider) await ponerEstado(ctx, lider.id, "libre", "Solicitud aprobada");
             asignarAlEquipo(ctx, t.objetivo, { areas: [t.area], origen: { tipo: "entre_areas", desde: t.desde, solicitud: t.id } });
         });
         const no = document.createElement("button"); no.type = "button"; no.className = "adm-btn adm-btn-ghost"; no.textContent = "Rechazar";
@@ -845,6 +848,8 @@ function botonesTarea(ctx, t) {
             no.disabled = true;
             await updateDoc(doc(ctx.db, COL_TAREAS, t.id), { estado: "rechazada", actualizadoEn: serverTimestamp() }).catch(() => {});
             ctx.grupos?.avisar(t.chat, "❌ El dueño rechazó la solicitud; no se hace.");
+            const lider = liderArea(ctx, t.area);
+            if (lider && !(ctx.tareas || []).some(x => x.id !== t.id && x.estado === "por_aprobar" && x.area === t.area)) await ponerEstado(ctx, lider.id, "libre", "Solicitud rechazada");
             await cargarTareas(ctx);
         });
         pie.append(si, no);
