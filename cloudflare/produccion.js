@@ -447,8 +447,7 @@ export async function rechazar(env, id, motivo, quien) {
 }
 
 /** GitHub Actions avisa que la vista previa está lista (o que falló el render). */
-export async function previaLista(env, { id, ok, resultado, commit, error, ejecucion }) {
-    const fs = firestore(env);
+export async function previaLista(env, { id, ok, resultado, commit, error, ejecucion }, fs = firestore(env)) {
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) return { error: "no existe" };
     if (p.clase === "cambio") return muestraLista(fs, p, { ok, resultado, commit, error, ejecucion }, env);
@@ -471,6 +470,9 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
         await avisar(env, { titulo: "Propuesta lista para aprobar", cuerpo: `${p.tema?.titulo || "Nuevo Reel y banner"}: mira el video y el banner de muestra.`, etiqueta: `propuesta-${id}` }, fs);
         return { estado: "pendiente" };
     }
+    // Un script que se cae (TypeError, ImportError…) no es culpa del guion: va directo al desarrollador en vez de
+    // pedirle a la guionista que «corrija» dos veces algo que no puede arreglar.
+    if (esErrorDeCodigo(error)) return esperarIT(env, fs, p, { error, ejecucion });
     if ((p.renderReparaciones || 0) < 2) {
         const errores = [String(error || "").slice(-1200)];
         const reparada = await reparar(env, fs, p, errores);
@@ -479,12 +481,92 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
         await despachar(env, "oficina-validar", { ...p, ...reparada, id });
         return { estado: "validando", reintento: true };
     }
+    // Si se cayó un script (no el contenido), el desarrollador lo revisa. Va ANTES del aviso para que nada lo corte.
+    if (/Traceback|Error:|falló/.test(String(error || ""))) return esperarIT(env, fs, p, { error, ejecucion });
     await fs.set(`Propuestas/${id}`, { estado: "error_previa", error: String(error || "").slice(-1500), ejecucion, progreso: avance(p, { cerrar: { rol: "render", estado: "error", detalle: String(error || "").slice(-600) } }), actualizadaEn: new Date() });
     await moverEquipo(fs, "jefe", "error", "No se pudo generar el video de muestra");
     await avisar(env, { titulo: "No se pudo generar la muestra", cuerpo: p.tema?.titulo || "", etiqueta: `propuesta-${id}` }, fs);
-    // Si se cayó un script (no el contenido), el desarrollador lo revisa.
-    if (/Traceback|Error:|falló/.test(String(error || ""))) await pedirCambio(env, { origen: "error", pedido: "La vista previa falló tres veces por un error de los scripts. Revisa si es un fallo del código y corrígelo.", contexto: `${resumenPieza(p)}\n\nError:\n${String(error || "").slice(-2500)}`, propuestaId: id }, fs).catch(() => {});
     return { estado: "error_previa" };
+}
+
+/* ---------- Errores de los scripts: el área de IT entra sola ---------- */
+const TIPOS_CODIGO = /\b(TypeError|AttributeError|NameError|ImportError|ModuleNotFoundError|SyntaxError|IndentationError|UnboundLocalError|ZeroDivisionError|KeyError|IndexError|RecursionError|NotImplementedError|AssertionError|FileNotFoundError|PermissionError|UnicodeDecodeError|UnicodeEncodeError)\b/;
+/** ¿El render se cayó por el código (un script roto) y no por lo que trae el guion? */
+export function esErrorDeCodigo(error) {
+    const t = String(error || "");
+    return /Traceback/.test(t) && TIPOS_CODIGO.test(t);
+}
+/** Huella del error, igual para todas las propuestas que caen en el mismo fallo (sin rutas, fechas ni números). */
+export function firmaError(error) {
+    const t = String(error || "").replace(/\x1b\[[0-9;]*m/g, "");
+    const m = [...t.matchAll(/\b(\w+(?:Error|Exception)): ([^\n]{0,200})/g)].filter(x => x[1] !== "RuntimeError").pop()
+        || [...t.matchAll(/\b(\w+(?:Error|Exception)): ([^\n]{0,200})/g)].pop();
+    if (!m) return "";
+    const archivo = [...t.matchAll(/File "[^"]*\/([\w.-]+\.py)", line \d+/g)].map(x => x[1]).filter(a => a !== "oficina_render.py").pop() || "";
+    const msg = m[2].replace(/\/[\w./-]+/g, "").replace(/\d+/g, "#").replace(/\s+/g, " ").trim().slice(0, 120);
+    return `${archivo}|${m[1]}: ${msg}`.slice(0, 180);
+}
+
+/** La muestra se cayó por un script: queda esperando a IT y el desarrollador recibe el pedido (sin duplicados). */
+async function esperarIT(env, fs, p, { error, ejecucion }) {
+    const id = p.id, firma = firmaError(error);
+    const r = await pedirCambio(env, {
+        origen: "error", firma, propuestaId: id,
+        pedido: `Un script se cayó al generar la vista previa: ${firma || "error de los scripts"}. Arregla el código (no el contenido) y agrega una prueba que lo habría detectado.`,
+        contexto: `${resumenPieza(p)}\n\nError:\n${String(error || "").replace(/\x1b\[[0-9;]*m/g, "").slice(-2500)}`
+    }, fs).catch(err => ({ error: err.message }));
+    const progreso = avance(p, { cerrar: { rol: "render", estado: "error", detalle: String(error || "").slice(-600) },
+        agregar: r?.id ? [{ rol: "desarrollador", agente: "IT · desarrollador", paso: "Arreglar el script que falló; luego la muestra se repite sola" }] : [] });
+    await fs.set(`Propuestas/${id}`, { estado: "error_previa", error: String(error || "").slice(-1500), ejecucion, progreso,
+        firma, cambioIT: r?.id || "", esperaIT: !!r?.id, actualizadaEn: new Date() });
+    await moverEquipo(fs, "jefe", "error", r?.id ? "Un script falló: IT lo está arreglando" : "No se pudo generar el video de muestra");
+    await avisar(env, { titulo: "Falló un script: IT lo está revisando", cuerpo: `${p.tema?.titulo || ""}${firma ? " · " + firma : ""}`, etiqueta: `propuesta-${id}` }, fs);
+    return { estado: "error_previa", cambio: r?.id || "", omitido: r?.omitido || r?.error || "" };
+}
+
+/**
+ * Vigilante: muestras caídas por un script que no tienen un arreglo de IT abierto (por ejemplo, porque el aviso
+ * se cortó antes de crear el pedido). Le crea el pedido al desarrollador, uno por turno.
+ */
+export async function revisarFallosSinIT(env, fs) {
+    const caidas = (await fs.where("Propuestas", "estado", "error_previa", 20).catch(() => []))
+        .filter(p => p.clase !== "cambio" && esErrorDeCodigo(p.error) && minutosDesde(p.actualizadaEn) < 7 * 24 * 60);
+    if (!caidas.length) return [];
+    const cambios = (await fs.where("Propuestas", "clase", "cambio", 60).catch(() => []));
+    const abiertos = cambios.filter(c => /en_curso|probando|listo|aplicando/.test(c.estado || ""));
+    const hechos = [];
+    for (const p of caidas) {
+        const firma = p.firma || firmaError(p.error);
+        const cubierta = abiertos.some(c => c.propuestaId === p.id || (c.propuestas || []).includes(p.id) || (firma && c.firma === firma));
+        // Ya se aplicó un arreglo para ese error después de que la muestra cayó: se reintenta en vez de pedir otro.
+        const arreglo = cambios.find(c => c.estado === "cambio_aplicado" && firma && c.firma === firma && new Date(c.aplicadoEn || 0) > new Date(p.actualizadaEn || 0));
+        if (cubierta) continue;
+        if (arreglo) { hechos.push(...(await reintentarPrevias(env, fs, arreglo, [p]))); continue; }
+        const r = await esperarIT(env, fs, p, { error: p.error, ejecucion: p.ejecucion || "" });
+        hechos.push({ id: p.id, cambio: r.cambio || r.omitido });
+        if (hechos.length >= 1) break;   // uno por turno: el vigilante tiene un límite de peticiones
+    }
+    return hechos;
+}
+
+/** Cuando IT aplicó un arreglo: las muestras caídas por ese mismo error (o ligadas al cambio) se generan otra vez. */
+export async function reintentarPrevias(env, fs, cambio, lista = null) {
+    const ligadas = new Set([cambio.propuestaId, ...(cambio.propuestas || [])].filter(Boolean));
+    const candidatas = lista || (await fs.where("Propuestas", "estado", "error_previa", 20).catch(() => []))
+        .filter(p => p.clase !== "cambio" && (ligadas.has(p.id) || p.cambioIT === cambio.id || (cambio.firma && (p.firma || firmaError(p.error)) === cambio.firma)));
+    const hechos = [];
+    for (const p of candidatas.slice(0, 4)) {
+        if ((p.reintentosIT || 0) >= 3) continue;
+        const detalle = `${String(cambio.resumen || cambio.razon || cambio.pedido || "").slice(0, 200)}${cambio.commit ? ` (commit ${String(cambio.commit).slice(0, 7)})` : ""}`;
+        const abierto = (p.progreso || []).some(x => x.rol === "desarrollador" && x.estado === "trabajando");
+        const progreso = avance(p, { cerrar: abierto ? { rol: "desarrollador", estado: "hecho", detalle } : null, agregar: [
+            ...(abierto ? [] : [{ rol: "desarrollador", agente: "IT · desarrollador", paso: "Revisó el script que falló", estado: "hecho", detalle }]),
+            GITHUB("render", "Generar otra vez el video y el banner de muestra")] });
+        await fs.set(`Propuestas/${p.id}`, { estado: "previsualizando", esperaIT: false, renderReparaciones: 0, reintentosIT: (p.reintentosIT || 0) + 1, progreso, actualizadaEn: new Date() });
+        await despachar(env, "oficina-previa", { ...p, id: p.id });
+        hechos.push({ id: p.id, reintento: true });
+    }
+    return hechos;
 }
 
 /** GitHub Actions avisa que pasó a main lo aprobado (o que falló la subida). */
@@ -600,6 +682,7 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
     }
 
     resumen.cambiosColgados = await vigilarDesarrollo(fs).catch(() => []);
+    resumen.fallosIT = await revisarFallosSinIT(env, fs).catch(err => ({ error: err.message }));
 
     // 2) Agentes que se quedaron "trabajando" sin una producción viva, o con un error de hace más de 30 minutos.
     const prod = (await fs.get("Oficina/produccion")) || {};

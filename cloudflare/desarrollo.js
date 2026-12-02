@@ -21,7 +21,7 @@
  */
 import { chatConCadena } from "./oficina.js";
 import { firestore } from "./firestore.js";
-import { leerJSON, cadena, limiteDe, despacharPropuesta, instruccionesArea } from "./produccion.js";
+import { leerJSON, cadena, limiteDe, despacharPropuesta, instruccionesArea, reintentarPrevias } from "./produccion.js";
 import { avisar } from "./avisos.js";
 import { REPO_WEB, ARCHIVOS_WEB, archivoSeoPermitido, esAterrizajeNueva, revisarLineasSeo, diferencias } from "./seo-reglas.mjs";
 
@@ -91,7 +91,8 @@ export const destinoDe = (c) => DESTINOS[c?.destino === "web" ? "web" : "conteni
    API (rutas del worker)
    ============================================ */
 /** Crea un pedido para el desarrollador. Devuelve { id } o { omitido }. */
-export async function pedirCambio(env, { pedido, origen = "manual", contexto = "", propuestaId = "", quien = "", destino = "contenido" }, fs = firestore(env)) {
+const ABIERTO = /en_curso|probando|listo|aplicando/;
+export async function pedirCambio(env, { pedido, origen = "manual", contexto = "", propuestaId = "", quien = "", destino = "contenido", firma = "" }, fs = firestore(env)) {
     pedido = String(pedido || "").trim().slice(0, 1500);
     if (!pedido) throw conEstado("Escribe qué necesitas cambiar", 400);
     const dest = destinoDe({ destino });
@@ -99,14 +100,32 @@ export async function pedirCambio(env, { pedido, origen = "manual", contexto = "
     if (!dev) return { omitido: dest.sinAgente };
     if (propuestaId) {
         const abiertos = await fs.where("Propuestas", "propuestaId", propuestaId, 5).catch(() => []);
-        if (abiertos.some(c => c.clase === "cambio" && /en_curso|probando|listo|aplicando/.test(c.estado))) return { omitido: "Ya hay un cambio abierto para esa propuesta." };
+        const ya = abiertos.find(c => c.clase === "cambio" && ABIERTO.test(c.estado));
+        if (ya) return { omitido: "Ya hay un cambio abierto para esa propuesta.", id: ya.id };
+    }
+    // El mismo error de un script en varias propuestas es UN solo arreglo: la propuesta se suma al cambio
+    // abierto y, cuando se aplique, todas se vuelven a intentar.
+    let previo = null;
+    if (firma) {
+        const mismos = (await fs.where("Propuestas", "firma", firma, 10).catch(() => [])).filter(c => c.clase === "cambio");
+        const abierto = mismos.find(c => ABIERTO.test(c.estado));
+        if (abierto) {
+            if (propuestaId && !(abierto.propuestas || []).includes(propuestaId))
+                await fs.set(`Propuestas/${abierto.id}`, { propuestas: [...(abierto.propuestas || []), propuestaId].slice(-10), actualizadaEn: new Date() });
+            return { omitido: "Ya hay un cambio abierto para ese mismo error.", id: abierto.id };
+        }
+        previo = mismos.filter(c => c.estado === "cambio_aplicado").sort((a, b) => new Date(b.aplicadoEn || 0) - new Date(a.aplicadoEn || 0))[0] || null;
+    }
+    if (previo) {
+        pedido = `${pedido}\nOjo: el cambio «${String(previo.resumen || previo.pedido || "").slice(0, 200)}» (commit ${String(previo.commit || "").slice(0, 7)}) ya intentó arreglar este mismo error y no lo logró. Revisa por qué y arréglalo de raíz.`.slice(0, 1500);
     }
     const ahora = new Date();
     const id = await fs.add("Propuestas", {
         clase: "cambio", destino: dest.id, estado: "cambio_en_curso", etapa: "analizar", origen, pedido, contexto: String(contexto || "").slice(0, 4000),
-        propuestaId, pedidoPor: quien, creadaEn: ahora, actualizadaEn: ahora, vueltas: 0, fallosEtapa: 0,
+        propuestaId, propuestas: propuestaId ? [propuestaId] : [], firma: firma || "", pedidoPor: quien, creadaEn: ahora, actualizadaEn: ahora, vueltas: 0, fallosEtapa: 0,
         progreso: [{ rol: "dueño", agente: ["manual", "chat"].includes(origen) ? "Tú" : "Oficina", paso: TXT_ORIGEN[origen] || "Pedido", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: pedido.slice(0, 400) }]
     });
+    await estadoDev(fs, "trabajando", origen === "error" ? "Revisando un script que falló…" : "Revisando un pedido…", dev).catch(() => {});
     return { id, mensaje: `Listo: ${dev.nombre} lo revisa en los próximos minutos.` };
 }
 /**
@@ -225,6 +244,13 @@ export async function rechazarCambio(env, id, motivo, quien) {
 export async function cambioProbado(env, { id, ok, salida = "", diff = "", rama = "", ejecucion = "", muestra = null, muestraError = "" }, fs = firestore(env), sinCorregir = false) {
     const c = await fs.get(`Propuestas/${id}`);
     if (!c || c.clase !== "cambio") return { error: "no existe" };
+    // Si el cambio toca voz, Reel o banner y la muestra con el código nuevo se cayó, no está listo: las pruebas
+    // unitarias pasaron pero el script real falla (así se aprobaron dos arreglos de voz que seguían rotos).
+    const tocaMuestra = (c.archivos || []).some(a => ARCHIVOS_MUESTRA.has(a)) || (c.cambios || []).some(x => ARCHIVOS_MUESTRA.has(x.archivo));
+    if (ok && !muestra?.resultado && muestraError && tocaMuestra && c.destino !== "web" && /Traceback|Error\b/.test(String(muestraError))) {
+        ok = false;
+        salida = `Las pruebas pasaron, pero la muestra con el código nuevo falló (el script real se cae):\n${String(muestraError).slice(-2500)}`;
+    }
     const prueba = { ok: !!ok, salida: String(salida).slice(-6000), diff: String(diff).slice(0, 30000), ejecucion };
     if (ok) {
         const m = muestra?.resultado ? urlsMuestra(id, muestra.resultado, muestra.commit) : null;
@@ -251,15 +277,26 @@ export async function cambioProbado(env, { id, ok, salida = "", diff = "", rama 
 }
 
 /** GitHub avisa que el cambio aprobado ya está en las ramas. */
-export async function cambioAplicado(env, { id, ok, commit = "", error = "", ejecucion = "" }) {
-    const fs = firestore(env);
+export async function cambioAplicado(env, { id, ok, commit = "", error = "", ejecucion = "", motivo = "" }, fs = firestore(env)) {
     const c = await fs.get(`Propuestas/${id}`);
     if (!c || c.clase !== "cambio") return { error: "no existe" };
+    // Conflicto con main (otro cambio tocó las mismas líneas): el desarrollador lo rehace sobre el main de hoy.
+    if (!ok && (motivo === "conflicto" || /conflicto|CONFLICT/i.test(String(error))) && (c.rehechos || 0) < 2) {
+        const progreso = avance(c, { cerrar: { rol: "github", estado: "error", detalle: String(error).slice(-600) },
+            agregar: [{ rol: "desarrollador", agente: "Desarrollador", paso: "Rehacer el cambio sobre el main actual" }] });
+        await fs.set(`Propuestas/${id}`, { estado: "cambio_en_curso", etapa: "proponer", vueltas: 0, fallosEtapa: 0, rehechos: (c.rehechos || 0) + 1,
+            ultimoError: `${String(error).slice(0, 600)}\nEl código de main cambió desde tu propuesta. Rehaz la lista de cambios contra los archivos actuales de main.`,
+            ejecucion, progreso, actualizadaEn: new Date() });
+        await estadoDev(fs, "trabajando", "Rehaciendo un cambio que chocó con main…", null, destinoDe(c));
+        return { estado: "cambio_en_curso", rehecho: true };
+    }
     const progreso = avance(c, { cerrar: { rol: "github", estado: ok ? "hecho" : "error", detalle: ok ? `En main (${String(commit).slice(0, 7)}), Claude-testing y SandBox` : String(error).slice(-800) } });
     await fs.set(`Propuestas/${id}`, ok
         ? { estado: "cambio_aplicado", commit, ejecucion, progreso, aplicadoEn: new Date(), actualizadaEn: new Date() }
         : { estado: "cambio_error", error: String(error).slice(-1500), ejecucion, progreso, actualizadaEn: new Date() });
     if (ok) await estadoTrasDecision(fs, c, "Cambio aplicado en main");
+    // Con el arreglo en main, las muestras que se habían caído por ese error se vuelven a generar solas.
+    if (ok && c.destino !== "web") await reintentarPrevias(env, fs, { ...c, id }).catch(err => console.warn("[desarrollo] reintentar previas:", err.message));
     else await estadoDev(fs, "error", "No se pudo aplicar el cambio", null, destinoDe(c));
     await avisar(env, { titulo: ok ? "Cambio aplicado en main" : "No se pudo aplicar el cambio", cuerpo: c.resumen || c.pedido, etiqueta: `cambio-${id}` }, fs);
     return { estado: ok ? "cambio_aplicado" : "cambio_error" };
@@ -329,6 +366,8 @@ Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases
         const razon = recortar(r.json.razon || "No hace falta tocar código.", 600);
         await fs.set(`Propuestas/${c.id}`, { estado: "cambio_descartado", razon, progreso: [...(c.progreso || []), { ...paso, estado: "hecho", detalle: "Sin cambio de código: " + razon }], actualizadaEn: new Date() });
         await estadoDev(fs, "libre", dest.id === "web" ? "No hacía falta tocar la página" : "No hacía falta tocar código", dev);
+        // Un script que falló pero que ya está bien en main (otro arreglo llegó antes): la muestra se repite.
+        if (c.origen === "error") await reintentarPrevias(env, fs, c).catch(err => console.warn("[desarrollo] reintentar previas:", err.message));
         return { libre: true, necesitaCambio: false };
     }
     await fs.set(`Propuestas/${c.id}`, {
