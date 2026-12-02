@@ -115,7 +115,12 @@ export function auditarHtml(html, ruta) {
     const sinAlt = (html.match(/<img\b(?![^>]*\balt=)[^>]*>/gi) || []).length;
     if (sinAlt) avisos.push(`${ruta}: ${sinAlt} imagen(es) sin texto alternativo (alt).`);
     for (const m of html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
-        try { JSON.parse(m[1]); } catch { errores.push(`${ruta}: un bloque JSON-LD no es JSON válido.`); }
+        try {
+            const j = JSON.parse(m[1]);
+            const items = Array.isArray(j) ? j : (j["@graph"] || [j]);
+            if (!j["@context"] && !items.every(x => x["@context"])) avisos.push(`${ruta}: un bloque JSON-LD no tiene "@context" (Google lo ignora; en las vistas .cshtml se escribe "@@context").`);
+            if (items.some(x => !x["@type"])) avisos.push(`${ruta}: un bloque JSON-LD no tiene "@type" (en las vistas .cshtml se escribe "@@type").`);
+        } catch { errores.push(`${ruta}: un bloque JSON-LD no es JSON válido.`); }
     }
     return { errores, avisos, titulo, descripcion: desc };
 }

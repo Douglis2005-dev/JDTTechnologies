@@ -353,7 +353,7 @@ function duracion(desde, hasta) {
 
 /* ---------- Cambios de código (agente desarrollador) ---------- */
 const ESTADOS_CAMBIO = {
-    cambio_en_curso: { txt: "El desarrollador está trabajando", clase: "trabajando" },
+    cambio_en_curso: { txt: "En trabajo", clase: "trabajando" },
     cambio_probando: { txt: "Probando en GitHub", clase: "trabajando" },
     cambio_listo: { txt: "Listo para que lo revises", clase: "esperando" },
     cambio_mostrado: { txt: "Muestra lista", clase: "esperando" },
@@ -363,7 +363,7 @@ const ESTADOS_CAMBIO = {
     cambio_descartado: { txt: "No hacía falta tocar código", clase: "libre" },
     cambio_error: { txt: "No se pudo", clase: "error" }
 };
-const ORIGEN_CAMBIO = { chat: "Le pediste al desarrollador en su chat", manual: "Pedido tuyo", rechazo: "Por un rechazo", error: "Falló un script", tendencias: "Tendencias de la semana" };
+const ORIGEN_CAMBIO = { chat: "Lo pediste en el chat", manual: "Pedido tuyo", rechazo: "Por un rechazo", error: "Falló un script", tendencias: "Tendencias de la semana" };
 const REPO_CONTENIDO = "https://github.com/Douglis2005-dev/jdt-contenido";
 const REPO_WEB = "https://github.com/Douglis2005-dev/JDTTechnologies";
 const repoDe = (c) => c.destino === "web" ? REPO_WEB : REPO_CONTENIDO;
@@ -429,7 +429,11 @@ function nodoMuestra(m, titulo = "") {
 }
 
 function tarjetaCambio(ctx, c, anidado = false) {
-    const est = ESTADOS_CAMBIO[c.estado] || { txt: c.estado, clase: "" };
+    const est = { ...(ESTADOS_CAMBIO[c.estado] || { txt: c.estado, clase: "" }) };
+    if (c.estado === "cambio_en_curso") {
+        const ag = (ctx.agentes || []).find(a => c.destino === "web" ? (a.id === "seo" || /\bseo\b/i.test(a.rol || "")) : (a.id === "desarrollador" || /desarroll/i.test(a.rol || "")));
+        est.txt = `${ag?.nombre || (c.destino === "web" ? "SEO" : "El desarrollador")} está trabajando`;
+    }
     const art = el(anidado ? "section" : "article", (anidado ? "of-cambio of-cambio-anidado " : "of-prop of-cambio ") + "of-prop-" + (c.estado || ""));
     const head = el("header", "of-prop-head");
     const titulos = el("div", "of-prop-titulos");

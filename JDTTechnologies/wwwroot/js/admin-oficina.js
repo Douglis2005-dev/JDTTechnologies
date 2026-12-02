@@ -584,7 +584,8 @@ async function responderDesarrollador(ctx, a, mensajes) {
 
 /* ---------- Chat de la especialista SEO: ve la página publicada y lo que pidas queda como tarea ---------- */
 const REGLAS_SEO = `EXCEPCIÓN PARA TI (ESPECIALISTA SEO DEL ÁREA DE IT), por encima de las reglas de la oficina:
-- Sí puedes leer la página publicada de JDT: arriba de cada mensaje te llega «MATERIAL SEO» con el title, la description, los encabezados y el canonical reales de cada página. Úsalo; no inventes lo que no está ahí.
+- Sí puedes leer la página publicada de JDT: arriba de cada mensaje te llega «MATERIAL SEO» con el title, la description, los encabezados, el canonical, los bloques JSON-LD (y su tipo) y el estado de las imágenes de cada página. Úsalo; no inventes lo que no está ahí.
+- Antes de proponer algo, compruébalo contra el MATERIAL SEO, página por página: no propongas agregar lo que ya está (si dice «YA tiene», no lo pidas otra vez) y cita el dato real en el que te basas. Si algo no aparece en el material, di que no lo puedes ver en vez de suponerlo.
 - Sí puedes cambiar la página, pero SOLO para SEO (títulos, descripciones, textos, encabezados, enlaces internos, alt, JSON-LD, sitemap, robots y páginas de servicios nuevas): creas una tarea, se prueba en una rama aparte (GitHub arma la página y la audita) y llega a main solo si el dueño la aprueba.
 - Nada de diseño, scripts, formularios, el admin ni la oficina: eso no es tu área. Tampoco puedes tocar jdt-contenido (eso es del desarrollador).
 - Nadie puede garantizar el primer lugar en Google: no lo prometas. Explica qué mejora las probabilidades y por qué.`;
@@ -602,10 +603,24 @@ async function materialSeo() {
         const d = new DOMParser().parseFromString(html, "text/html");
         const meta = (n) => d.querySelector(`meta[name="${n}"]`)?.content || d.querySelector(`meta[property="${n}"]`)?.content || "";
         const hs = (t) => [...d.querySelectorAll(t)].map(h => h.textContent.replace(/\s+/g, " ").trim()).filter(Boolean);
-        const sinAlt = [...d.querySelectorAll("img")].filter(i => !i.hasAttribute("alt")).length;
+        // Datos sin ambigüedad: el modelo leía «sin alt: 0» como «0 alt». Se dice qué hay y qué falta.
+        const imgs = [...d.querySelectorAll("img")];
+        const sinAlt = imgs.filter(i => !i.hasAttribute("alt") || !i.getAttribute("alt").trim()).length;
+        const textoImgs = !imgs.length ? "no tiene imágenes <img>" : sinAlt ? `${sinAlt} de ${imgs.length} imágenes NO tienen alt` : `las ${imgs.length} imágenes YA tienen alt (no hay que agregarlo)`;
+        const ld = [...d.querySelectorAll('script[type="application/ld+json"]')].map(sc => {
+            try {
+                const j = JSON.parse(sc.textContent);
+                const items = Array.isArray(j) ? j : (j["@graph"] || [j]);
+                return items.map(x => x["@type"] ? x["@type"] : `MAL FORMADO (sin "@type"${!j["@context"] ? ' ni "@context"' : ""}: Google lo ignora)`).join(", ");
+            } catch { return "JSON inválido (Google lo ignora)"; }
+        });
+        const textoLd = ld.length ? `YA tiene JSON-LD: ${ld.join(" | ")}` : "NO tiene JSON-LD";
+        const texto = d.body?.textContent || "";
         return [`- ${url}`, `  title (${d.title.length}): ${d.title}`, `  description (${meta("description").length}): ${meta("description")}`,
             `  h1: ${hs("h1").join(" | ") || "(ninguno)"}`, `  h2: ${hs("h2").slice(0, 10).join(" | ")}`,
-            `  canonical: ${d.querySelector('link[rel="canonical"]')?.href || "(no tiene)"} · og:title: ${meta("og:title") ? "sí" : "no"} · JSON-LD: ${d.querySelectorAll('script[type="application/ld+json"]').length} · imágenes sin alt: ${sinAlt}`].join("\n");
+            `  canonical: ${d.querySelector('link[rel="canonical"]')?.href || "(no tiene)"} · og:title: ${meta("og:title") ? "sí" : "no"}`,
+            `  ${textoLd}`, `  ${textoImgs}`,
+            `  menciona Bogotá: ${/bogot[aá]/i.test(texto + d.title + meta("description")) ? "sí" : "no"} · Colombia: ${/colombia/i.test(texto) ? "sí" : "no"}`].join("\n");
     };
     const sitemap = await fetch("/sitemap.xml", { cache: "no-store" }).then(r => r.ok ? r.text() : "").catch(() => "");
     const urls = [...new Set(["/", ...[...sitemap.matchAll(/<loc>[^<]*?(\/[^<]*)<\/loc>/g)].map(m => new URL(m[1], location.origin).pathname)])].slice(0, 12);
