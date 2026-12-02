@@ -1419,7 +1419,8 @@ function wireUI(ctx) {
 }
 
 function refrescar(ctx) {
-    ctx.escena.sincronizar(ctx.agentes);
+    // Cubículos por área: cada agente va en el piso del color de su área
+    ctx.escena.sincronizar(ctx.agentes.map(a => ({ ...a, _area: areaDe(ctx, a) })), areas(ctx));
     pintarLista(ctx);
     ctx.grupos?.pintar();
     const sel = ctx.$("ofAreasTarea");
