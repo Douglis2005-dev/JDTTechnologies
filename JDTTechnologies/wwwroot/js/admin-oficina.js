@@ -27,6 +27,7 @@ import {
 import { crearEscena, dibujarRetrato, VESTUARIO } from "./admin-oficina-escena.js";
 import { iniciarBandeja, resumenBandeja, api, lineasCambios, pasaFiltroTarea } from "./admin-oficina-bandeja.js";
 import { iniciarGrupos } from "./admin-oficina-grupos.js";
+import { iniciarAvisos } from "./admin-oficina-avisos.js";
 import { REGLAS_OFICINA, REGLAS_DESARROLLADOR, HORARIO_BASE, AREAS_BASE } from "./admin-oficina-textos.js";
 
 const COL_AGENTES = "Agentes";
@@ -109,6 +110,7 @@ export async function initOficinaModule({ db, currentUser, $, setMsg, withTimeou
     iniciarFiltroTareas(ctx);
     cargarTareas(ctx);
     ctx.bandeja = iniciarBandeja(ctx);
+    try { iniciarAvisos(ctx); } catch (err) { console.warn("avisos:", err); }
     ctx.grupos = iniciarGrupos(ctx, {
         areas: () => areas(ctx), areaDe: (a) => areaDe(ctx, a), nombreArea: (id) => nombreArea(ctx, id),
         miembrosArea: (id) => miembrosArea(ctx, id), liderArea: (id) => liderArea(ctx, id),

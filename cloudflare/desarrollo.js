@@ -22,6 +22,7 @@
 import { chatConCadena } from "./oficina.js";
 import { firestore } from "./firestore.js";
 import { leerJSON, cadena, limiteDe, despacharPropuesta, instruccionesArea } from "./produccion.js";
+import { avisar } from "./avisos.js";
 import { REPO_WEB, ARCHIVOS_WEB, archivoSeoPermitido, esAterrizajeNueva, revisarLineasSeo, diferencias } from "./seo-reglas.mjs";
 
 const REPO = "Douglis2005-dev/jdt-contenido";
@@ -139,11 +140,12 @@ async function enviarMuestra(env, id, pieza, conEleven) {
 }
 
 /** GitHub devolvió la muestra pedida (llega por el mismo aviso de las vistas previas). */
-export async function muestraLista(fs, c, { ok, resultado, commit, error, ejecucion }) {
+export async function muestraLista(fs, c, { ok, resultado, commit, error, ejecucion }, env = {}) {
     if (ok && resultado) {
         const m = urlsMuestra(c.id, resultado, commit, c.id);
         const progreso = avance(c, { cerrar: { rol: "github", estado: "hecho", detalle: `Muestra lista (${m.voz}${m.duracion ? ", " + Math.round(m.duracion) + " s" : ""})` } });
         await fs.set(`Propuestas/${c.id}`, { estado: "cambio_mostrado", muestra: m, muestraError: "", ejecucion, progreso, listaEn: new Date(), actualizadaEn: new Date() });
+        await avisar(env, { titulo: "Muestra lista para escuchar", cuerpo: `Audio, Reel y banner con ${m.voz}.`, etiqueta: `cambio-${c.id}` }, fs);
         return { estado: "cambio_mostrado" };
     }
     const motivo = String(error || "No se pudo generar la muestra").slice(-1500);
@@ -231,6 +233,7 @@ export async function cambioProbado(env, { id, ok, salida = "", diff = "", rama 
             agregar: [{ rol: "dueño", agente: "Tú", paso: m ? "Ver la muestra y aprobar o rechazar" : "Revisar el cambio y aprobar o rechazar" }] });
         await fs.set(`Propuestas/${id}`, { estado: "cambio_listo", prueba, rama, ejecucion, progreso, muestra: m, muestraError: m ? "" : String(muestraError).slice(-1500), actualizadaEn: new Date() });
         await estadoDev(fs, "esperando", "Un cambio espera tu revisión", null, destinoDe(c));
+        await avisar(env, { titulo: c.destino === "web" ? "Cambio de SEO listo para revisar" : "Cambio de código listo para revisar", cuerpo: c.resumen || c.pedido, etiqueta: `cambio-${id}` }, fs);
         return { estado: "cambio_listo" };
     }
     const vueltas = (c.vueltas || 0) + 1;
@@ -239,6 +242,7 @@ export async function cambioProbado(env, { id, ok, salida = "", diff = "", rama 
         const progreso = avance(c, { cerrar: { rol: "github", estado: "error", detalle: fallo } });
         await fs.set(`Propuestas/${id}`, { estado: "cambio_error", error: fallo, prueba, ejecucion, vueltas, progreso, actualizadaEn: new Date() });
         await estadoDev(fs, "error", "No logré que pasaran las pruebas", null, destinoDe(c));
+        await avisar(env, { titulo: "Un cambio no pasó las pruebas", cuerpo: c.pedido, etiqueta: `cambio-${id}` }, fs);
         return { estado: "cambio_error" };
     }
     const progreso = avance(c, { cerrar: { rol: "github", estado: "error", detalle: fallo } });
@@ -257,6 +261,7 @@ export async function cambioAplicado(env, { id, ok, commit = "", error = "", eje
         : { estado: "cambio_error", error: String(error).slice(-1500), ejecucion, progreso, actualizadaEn: new Date() });
     if (ok) await estadoTrasDecision(fs, c, "Cambio aplicado en main");
     else await estadoDev(fs, "error", "No se pudo aplicar el cambio", null, destinoDe(c));
+    await avisar(env, { titulo: ok ? "Cambio aplicado en main" : "No se pudo aplicar el cambio", cuerpo: c.resumen || c.pedido, etiqueta: `cambio-${id}` }, fs);
     return { estado: ok ? "cambio_aplicado" : "cambio_error" };
 }
 

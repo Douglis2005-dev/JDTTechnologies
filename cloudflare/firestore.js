@@ -6,7 +6,29 @@
  * Variables: FIREBASE_PROJECT_ID (jdttechnologics) y FIRESTORE_DB (default).
  */
 
-let tokenCache = { valor: null, vence: 0 };
+const tokens = {};   // un token de acceso por permiso (scope), cacheado hasta que vence
+
+/** Token de acceso de Google con la cuenta de servicio (Firestore, Cloud Messaging…). */
+export async function tokenGoogle(env, scope) {
+    const c = tokens[scope];
+    if (c?.valor && Date.now() < c.vence - 60000) return c.valor;
+    if (!env.FIREBASE_SERVICE_ACCOUNT) throw new Error("Falta el secreto FIREBASE_SERVICE_ACCOUNT en el worker");
+    let cuenta;
+    try { cuenta = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT); }
+    catch { throw new Error("el secreto FIREBASE_SERVICE_ACCOUNT no es un JSON válido (pega el archivo completo, de { a })"); }
+    if (!cuenta.client_email || !cuenta.private_key) throw new Error("FIREBASE_SERVICE_ACCOUNT no trae client_email o private_key");
+    const ahora = Math.floor(Date.now() / 1000);
+    const jwt = await firmarJWT({ iss: cuenta.client_email, scope, aud: "https://oauth2.googleapis.com/token", iat: ahora, exp: ahora + 3600 }, cuenta.private_key);
+    const r = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: `grant_type=${encodeURIComponent("urn:ietf:params:oauth:grant-type:jwt-bearer")}&assertion=${jwt}`
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error("Google: no se pudo obtener el token (" + (d.error_description || d.error || r.status) + ")");
+    tokens[scope] = { valor: d.access_token, vence: Date.now() + d.expires_in * 1000 };
+    return d.access_token;
+}
 
 export function firestore(env) {
     const proyecto = env.FIREBASE_PROJECT_ID;
@@ -14,28 +36,7 @@ export function firestore(env) {
     const raiz = `projects/${proyecto}/databases/${db}/documents`;
     const base = `https://firestore.googleapis.com/v1/${raiz}`;
 
-    async function token() {
-        if (tokenCache.valor && Date.now() < tokenCache.vence - 60000) return tokenCache.valor;
-        if (!env.FIREBASE_SERVICE_ACCOUNT) throw new Error("Falta el secreto FIREBASE_SERVICE_ACCOUNT en el worker");
-        let cuenta;
-        try { cuenta = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT); }
-        catch { throw new Error("el secreto FIREBASE_SERVICE_ACCOUNT no es un JSON válido (pega el archivo completo, de { a })"); }
-        if (!cuenta.client_email || !cuenta.private_key) throw new Error("FIREBASE_SERVICE_ACCOUNT no trae client_email o private_key");
-        const ahora = Math.floor(Date.now() / 1000);
-        const jwt = await firmarJWT({
-            iss: cuenta.client_email, scope: "https://www.googleapis.com/auth/datastore",
-            aud: "https://oauth2.googleapis.com/token", iat: ahora, exp: ahora + 3600
-        }, cuenta.private_key);
-        const r = await fetch("https://oauth2.googleapis.com/token", {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body: `grant_type=${encodeURIComponent("urn:ietf:params:oauth:grant-type:jwt-bearer")}&assertion=${jwt}`
-        });
-        const d = await r.json();
-        if (!r.ok) throw new Error("Firestore: no se pudo obtener el token (" + (d.error_description || d.error || r.status) + ")");
-        tokenCache = { valor: d.access_token, vence: Date.now() + d.expires_in * 1000 };
-        return d.access_token;
-    }
+    const token = () => tokenGoogle(env, "https://www.googleapis.com/auth/datastore");
 
     async function pedir(url, opciones = {}) {
         const r = await fetch(url, { ...opciones, headers: { Authorization: "Bearer " + await token(), "Content-Type": "application/json", ...(opciones.headers || {}) } });

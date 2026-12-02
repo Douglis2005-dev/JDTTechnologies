@@ -13,6 +13,7 @@
  * Rutas (bajo /api/oficina):
  *   GET  /salud  -> { ok, proveedores: [...] }   (proveedores que tienen clave)
  *   GET  /uso    -> { fecha, uso: { "proveedor:modelo": n } }   (requiere KV "USO")
+ *   POST /avisos/prueba -> manda una notificación push de prueba (avisos.js)
  *   POST /pedidos, /pedidos/:id/seguir -> chats, grupos y tareas de equipo procesados aquí (conversaciones.js)
  *   POST /chat   -> { texto, modelo, intentos }
  *        body: { modelos: [{ id: "groq:llama-3.3-70b-versatile", limiteDia: 500 }], sistema, mensajes: [{ role, content }], json }
@@ -22,6 +23,7 @@ import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProducc
 import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pedirMuestra, cambioProbado, cambioAplicado } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
 import { crearPedido, avanzarPedido } from "./conversaciones.js";
+import { avisar } from "./avisos.js";
 
 const PROVEEDORES = {
     openrouter: { clave: "OPENROUTER_API_KEY", tipo: "openai", url: "https://openrouter.ai/api/v1/chat/completions" },
@@ -86,6 +88,10 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
                 return responder(await rechazarCambio(env, id, String(body.motivo || ""), usuario.email));
             }
 
+            // Prueba de notificaciones push: le manda un aviso a todos los dispositivos activados.
+            if (ruta === "/avisos/prueba" && request.method === "POST") {
+                return responder(await avisar(env, { titulo: "Avisos de la oficina activados", cuerpo: "Así te avisaré cuando termine una gestión.", etiqueta: "prueba" }));
+            }
             if (ruta === "/salud" && request.method === "GET") {
                 return responder({ ok: true, usuario: usuario.email, proveedores: Object.keys(PROVEEDORES).filter(p => env[PROVEEDORES[p].clave]) });
             }

@@ -83,6 +83,16 @@ bloqueaba, salía «Failed to fetch». Ahora (`conversaciones.js`):
 - Los textos fijos (reglas de la oficina, del desarrollador y de SEO) viven en
   `JDTTechnologies/wwwroot/js/admin-oficina-textos.js`: los usan la página y el worker.
 
+## Avisos (notificaciones push)
+
+Botón **🔔 Avisos** en la oficina: pide permiso, registra `/firebase-messaging-sw.js` y guarda el token del dispositivo en `Oficina/avisos.tokens`. El worker (`avisos.js`) usa Firebase Cloud Messaging (API HTTP v1) con la misma cuenta de servicio `FIREBASE_SERVICE_ACCOUNT`; no necesita secretos nuevos. Se activa una vez en cada dispositivo (computador, Android, iPhone). Tocar el botón cuando ya está activo manda una prueba (`POST /avisos/prueba`).
+
+Avisa cuando: un agente responde en el chat o en un grupo, termina (o falla) una tarea de equipo, un área le pide algo a otra, hay una propuesta de Reel lista o falló su muestra, el Reel se publicó o no, un cambio de código/SEO quedó listo para revisar o no pasó las pruebas, una muestra de voz está lista y un cambio se aplicó en main.
+
+- La API «Firebase Cloud Messaging API (V1)» debe estar habilitada en el proyecto de Google Cloud (normalmente ya lo está).
+- iPhone/iPad: requiere iOS 16.4+ y abrir el panel desde la pantalla de inicio (Compartir → Agregar a inicio). El manifiesto es `admin-manifest.json`.
+- Si la página está a la vista, el navegador puede no mostrar el aviso. Los tokens vencidos se borran solos.
+
 ## Áreas, grupos y el área de IT (SEO)
 
 - **Áreas** (`Oficina/config.areas`, botón «Áreas»): cada una con nombre, color, líder e **instrucciones del área**

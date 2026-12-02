@@ -19,6 +19,7 @@ import { chatConCadena } from "./oficina.js";
 import { firestore } from "./firestore.js";
 import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias, revisarPruebasWeb } from "./desarrollo.js";
 import { atenderPedidos } from "./conversaciones.js";
+import { avisar } from "./avisos.js";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO_CONTENIDO}/main/`;
@@ -439,7 +440,7 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
     const fs = firestore(env);
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) return { error: "no existe" };
-    if (p.clase === "cambio") return muestraLista(fs, p, { ok, resultado, commit, error, ejecucion });
+    if (p.clase === "cambio") return muestraLista(fs, p, { ok, resultado, commit, error, ejecucion }, env);
     if (ok) {
         const raw = (rel) => `https://raw.githubusercontent.com/${REPO_CONTENIDO}/oficina-previas/previas/${id}/${rel}`;
         const voz = resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local";
@@ -456,6 +457,7 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
             listaEn: new Date()
         });
         await moverEquipo(fs, "jefe", "esperando", "Propuesta lista para tu aprobación");
+        await avisar(env, { titulo: "Propuesta lista para aprobar", cuerpo: `${p.tema?.titulo || "Nuevo Reel y banner"}: mira el video y el banner de muestra.`, etiqueta: `propuesta-${id}` }, fs);
         return { estado: "pendiente" };
     }
     if ((p.renderReparaciones || 0) < 2) {
@@ -468,6 +470,7 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
     }
     await fs.set(`Propuestas/${id}`, { estado: "error_previa", error: String(error || "").slice(-1500), ejecucion, progreso: avance(p, { cerrar: { rol: "render", estado: "error", detalle: String(error || "").slice(-600) } }), actualizadaEn: new Date() });
     await moverEquipo(fs, "jefe", "error", "No se pudo generar el video de muestra");
+    await avisar(env, { titulo: "No se pudo generar la muestra", cuerpo: p.tema?.titulo || "", etiqueta: `propuesta-${id}` }, fs);
     // Si se cayó un script (no el contenido), el desarrollador lo revisa.
     if (/Traceback|Error:|falló/.test(String(error || ""))) await pedirCambio(env, { origen: "error", pedido: "La vista previa falló tres veces por un error de los scripts. Revisa si es un fallo del código y corrígelo.", contexto: `${resumenPieza(p)}\n\nError:\n${String(error || "").slice(-2500)}`, propuestaId: id }, fs).catch(() => {});
     return { estado: "error_previa" };
@@ -487,10 +490,12 @@ export async function renderListo(env, { id, ok, resultado, commit, error, ejecu
             voz: resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local"
         });
         await moverEquipo(fs, "jefe", "libre", "¡Publicada en el repositorio!");
+        await avisar(env, { titulo: "Reel y banner publicados", cuerpo: p.tema?.titulo || "", etiqueta: `propuesta-${id}` }, fs);
         return { estado: "publicada" };
     }
     await fs.set(`Propuestas/${id}`, { estado: "error_publicar", error: String(error || "").slice(-1500), ejecucion, progreso: avance(p, { cerrar: { rol: "publicar", estado: "error", detalle: String(error || "").slice(-600) } }), actualizadaEn: new Date() });
     await moverEquipo(fs, "jefe", "error", "No se pudo subir al repositorio");
+    await avisar(env, { titulo: "No se pudo publicar el Reel", cuerpo: p.tema?.titulo || "", etiqueta: `propuesta-${id}` }, fs);
     return { estado: "error_publicar" };
 }
 

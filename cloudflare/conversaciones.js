@@ -23,6 +23,7 @@ import { chatConCadena } from "./oficina.js";
 import { pedirCambio, pedirMuestra } from "./desarrollo.js";
 import { instruccionesArea } from "./produccion.js";
 import { auditarHtml } from "./seo-reglas.mjs";
+import { avisar } from "./avisos.js";
 import {
     REGLAS_OFICINA, REGLAS_DESARROLLADOR, FORMATO_DESARROLLADOR, REGLAS_SEO, FORMATO_SEO, SCRIPTS, HORARIO_BASE, AREAS_BASE
 } from "../JDTTechnologies/wwwroot/js/admin-oficina-textos.js";
@@ -83,6 +84,7 @@ export async function avanzarPedido(env, id, fs = firestore(env)) {
         const r = await FASES[p.tipo](env, fs, of, p);
         const fin = !r?.siguiente;
         await fs.set(`${COL}/${id}`, { ...(r?.datos || {}), fase: fin ? "fin" : r.siguiente, estado: fin ? "hecho" : "pendiente", tomadoEn: null, intentos: 0, actualizadoEn: new Date() });
+        if (fin) await avisoFinal(env, fs, of, p);
         return { id, estado: fin ? "hecho" : "pendiente", fase: fin ? "fin" : r.siguiente };
     } catch (err) {
         const intentos = (p.intentos || 0) + 1;
@@ -93,6 +95,7 @@ export async function avanzarPedido(env, id, fs = firestore(env)) {
         }
         await fs.set(`${COL}/${id}`, { estado: "error", ultimoError: msg.slice(0, 800), tomadoEn: null, actualizadoEn: new Date() });
         await fallo(fs, of, p, msg).catch(() => {});
+        await avisar(env, { titulo: "La oficina no pudo terminar algo", cuerpo: msg, etiqueta: `${p.tipo}-${p.ref}` }, fs);
         return { id, estado: "error", error: msg.slice(0, 300) };
     }
 }
@@ -566,8 +569,26 @@ async function entreAreas(env, fs, of, desde, hacia, pedido, origen, quien) {
         await fs.add("OficinaTareas", { objetivo: recortar(tarea, 400), estado: "por_aprobar", area: hacia, desde, chat: gid, plan: [], areas: [hacia],
             detalle: `${ld.nombre}: ${recortar(pedido, 600)}\n${lh.nombre}: ${recortar(respuesta, 600)}`, creadoPor: quien || "", creadoEn: new Date(), actualizadoEn: new Date() });
         await guardarMensaje(fs, of, "grupo", gid, { de: "sistema", texto: `📋 Quedó una solicitud para ${nombreArea(of, hacia)} esperando tu aprobación en «Tareas del equipo»: ${recortar(tarea, 160)}` });
+        await avisar(env, { titulo: `${nombreArea(of, desde)} le pide algo a ${nombreArea(of, hacia)}: apruébalo`, cuerpo: tarea, etiqueta: `solicitud-${gid}` }, fs);
         await ponerEstado(fs, lh.id, "esperando", "Una solicitud espera tu aprobación");
     } else await ponerEstado(fs, lh.id, "libre", recortar(respuesta, 40));
+}
+
+/** Al terminar un pedido: avisa al celular o al computador (si la página está a la vista, no se muestra). */
+async function avisoFinal(env, fs, of, p) {
+    if (p.tipo === "chat") {
+        const a = of.agentes.find(x => x.id === p.ref);
+        const ultimo = (await historial(fs, "chat", p.ref, 1))[0];
+        if (a && ultimo?.de === "agente") await avisar(env, { titulo: `${a.nombre} te respondió`, cuerpo: ultimo.texto, etiqueta: `chat-${a.id}` }, fs);
+    } else if (p.tipo === "grupo") {
+        const g = grupoDe(of, p.ref);
+        const ultimo = (await historial(fs, "grupo", p.ref, 1))[0];
+        const quien = of.agentes.find(x => x.id === ultimo?.agente)?.nombre;
+        if (g && ultimo) await avisar(env, { titulo: `Grupo ${g.nombre}${quien ? ": " + quien : ""}`, cuerpo: ultimo.texto, etiqueta: `grupo-${g.id}` }, fs);
+    } else if (p.tipo === "equipo") {
+        const t = await fs.get(`OficinaTareas/${p.ref}`);
+        if (t) await avisar(env, { titulo: t.estado === "terminada" ? "Tarea de equipo terminada" : "La tarea de equipo no se completó", cuerpo: `${t.objetivo}${t.resumen ? " — " + t.resumen : ""}`, etiqueta: `equipo-${p.ref}` }, fs);
+    }
 }
 
 /** Tras agotar los intentos: se avisa en el chat o en la tarea, y el agente no queda «trabajando». */

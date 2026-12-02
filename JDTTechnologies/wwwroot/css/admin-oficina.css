@@ -392,3 +392,4 @@
 }
 .of-area-instr { grid-column: 1 / -1; }
 .of-area-instr textarea { width: 100%; }
+.of-avisos-on { color: #fbbf24; border-color: rgba(251,191,36,.45); }
