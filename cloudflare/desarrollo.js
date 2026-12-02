@@ -69,6 +69,10 @@ Reglas:
 - Cambios mínimos y seguros: no reescribas archivos enteros, no cambies firmas que otros scripts usan, no agregues dependencias nuevas, no hagas llamadas de red ni leas variables de entorno.
 - Si agregas una plantilla o un tipo nuevo, regístralo donde el script lo busca (diccionarios, listas de validación) y agrega una prueba en tests/.
 - Todo cambio se prueba en una rama y el dueño lo aprueba antes de llegar a main: explica en el resumen qué cambia y por qué, en español sencillo.
+- Haz SOLO lo que pide el pedido. Nada de «mejoras» extra, nuevos valores por defecto ni reglas que nadie pidió. Si el pedido es explorar o comparar opciones, no lo conviertas en restricciones del código.
+- Nunca hagas que un script se detenga (raise, SystemExit, assert) por un dato que hoy funciona. Si un valor puede venir fuera de rango, ajústalo al límite más cercano y sigue.
+- Las pruebas existentes protegen lo que ya funciona: no las borres, no las debilites y no cambies lo que esperan para que tu cambio pase. Si una prueba falla, lo más probable es que el error sea tu cambio.
+- Antes de responder, pregúntate: ¿un video o banner que hoy sale bien seguiría saliendo igual o mejor? Si la respuesta es no, el cambio está mal.
 Respondes SOLO JSON.`;
 
 /* ---------- Dos destinos con el mismo flujo: los scripts (área de Contenido / Andrés) y la página (área de IT / SEO) ---------- */
@@ -430,6 +434,21 @@ ${dest.crear}`;
             progreso: [...(c.progreso || []), { ...paso, estado: ampliar ? "hecho" : "error", detalle: ampliar ? `Necesita leer también ${pedidos.join(", ")}; lo retoma con esos archivos.` : detalle }], actualizadaEn: new Date() });
         return { reintento: ampliar ? vueltas : vueltas + 1, problemas, ampliar };
     }
+    // QA (si hay un agente QA en IT): revisa el cambio antes de gastar una ejecución en GitHub y antes de que llegue al dueño.
+    const qa = dest.id === "contenido" ? await revisionQA(env, fs, c, cambios, r.json.resumen || "", textos).catch(err => ({ omitido: err.message })) : null;
+    if (qa && qa.aprobado === false) {
+        const detalle = `${qa.nombre} (QA) lo devolvió:\n${qa.problemas.map(x => "- " + x).join("\n")}`;
+        const pasoQa = { rol: "qa", agente: qa.nombre, agenteId: qa.id, paso: "Revisar el cambio antes de probarlo", inicio: qa.inicio, fin: new Date().toISOString(), modelo: qa.modelo, estado: "error", detalle };
+        const prog = [...(c.progreso || []), { ...paso, estado: "hecho", detalle: recortar(r.json.resumen || "", 600) }, pasoQa];
+        if (vueltas + 1 >= MAX_VUELTAS) {
+            await fs.set(`Propuestas/${c.id}`, { estado: "cambio_error", error: detalle, cambios, progreso: prog, actualizadaEn: new Date() });
+            await estadoDev(fs, "error", "QA no aprobó el cambio", dev);
+            return { libre: true, error: detalle };
+        }
+        await fs.set(`Propuestas/${c.id}`, { ultimoError: detalle, cambios, vueltas: vueltas + 1, fallosEtapa: 0, progreso: prog, actualizadaEn: new Date() });
+        return { reintento: vueltas + 1, qa: qa.problemas };
+    }
+    const pasoQaOk = qa && qa.aprobado ? [{ rol: "qa", agente: qa.nombre, agenteId: qa.id, paso: "Revisar el cambio antes de probarlo", inicio: qa.inicio, fin: new Date().toISOString(), modelo: qa.modelo, estado: "hecho", detalle: recortar(qa.nota || "Aprobado", 400) }] : [];
     let rama, extra = {};
     if (dest.id === "web") {
         rama = `oficina/seo-${c.id}`;
@@ -440,7 +459,7 @@ ${dest.crear}`;
         const muestra = cambios.some(x => ARCHIVOS_MUESTRA.has(x.archivo)) ? await piezaDeMuestra(fs, c).catch(() => null) : null;
         await despachar(env, "oficina-cambio-probar", { id: c.id, rama, cambios }, muestra);
     }
-    const progreso = [...(c.progreso || []), { ...paso, estado: "hecho", detalle: recortar(r.json.resumen || "", 600) },
+    const progreso = [...(c.progreso || []), { ...paso, estado: "hecho", detalle: recortar(r.json.resumen || "", 600) }, ...pasoQaOk,
         { rol: "github", agente: "GitHub", paso: dest.id === "web" ? "Armar la página y auditar el SEO en una rama aparte" : "Probar en una rama aparte", estado: "trabajando", inicio: new Date().toISOString() }];
     await fs.set(`Propuestas/${c.id}`, { estado: "cambio_probando", archivos, resumen: recortar(r.json.resumen || "", 1200), pruebas: recortar(r.json.pruebas || "", 600), cambios, rama, ...extra, ultimoError: "", progreso, actualizadaEn: new Date() });
     await estadoDev(fs, "trabajando", "Probando el cambio en GitHub…", dev);
@@ -459,6 +478,43 @@ export function agregarAlFinal(cambios, textos, dest = DESTINOS.contenido) {
         if (actual.includes(x.reemplazar.trim())) return x;   // ya está: que lo marque revisarCambios
         return { ...x, buscar: actual, reemplazar: actual.replace(/\s*$/, "") + "\n\n\n" + x.reemplazar.replace(/^\s+/, "") + (x.reemplazar.endsWith("\n") ? "" : "\n") };
     });
+}
+
+/** El agente QA del área de IT (rol «QA» o «tester»); el revisor de contenido (Tomás) no cuenta. */
+const esQa = (a) => /\bqa\b|tester/i.test(a.rol || "") && !esDev(a) && !esSeo(a);
+
+/**
+ * QA revisa el cambio del desarrollador contra el pedido, sin ejecutarlo: lo que se sale del pedido, lo que
+ * puede romper lo que hoy funciona (detener un script, borrar o debilitar pruebas, cambiar valores por defecto).
+ * Si el modelo falla, no bloquea: las pruebas de GitHub siguen siendo la red de seguridad.
+ */
+export async function revisionQA(env, fs, c, cambios, resumen, textos) {
+    const qa = (await fs.list("Agentes").catch(() => [])).filter(a => a.activo !== false).find(esQa);
+    if (!qa) return null;
+    const inicio = new Date().toISOString();
+    await estadoDev(fs, "trabajando", "Revisando el cambio de código…", qa).catch(() => {});
+    const diff = cambios.map((x, i) => {
+        const antes = x.buscar && x.buscar === textos[x.archivo] ? "(archivo completo; solo se agrega al final)" : x.buscar;
+        return `--- Cambio ${i + 1}: ${x.archivo}\nANTES:\n${recortar(antes || "(archivo nuevo)", 2500)}\nDESPUÉS:\n${recortar(x.buscar && x.buscar === textos[x.archivo] ? x.reemplazar.slice(x.buscar.length) : x.reemplazar, 2500)}`;
+    }).join("\n\n").slice(0, 14000);
+    const config = (await fs.get("Oficina/config")) || {};
+    const r = await chatConCadena(env, {
+        modelos: cadena(qa).slice(0, 2).map(id => ({ id, limiteDia: limiteDe(config, id) })),
+        sistema: `${qa.prompt || ""}\n\n${instruccionesArea(config, qa)}\n\nEres QA de los scripts de jdt-contenido (Reels y banners). Revisas un cambio de código ANTES de probarlo. Recházalo solo por problemas reales:
+- hace algo que el pedido no pidió, o no hace lo que pidió;
+- puede detener un script (raise, SystemExit, assert) con datos que hoy funcionan, en vez de ajustar el valor;
+- borra, debilita o cambia lo que esperan las pruebas existentes para poder pasar;
+- cambia valores por defecto o parámetros de calidad sin que el pedido lo diga;
+- toca archivos que no tienen que ver con el pedido.
+No rechaces por estilo ni por gustos. Respondes SOLO JSON: {"aprobado": true|false, "problemas": ["concretos, máx. 4"], "nota": "una línea para el dueño"}`.trim(),
+        mensajes: [{ role: "user", content: `Pedido del dueño: ${c.pedido}\n${c.plan ? `Plan acordado: ${c.plan}\n` : ""}Resumen del desarrollador: ${resumen}\n\nCambios propuestos:\n${diff}` }],
+        json: true, limiteMs: 90000
+    });
+    const d = leerJSON(r.texto);
+    const problemas = (Array.isArray(d.problemas) ? d.problemas : []).map(x => recortar(String(x), 300)).filter(Boolean).slice(0, 4);
+    const aprobado = d.aprobado !== false || !problemas.length;
+    await estadoDev(fs, "libre", aprobado ? "Cambio revisado: pasa a pruebas" : "Devolví un cambio al desarrollador", qa).catch(() => {});
+    return { id: qa.id, nombre: qa.nombre, modelo: r.modelo, inicio, aprobado, problemas, nota: d.nota || "" };
 }
 
 /** Lo mismo que revisa GitHub antes de aplicar, para no gastar una ejecución en un cambio que no encaja. */
