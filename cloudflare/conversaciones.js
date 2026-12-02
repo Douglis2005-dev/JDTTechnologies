@@ -219,7 +219,9 @@ async function guardarMensaje(fs, of, tipo, ref, m) {
 }
 
 async function historial(fs, tipo, ref, n = 12) {
-    const docs = await fs.list(rutaChat(tipo, ref), { orden: "creadoEn desc", limite: n }).catch(() => []);
+    // Sin .catch: si Firestore no devuelve el historial, el error se ve en el chat (antes el pedido se daba
+    // por «hecho» con un historial vacío y el agente no contestaba nada).
+    const docs = await fs.list(rutaChat(tipo, ref), { orden: "creadoEn desc", limite: n });
     return docs.reverse();
 }
 
@@ -371,7 +373,8 @@ const FASES = {
         const a = of.agentes.find(x => x.id === p.ref);
         if (!a) throw new Error("Ese agente ya no existe o está inactivo.");
         const docs = await historial(fs, "chat", a.id, 12);
-        if (!docs.length || docs[docs.length - 1].de !== "usuario") return null;   // ya contestó todo
+        if (!docs.length) throw new Error(`No encontré mensajes en el chat de ${a.nombre} (Agentes/${a.id}/mensajes).`);
+        if (docs[docs.length - 1].de !== "usuario") return null;   // ya contestó todo
         await ponerEstado(fs, a.id, "trabajando", "Escribiendo…");
         const r = await responder(env, fs, of, a, comoMensajes(of, docs), p.quien);
         await guardarMensaje(fs, of, "chat", a.id, { de: "agente", texto: r.texto, modelo: r.modelo || "" });
@@ -591,11 +594,11 @@ async function entreAreas(env, fs, of, desde, hacia, pedido, origen, quien) {
 async function avisoFinal(env, fs, of, p) {
     if (p.tipo === "chat") {
         const a = of.agentes.find(x => x.id === p.ref);
-        const ultimo = (await historial(fs, "chat", p.ref, 1))[0];
+        const ultimo = (await historial(fs, "chat", p.ref, 1).catch(() => []))[0];
         if (a && ultimo?.de === "agente") await avisar(env, { titulo: `${a.nombre} te respondió`, cuerpo: ultimo.texto, etiqueta: `chat-${a.id}` }, fs);
     } else if (p.tipo === "grupo") {
         const g = grupoDe(of, p.ref);
-        const ultimo = (await historial(fs, "grupo", p.ref, 1))[0];
+        const ultimo = (await historial(fs, "grupo", p.ref, 1).catch(() => []))[0];
         const quien = of.agentes.find(x => x.id === ultimo?.agente)?.nombre;
         if (g && ultimo) await avisar(env, { titulo: `Grupo ${g.nombre}${quien ? ": " + quien : ""}`, cuerpo: ultimo.texto, etiqueta: `grupo-${g.id}` }, fs);
     } else if (p.tipo === "equipo") {
