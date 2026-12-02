@@ -67,8 +67,10 @@ Sin estas reglas la oficina abre en **modo local** (equipo de ejemplo, sin guard
 
 ## Áreas, grupos y el área de IT (SEO)
 
-- **Áreas** (`Oficina/config.areas`, botón «Áreas»): cada una con nombre, color y líder. Cada agente elige su
-  área en su ficha. De fábrica: **Contenido** (Dana lidera) e **IT** (Andrés lidera, con Sara, la especialista SEO).
+- **Áreas** (`Oficina/config.areas`, botón «Áreas»): cada una con nombre, color, líder e **instrucciones del área**
+  (las leen todos sus agentes: chats, grupos, tareas, producción y los cambios de código/SEO; no amplían lo que
+  pueden tocar). Cada agente elige su área en su ficha. De fábrica: **Contenido** (Dana lidera) e **IT** (Andrés
+  lidera, con Sara, la especialista SEO). Se pueden crear todas las que quieras.
 - **Tareas de equipo**: van a todas las áreas (o a una, con el selector). El líder de cada área planea su parte,
   cada agente trabaja con lo que entregaron antes (también la otra área) y el jefe general resume.
 - **Grupos** (pestaña «Grupos» del panel): uno por área y los que crees tú. Contesta el líder y llama a quien

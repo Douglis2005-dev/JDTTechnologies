@@ -266,7 +266,7 @@ async function llamarModelo(ctx, agente, mensajes, { json = false, extra = "" } 
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
         body: JSON.stringify({
             modelos: cadena.map(id => ({ id, limiteDia: limites[id] || 0 })),
-            sistema: `${agente.prompt || ""}\n\n${reglas(ctx).generales}${extra ? "\n\n" + extra : ""}\n\n${estadoReal(ctx, agente)}`.trim(),
+            sistema: `${agente.prompt || ""}\n\n${reglas(ctx).generales}${instruccionesArea(ctx, agente)}${extra ? "\n\n" + extra : ""}\n\n${estadoReal(ctx, agente)}`.trim(),
             mensajes, json
         })
     }), 90000);
@@ -472,6 +472,12 @@ function areaDe(ctx, a) {
     return (a && (esDesarrollador(a) || esSeo(a)) && ids.includes("it")) ? "it" : ids[0];
 }
 const yE = (a, b) => `${a} ${/^h?[ií]/i.test(b) ? "e" : "y"} ${b}`;
+/** Lo que el dueño escribió para el área del agente (Áreas → Instrucciones del área). */
+function instruccionesArea(ctx, a) {
+    const ar = areas(ctx).find(x => x.id === areaDe(ctx, a));
+    const txt = String(ar?.instrucciones || "").trim().slice(0, 3000);
+    return txt ? `\n\nINSTRUCCIONES DEL ÁREA ${ar.nombre} (obligatorias para ti; no cambian lo que el sistema te deja tocar):\n${txt}` : "";
+}
 function nombreArea(ctx, id) { return areas(ctx).find(x => x.id === id)?.nombre || id; }
 function miembrosArea(ctx, id) { return ctx.agentes.filter(a => a.activo !== false && areaDe(ctx, a) === id); }
 function liderArea(ctx, id) {
@@ -1226,8 +1232,12 @@ function pintarAreas(ctx) {
             <label class="adm-field"><span>Nombre</span><input type="text" maxlength="30" required></label>
             <label class="adm-field"><span>Líder</span><select></select></label>
             <small class="of-area-miembros"></small>
-            <button type="button" class="adm-link of-peligro" aria-label="Quitar área">Quitar</button>`;
+            <button type="button" class="adm-link of-peligro" aria-label="Quitar área">Quitar</button>
+            <label class="adm-field of-area-instr"><span>Instrucciones del área <small>(las leen todos sus agentes en chats, grupos, tareas y producción)</small></span><textarea rows="3" maxlength="3000" placeholder="Ej.: «Hablen siempre en tono cercano y sin tecnicismos. Todo lo que propongan debe apuntar a negocios de Bogotá.»"></textarea></label>`;
         const [color, nombre] = li.querySelectorAll("input");
+        const instr = li.querySelector("textarea");
+        instr.value = ar.instrucciones || "";
+        instr.addEventListener("input", () => { ar.instrucciones = instr.value; });
         const sel = li.querySelector("select");
         color.value = ar.color || "#94A3B8";
         nombre.value = ar.nombre || "";
@@ -1251,7 +1261,7 @@ function pintarAreas(ctx) {
 }
 
 async function guardarAreas(ctx) {
-    const lista = ctx.areasEdit.map(a => ({ ...a, nombre: String(a.nombre || "").trim() }));
+    const lista = ctx.areasEdit.map(a => ({ ...a, nombre: String(a.nombre || "").trim(), instrucciones: String(a.instrucciones || "").trim() }));
     if (lista.some(a => !a.nombre)) { ctx.setMsg(ctx.$("ofarMsg"), "Cada área necesita un nombre.", "error"); return; }
     const usados = new Set();
     for (const a of lista) {

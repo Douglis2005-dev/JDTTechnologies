@@ -21,7 +21,7 @@
  */
 import { chatConCadena } from "./oficina.js";
 import { firestore } from "./firestore.js";
-import { leerJSON, cadena, limiteDe, despacharPropuesta } from "./produccion.js";
+import { leerJSON, cadena, limiteDe, despacharPropuesta, instruccionesArea } from "./produccion.js";
 import { REPO_WEB, ARCHIVOS_WEB, archivoSeoPermitido, esAterrizajeNueva, revisarLineasSeo, diferencias } from "./seo-reglas.mjs";
 
 const REPO = "Douglis2005-dev/jdt-contenido";
@@ -676,7 +676,7 @@ async function llamar(env, fs, dev, sistema, pedido) {
     const config = (await fs.get("Oficina/config")) || {};
     const r = await chatConCadena(env, {
         modelos: cadena(dev).map(id => ({ id, limiteDia: limiteDe(config, id) })),
-        sistema: `${dev.prompt || ""}\n\n${sistema}`.trim(),
+        sistema: `${dev.prompt || ""}\n\n${instruccionesArea(config, dev)}\n\n${sistema}`.trim(),
         mensajes: [{ role: "user", content: pedido }],
         json: true, limiteMs: LIMITE_ETAPA_MS, maxCaracteres: MAX_CODIGO + 20000
     });

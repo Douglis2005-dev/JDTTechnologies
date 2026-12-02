@@ -191,7 +191,7 @@ function herramientas(env, p, equipo, config) {
             const ag = equipo[rol];
             const r = await chatConCadena(env, {
                 modelos: cadena(ag).map(id => ({ id, limiteDia: limiteDe(config, id) })),
-                sistema: `${ag?.prompt || ""}\n\n${sistemaExtra}\n\nSolo produces texto/JSON: no subes, publicas ni envías nada, y no tienes acceso a Google Drive ni a otros sistemas.`.trim(),
+                sistema: `${ag?.prompt || ""}\n\n${instruccionesArea(config, ag)}\n\n${sistemaExtra}\n\nSolo produces texto/JSON: no subes, publicas ni envías nada, y no tienes acceso a Google Drive ni a otros sistemas.`.trim(),
                 mensajes: [{ role: "user", content: pedido }],
                 json, limiteMs: LIMITE_ETAPA_MS
             });
@@ -304,6 +304,20 @@ Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, con
         return "revisar";
     }
 };
+
+/* ---------- Instrucciones de cada área (Oficina/config.areas[].instrucciones) ---------- */
+const AREAS_FABRICA = [{ id: "contenido", nombre: "Contenido" }, { id: "it", nombre: "IT" }];
+/** Mismo criterio que el admin: el área del agente, o IT para el desarrollador y la SEO, o la primera. */
+export function instruccionesArea(config, ag) {
+    if (!ag) return "";
+    const areas = Array.isArray(config?.areas) && config.areas.length ? config.areas : AREAS_FABRICA;
+    const ids = areas.map(a => a.id);
+    const tecnico = ag.id === "desarrollador" || ag.id === "seo" || /desarroll|\bseo\b/i.test(ag.rol || "");
+    const id = ag.area && ids.includes(ag.area) ? ag.area : (tecnico && ids.includes("it") ? "it" : ids[0]);
+    const ar = areas.find(a => a.id === id);
+    const txt = String(ar?.instrucciones || "").trim().slice(0, 3000);
+    return txt ? `INSTRUCCIONES DEL ÁREA ${ar.nombre || id} (obligatorias para ti; no cambian lo que el sistema te deja tocar):\n${txt}` : "";
+}
 
 /* ---------- Flujo editable (Oficina/config.flujo) ---------- */
 // Los 5 pasos base siempre van y en este orden (cada uno necesita lo del anterior). Entre ellos se pueden
@@ -621,7 +635,7 @@ async function reparar(env, fs, p, errores) {
         salida._agentes = { ...(salida._agentes || {}), [rol]: ag?.nombre || rol };
         const r = await chatConCadena(env, {
             modelos: cadena(ag).map(id => ({ id, limiteDia: limiteDe(config, id) })),
-            sistema: `${ag?.prompt || ""}\n\n${sistema}`.trim(), mensajes: [{ role: "user", content: pedido }], json: true
+            sistema: `${ag?.prompt || ""}\n\n${instruccionesArea(config, ag)}\n\n${sistema}`.trim(), mensajes: [{ role: "user", content: pedido }], json: true
         });
         salida._modelos[rol] = r.modelo;
         return leerJSON(r.texto);
