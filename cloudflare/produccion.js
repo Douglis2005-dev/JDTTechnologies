@@ -27,7 +27,9 @@ import { avisar } from "./avisos.js";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO_CONTENIDO}/main/`;
-const MAX_REPARACIONES = 5;   // vueltas de corrección cuando los scripts de GitHub rechazan la pieza
+const MAX_REPARACIONES = 4;   // vueltas de corrección cuando los scripts de GitHub rechazan la pieza
+const MAX_MISMO_ERROR = 2;    // si la corrección devuelve exactamente los mismos errores, se corta el bucle
+const VOZ_MIN = 220, VOZ_MAX = 340;   // mismo rango que oficina_render.revisar_propuesta
 
 const MODELOS_RESPALDO = [
     "gemini:gemini-3.8-flash",
@@ -374,6 +376,17 @@ Devuelve {"notas": ["máx. 5, concretas"], "resumen": "una línea"}`);
 /** Última etapa: deja la propuesta lista y manda a GitHub Actions a validarla con los scripts. */
 async function cerrar(h, p, env, fs) {
     const t = p.trabajo, plan = t.plan || {}, rev = t.revision || {};
+    // La voz fuera de rango era el rechazo más común de GitHub: se mide aquí y se ajusta antes de enviar.
+    const largo = largoVoz(t.guion);
+    if (largo && (largo < VOZ_MIN || largo > VOZ_MAX) && !t.vozAjustada) {
+        h.empieza("guionista", `Ajustar el largo de la voz (${largo} caracteres)`);
+        const r = await h.llamar("guionista", `${FORMATO_GUION}\nRespondes SOLO JSON.`,
+            `${pedidoVoz(t.guion)}\nDevuelve el JSON completo {"guion": {...}, "caption": "..."}.\nPieza actual: ${JSON.stringify(t.guion)}`).catch(() => null);
+        const g = r && (r.guion || r);
+        if (g?.escenas && Math.abs(largoVoz(g) - 280) < Math.abs(largo - 280)) t.guion = { guion: g, caption: r.caption || t.guion.caption || "" };
+        t.vozAjustada = true;
+        h.termina("guionista", `Voz: ${largo} → ${largoVoz(t.guion)} caracteres`, "Voz ajustada");
+    }
     const propuesta = {
         estado: "validando", tipo: t.ctx.tipo, slug: plan.slug || slug(plan.tema?.titulo || "contenido"),
         tema: plan.tema || {}, banner_tema: plan.banner_tema || {},
@@ -400,8 +413,7 @@ async function cerrar(h, p, env, fs) {
 }
 
 /** GitHub Actions avisa el resultado de la validación. Si hay errores, el equipo los corrige solo. */
-export async function validado(env, { id, ok, errores = [] }) {
-    const fs = firestore(env);
+export async function validado(env, { id, ok, errores = [] }, fs = firestore(env)) {
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) return { error: "no existe" };
     if (ok) {
@@ -411,15 +423,23 @@ export async function validado(env, { id, ok, errores = [] }) {
         await moverEquipo(fs, "jefe", "trabajando", "Generando el video de muestra…");
         return { estado: "previsualizando" };
     }
-    if ((p.reparaciones || 0) >= MAX_REPARACIONES) {
-        const progreso = avance(p, { cerrar: { rol: "scripts", estado: "error", detalle: errores.join(" · ") } });
-        await fs.set(`Propuestas/${id}`, { estado: "descartada", errores, progreso, actualizadaEn: new Date() });
+    // Bucle sin progreso: la corrección devolvió los mismos errores (se comparan sin los números).
+    const huella = (l) => [...new Set((l || []).map(e => String(e).replace(/\d+/g, "#").replace(/'[^']*'/g, "'…'")))].sort().join(" | ");
+    const mismo = huella(errores) === huella(p.errores);
+    const repetidos = mismo ? (p.mismoError || 0) + 1 : 0;
+    if ((p.reparaciones || 0) >= MAX_REPARACIONES || repetidos >= MAX_MISMO_ERROR) {
+        const motivo = repetidos >= MAX_MISMO_ERROR
+            ? `El equipo no logró corregir el mismo error ${repetidos + 1} veces seguidas; se detuvo para no gastar más vueltas.`
+            : `No pasó la validación después de ${MAX_REPARACIONES} correcciones.`;
+        const progreso = avance(p, { cerrar: { rol: "scripts", estado: "error", detalle: `${motivo} ${errores.join(" · ")}`.slice(0, 1500) } });
+        await fs.set(`Propuestas/${id}`, { estado: "descartada", errores, error: motivo, progreso, actualizadaEn: new Date() });
         await moverEquipo(fs, "jefe", "error", "Una propuesta no pasó la validación");
-        return { estado: "descartada" };
+        await avisar(env, { titulo: "Una propuesta se descartó", cuerpo: `${p.tema?.titulo || ""} · ${motivo}`, etiqueta: `propuesta-${id}` }, fs).catch(() => {});
+        return { estado: "descartada", motivo };
     }
     const reparada = await reparar(env, fs, p, errores);
     const progreso = avance(p, { cerrar: { rol: "scripts", estado: "error", detalle: errores.join(" · ") }, agregar: [...pasosReparacion(reparada, errores), GITHUB("scripts", "Validar de nuevo con los scripts")] });
-    await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", errores, progreso, reparaciones: (p.reparaciones || 0) + 1, actualizadaEn: new Date() });
+    await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", errores, mismoError: repetidos, progreso, reparaciones: (p.reparaciones || 0) + 1, redespachos: 0, despachadoEn: new Date(), actualizadaEn: new Date() });
     await despachar(env, "oficina-validar", { ...p, ...reparada, id });
     return { estado: "validando", reparaciones: (p.reparaciones || 0) + 1 };
 }
@@ -795,6 +815,14 @@ async function reparar(env, fs, p, errores) {
         const r = await llamar("guionista", `${FORMATO_GUION}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`,
             `Los scripts de render rechazaron esta pieza. Corrige TODOS estos errores (y revisa que el resto de escenas cumpla el formato) y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nErrores:\n${lista}\n\nPieza actual: ${JSON.stringify({ guion: p.guion, caption: p.caption })}`);
         salida.guion = r.guion || r; if (r.caption) salida.caption = r.caption;
+        // La voz se mide aquí mismo: si quedó fuera del rango, se corrige antes de gastar otra vuelta de GitHub.
+        const largo = largoVoz(salida.guion);
+        if (largo && (largo < VOZ_MIN || largo > VOZ_MAX)) {
+            const r2 = await llamar("guionista", `${FORMATO_GUION}\nRespondes SOLO JSON.`,
+                `${pedidoVoz(salida.guion)}\nDevuelve el JSON completo {"guion": {...}, "caption": "..."}.\nPieza actual: ${JSON.stringify({ guion: salida.guion, caption: salida.caption || p.caption })}`).catch(() => null);
+            const g2 = r2 && (r2.guion || r2);
+            if (g2?.escenas && Math.abs(largoVoz(g2) - 280) < Math.abs(largo - 280)) { salida.guion = g2; if (r2.caption) salida.caption = r2.caption; }
+        }
         await moverEquipo(fs, "guionista", "libre", "Errores corregidos");
     }
     if (delBanner) {
@@ -805,6 +833,20 @@ async function reparar(env, fs, p, errores) {
         await moverEquipo(fs, "disenador", "libre", "Banner corregido");
     }
     return salida;
+}
+
+/** Largo de la locución igual que el validador de Python: todas las voces unidas con espacio. */
+export function largoVoz(guion) {
+    const escenas = (guion?.guion || guion)?.escenas || [];
+    return escenas.map(e => String(e?.voz ?? "")).join(" ").replace(/\s+/g, " ").length;
+}
+/** Pedido exacto para la guionista cuando la voz se sale del rango (con el conteo por escena). */
+export function pedidoVoz(guion) {
+    const escenas = (guion?.guion || guion)?.escenas || [];
+    const largo = largoVoz(guion), sobra = largo > VOZ_MAX;
+    const por = escenas.map((e, i) => `${i + 1}: ${String(e?.voz ?? "").length}`).join(", ");
+    return `voz: la locución completa tiene ${largo} caracteres; debe tener entre ${VOZ_MIN} y ${VOZ_MAX}. `
+        + `${sobra ? "Quita" : "Agrega"} unos ${sobra ? largo - 300 : 260 - largo} caracteres para quedar cerca de ${sobra ? 300 : 260} (caracteres por escena: ${por}). Cambia solo los textos de "voz".`;
 }
 
 /** Pasos de progreso de una reparación (y quita los campos internos de la salida). */
