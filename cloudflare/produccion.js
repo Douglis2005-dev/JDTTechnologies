@@ -13,6 +13,10 @@
  * en la rama oficina-previas (oficina-previa) y queda "pendiente" en la bandeja con el video para verlo.
  * El dueño aprueba -> Actions pasa esos mismos archivos a main de jdt-contenido (oficina-aprobada).
  *
+ * Aprendizaje: antes de producir, cada agente recibe su parte de oficina/aprendizaje.json (jdt-contenido:
+ * métricas confiables de Instagram y notas del revisor, lo genera aprendizaje.py) y el revisor además ve cómo
+ * calificó las propuestas que el dueño aprobó o rechazó. Así cada pieza nueva sale de lo que funcionó y falló.
+ *
  * Firestore: Propuestas/{id}, OficinaLecciones/{id}, Oficina/produccion (contador del día).
  */
 import { chatConCadena } from "./oficina.js";
@@ -212,7 +216,7 @@ const ETAPAS = {
     // 1) Leo: contexto (temas, historial, mezcla, lecciones, tendencias) y 3 candidatos
     async investigar(h, p, env, fs) {
         const ctx = await contexto(fs);
-        const t = p.trabajo = { ctx: { temas: ctx.temas.slice(0, 10).map(x => ({ titulo: x.titulo, url: x.url, servicio: x.servicio })), lecciones: ctx.lecciones, tipo: tipoDeHoy(ctx.mezcla) } };
+        const t = p.trabajo = { ctx: { temas: ctx.temas.slice(0, 10).map(x => ({ titulo: x.titulo, url: x.url, servicio: x.servicio })), lecciones: ctx.lecciones, tipo: tipoDeHoy(ctx.mezcla), aprendizaje: ctx.aprendizaje } };
         const r = await h.llamar("investigador", "Respondes SOLO JSON.", `Eres el investigador de contenido de JDT TECHNOLOGICS (software a medida, web, apps móviles y automatizaciones en Bogotá).
 Elige 3 temas para un Reel que consiga clientes para JDT: mezcla tendencias de hoy (si alguna conecta con un dolor real de una pyme colombiana) y temas propios de JDT sin usar.
 
@@ -222,7 +226,7 @@ ${ctx.tendencias.map(x => `- ${x.titulo} (${x.url})`).join("\n") || "- (no hubo)
 Temas propios de JDT, del menos usado al más usado:
 ${t.ctx.temas.map(x => `- ${x.titulo} · servicio: ${x.servicio} · ${x.url}`).join("\n")}
 
-Temas en cola (no repetir): ${ctx.enCola.join(" | ") || "ninguno"}
+Temas en cola (no repetir): ${ctx.enCola.join(" | ") || "ninguno"}${aprende(t, "investigador")}
 
 Devuelve {"candidatos":[{"titulo":"...","url":"jdt:slug o https://...","servicio":"servicio de JDT que lo resuelve","angulo":"por qué le duele a un dueño de negocio"}]}`);
         t.candidatos = (r.candidatos || r || []).slice?.(0, 5) || [];
@@ -236,7 +240,7 @@ Devuelve {"candidatos":[{"titulo":"...","url":"jdt:slug o https://...","servicio
         const plan = await h.llamar("jefe", "Respondes SOLO JSON.", `Hoy toca una pieza de tipo "${tipo}": ${MEZCLA[tipo].que}
 Candidatos de Leo: ${JSON.stringify(t.candidatos).slice(0, 2500)}
 Temas propios para el BANNER (debe ser un tema DISTINTO al del Reel): ${t.ctx.temas.slice(0, 8).map(x => `${x.titulo} (${x.url})`).join(" | ")}
-Lecciones del dueño (cúmplelas): ${t.ctx.lecciones || "ninguna aún"}${notasTxt(t)}
+Lecciones del dueño (cúmplelas): ${t.ctx.lecciones || "ninguna aún"}${notasTxt(t)}${aprende(t, "jefe")}
 
 Devuelve {"tema":{"titulo":"...","url":"...","servicio":"..."},"slug":"3-5 palabras en minúsculas con guiones","banner_tema":{"titulo":"...","url":"jdt:..."},"brief_guion":"instrucciones concretas para la guionista: ángulo, gancho de los primeros 2 segundos, formato narrativo, metáfora visual","brief_banner":"instrucciones para el diseñador"}`);
         t.plan = plan;
@@ -249,7 +253,7 @@ Devuelve {"tema":{"titulo":"...","url":"...","servicio":"..."},"slug":"3-5 palab
         const t = p.trabajo, tipo = t.ctx.tipo;
         t.guion = await h.llamar("guionista", SIS_GUION(), `Tema: ${t.plan.tema?.titulo} · Servicio: ${t.plan.tema?.servicio} · Tipo: ${tipo} (${MEZCLA[tipo].que})
 Brief de Dana: ${t.plan.brief_guion}
-Lecciones del dueño: ${t.ctx.lecciones || "ninguna aún"}${notasTxt(t)}
+Lecciones del dueño: ${t.ctx.lecciones || "ninguna aún"}${notasTxt(t)}${aprende(t, "guionista")}
 Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
         const g = t.guion.guion || t.guion;
         h.termina("guionista", `${(g.escenas || []).length} escenas · ${g.concepto || g.formato || ""}`, "Guion entregado");
@@ -259,7 +263,7 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
     async banner(h, p) {
         const t = p.trabajo;
         t.banner = await h.llamar("disenador", SIS_BANNER(), `Tema del banner: ${t.plan.banner_tema?.titulo}
-Brief de Dana: ${t.plan.brief_banner}${notasTxt(t)}
+Brief de Dana: ${t.plan.brief_banner}${notasTxt(t)}${aprende(t, "disenador")}
 Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
         h.termina("disenador", `Banner: ${(t.banner.banner || t.banner).titulo || "?"}`, "Banner entregado");
         return h.siguiente("banner");
@@ -270,7 +274,7 @@ Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
         // Tomás conoce las mismas reglas que Sofi y Mateo: así no pide cambios que los scripts prohíben
         // (p. ej. quitar el look amarillo/azul, que es obligatorio, o el "24/7" del contador, que está permitido).
         const rev = t.revision = await h.llamar("revisor", `${FORMATO_GUION}\n\n${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\n\nEstas son las reglas que validan los scripts. Tus correcciones deben cumplirlas: nunca pidas algo que las rompa ni quitar algo que exigen. Respondes SOLO JSON.`, `Califica de 1 a 10 esta pieza para Instagram de JDT TECHNOLOGICS (objetivo: conseguir clientes). Criterios: gancho en 2 s, claridad, valor real para un dueño de negocio, tipo "${tipo}" bien cumplido, JDT como solución al final, sobrio y creativo (no recargado), sin cifras inventadas ni marcas de terceros, español natural de Colombia.
-Lecciones del dueño: ${t.ctx.lecciones || "ninguna"}${notasTxt(t, "Notas de otros agentes del flujo (tenlas en cuenta al calificar y pedir correcciones)")}
+Lecciones del dueño: ${t.ctx.lecciones || "ninguna"}${notasTxt(t, "Notas de otros agentes del flujo (tenlas en cuenta al calificar y pedir correcciones)")}${aprende(t, "revisor")}
 REEL: ${JSON.stringify(t.guion).slice(0, 5000)}
 BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
 Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, concretas"], "correcciones_banner": ["máx. 2"]}`);
@@ -338,6 +342,13 @@ export function flujoNormal(f) {
     if (base.join() !== BASE_FLUJO.join() || pasos[0]?.etapa !== "investigar") return BASE_FLUJO.map(etapa => ({ etapa }));
     return pasos.slice(0, 15);
 }
+/** La parte del aprendizaje (oficina/aprendizaje.json + decisiones del dueño) que le toca a cada rol. */
+export function aprende(t, rol) {
+    const a = t?.ctx?.aprendizaje || {};
+    const txt = [a.por_rol?.[rol], rol === "revisor" ? a.dueno : "", rol === "jefe" ? a.dueno_jefe : ""].filter(Boolean).join("\n");
+    return txt ? `\n\n${txt}` : "";
+}
+
 function notasTxt(t, titulo = "Notas de otros agentes del flujo (aplícalas si no rompen las reglas)") {
     const n = (t.notas || []).filter(x => x.notas?.length);
     return n.length ? `\n${titulo}:\n${n.map(x => `- ${x.agente}: ${x.notas.join(" | ")}`).join("\n").slice(0, 2500)}` : "";
@@ -738,7 +749,7 @@ async function moverEquipo(fs, rol, estado, burbuja) {
 
 async function contexto(fs) {
     const texto = (r) => r.ok ? r.text() : "";
-    const [temas, historial, mezcla, leccionesRepo, hn, devto, lecciones, cola] = await Promise.all([
+    const [temas, historial, mezcla, leccionesRepo, hn, devto, lecciones, cola, aprendizaje, rechazadas, publicadas] = await Promise.all([
         fetch(RAW + "oficina/temas_jdt.json").then(r => r.ok ? r.json() : []).catch(() => []),
         fetch(RAW + "historial.json").then(r => r.ok ? r.json() : []).catch(() => []),
         fetch(RAW + "mezcla_estado.json").then(r => r.ok ? r.json() : []).catch(() => []),
@@ -746,7 +757,10 @@ async function contexto(fs) {
         fetch("https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=20").then(r => r.json()).catch(() => ({ hits: [] })),
         fetch("https://dev.to/api/articles?top=1&per_page=12", { headers: { "User-Agent": "jdt-oficina" } }).then(r => r.json()).catch(() => []),
         fs.list("OficinaLecciones", { orden: "fecha desc", limite: 8 }).catch(() => []),
-        fs.where("Propuestas", "estado", "pendiente", 10).catch(() => [])
+        fs.where("Propuestas", "estado", "pendiente", 10).catch(() => []),
+        fetch(RAW + "oficina/aprendizaje.json").then(r => r.ok ? r.json() : {}).catch(() => ({})),
+        fs.where("Propuestas", "estado", "rechazada", 40).catch(() => []),
+        fs.where("Propuestas", "estado", "publicada", 40).catch(() => [])
     ]);
     const ultimaVez = Object.fromEntries((historial || []).map(h => [h.url, h.fecha || ""]));
     const enCola = cola.map(p => p.tema?.url).filter(Boolean);
@@ -761,7 +775,26 @@ async function contexto(fs) {
         lecciones: [
             ...lecciones.map(l => `«${l.texto}»`),
             ...String(leccionesRepo).split("\n").filter(l => /^\s*-\s/.test(l)).slice(-6).map(l => l.replace(/^\s*-\s*/, ""))
-        ].join(" · ").slice(0, 2500)
+        ].join(" · ").slice(0, 2500),
+        aprendizaje: { por_rol: (aprendizaje && aprendizaje.por_rol) || {}, ...decisionesDueno(rechazadas, publicadas) }
+    };
+}
+
+/** Cómo calificó Tomás lo que el dueño aprobó o rechazó: si rechazó piezas con nota alta, el revisor va blando. */
+export function decisionesDueno(rechazadas = [], publicadas = [], n = 10) {
+    const fecha = (p, campo) => new Date(p[campo] || p.actualizadaEn || 0).getTime() || 0;
+    const ult = (l, campo) => [...l].sort((a, b) => fecha(b, campo) - fecha(a, campo)).slice(0, n).filter(p => Number(p.nota) > 0);
+    const rech = ult(rechazadas, "rechazadaEn"), apro = ult(publicadas, "publicadaEn");
+    if (!rech.length && !apro.length) return {};
+    const prom = (l) => l.length ? Math.round(l.reduce((s, p) => s + Number(p.nota), 0) / l.length * 10) / 10 : null;
+    const blandas = rech.filter(p => Number(p.nota) >= 8);
+    const motivos = blandas.map(p => (p.motivo || "").trim()).filter(Boolean).slice(0, 4).map(m => `«${m.slice(0, 160)}»`);
+    const lineas = [`DECISIONES DEL DUEÑO SOBRE PIEZAS QUE TÚ CALIFICASTE: aprobó ${apro.length} (tu nota promedio ${prom(apro) ?? "—"}) y rechazó ${rech.length} (tu nota promedio ${prom(rech) ?? "—"}).`];
+    if (blandas.length) lineas.push(`Rechazó ${blandas.length} que tú habías puesto en 8 o más: fuiste blando. No pases a 8 algo que tenga estos problemas: ${motivos.join(" ") || "(no dejó motivo)"}`);
+    const total = rech.length + apro.length;
+    return {
+        dueno: lineas.join("\n"),
+        dueno_jefe: total >= 3 ? `El dueño aprobó ${apro.length} de las últimas ${total} propuestas decididas.` : ""
     };
 }
 
