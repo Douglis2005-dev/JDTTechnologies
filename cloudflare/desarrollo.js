@@ -21,7 +21,7 @@
  */
 import { chatConCadena } from "./oficina.js";
 import { firestore } from "./firestore.js";
-import { leerJSON, cadena, limiteDe } from "./produccion.js";
+import { leerJSON, cadena, limiteDe, despacharPropuesta } from "./produccion.js";
 
 const REPO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO}/main/`;
@@ -81,6 +81,49 @@ export async function pedirCambio(env, { pedido, origen = "manual", contexto = "
     });
     return { id, mensaje: `Listo: ${dev.nombre} lo revisa en los próximos minutos.` };
 }
+/**
+ * Solo una muestra (no cambia código): GitHub renderiza voz, Reel y banner con el código de main.
+ * Corre en el flujo de vista previa (código ya aprobado), así que puede usar ElevenLabs si se pide.
+ */
+export async function pedirMuestra(env, { pedido = "", voz = "local", propuestaId = "", quien = "" }, fs = firestore(env)) {
+    const pieza = await piezaDeMuestra(fs, { id: "x", propuestaId });
+    if (!pieza) throw conEstado("No hay ninguna propuesta con guion y banner para usar de muestra.", 409);
+    const ahora = new Date();
+    const conEleven = voz === "elevenlabs";
+    const id = await fs.add("Propuestas", {
+        clase: "cambio", tipoTarea: "muestra", estado: "cambio_probando", etapa: "muestra", origen: "chat",
+        pedido: String(pedido || "Generar una muestra con el código actual").trim().slice(0, 600), voz: conEleven ? "elevenlabs" : "local",
+        propuestaId, piezaOrigen: pieza.origen, pedidoPor: quien, creadaEn: ahora, actualizadaEn: ahora,
+        progreso: pasosMuestra(ahora, pedido, conEleven, pieza)
+    });
+    await enviarMuestra(env, id, pieza, conEleven);
+    return { id, mensaje: "La muestra está en camino: tarda unos minutos." };
+}
+
+function pasosMuestra(ahora, pedido, conEleven, pieza) {
+    const t = ahora.toISOString();
+    return [{ rol: "dueño", agente: "Tú", paso: "Pidió una muestra", estado: "hecho", inicio: t, fin: t, detalle: String(pedido || "").slice(0, 300) },
+        { rol: "github", agente: "GitHub", paso: `Generar voz, Reel y banner con el código de main (${conEleven ? "ElevenLabs" : "voz local"})`, estado: "trabajando", inicio: t,
+          detalle: `Con la pieza «${pieza.tema?.titulo || pieza.banner?.titulo || "más reciente"}»` }];
+}
+
+async function enviarMuestra(env, id, pieza, conEleven) {
+    await despacharPropuesta(env, "oficina-previa", { ...pieza, id, slug: "muestra", sin_elevenlabs: !conEleven });
+}
+
+/** GitHub devolvió la muestra pedida (llega por el mismo aviso de las vistas previas). */
+export async function muestraLista(fs, c, { ok, resultado, commit, error, ejecucion }) {
+    if (ok && resultado) {
+        const m = urlsMuestra(c.id, resultado, commit, c.id);
+        const progreso = avance(c, { cerrar: { rol: "github", estado: "hecho", detalle: `Muestra lista (${m.voz}${m.duracion ? ", " + Math.round(m.duracion) + " s" : ""})` } });
+        await fs.set(`Propuestas/${c.id}`, { estado: "cambio_mostrado", muestra: m, muestraError: "", ejecucion, progreso, listaEn: new Date(), actualizadaEn: new Date() });
+        return { estado: "cambio_mostrado" };
+    }
+    const motivo = String(error || "No se pudo generar la muestra").slice(-1500);
+    await fs.set(`Propuestas/${c.id}`, { estado: "cambio_error", error: motivo, ejecucion, progreso: avance(c, { cerrar: { rol: "github", estado: "error", detalle: motivo.slice(-600) } }), actualizadaEn: new Date() });
+    return { estado: "cambio_error" };
+}
+
 const TXT_ORIGEN = { chat: "Lo pidió en el chat", manual: "Pidió un cambio", rechazo: "Rechazaste una propuesta", error: "Falló un script", tendencias: "Revisión semanal de tendencias" };
 
 export async function aprobarCambio(env, id, quien) {
@@ -101,6 +144,14 @@ export async function reintentarCambio(env, id, quien) {
     if (!c || c.clase !== "cambio") throw conEstado("El cambio no existe", 404);
     if (/en_curso|probando|aplicando/.test(c.estado)) throw conEstado("El desarrollador ya está trabajando en este cambio", 409);
     if (c.estado === "cambio_aplicado") throw conEstado("Este cambio ya está aplicado en main", 409);
+    if (c.tipoTarea === "muestra") {
+        const pieza = await piezaDeMuestra(fs, { id: "x", propuestaId: c.propuestaId || "" });
+        if (!pieza) throw conEstado("No hay ninguna propuesta con guion y banner para usar de muestra.", 409);
+        const ahora = new Date(), conEleven = c.voz === "elevenlabs";
+        await enviarMuestra(env, id, pieza, conEleven);
+        await fs.set(`Propuestas/${id}`, { estado: "cambio_probando", error: "", muestra: null, progreso: [...(c.progreso || []), ...pasosMuestra(ahora, "Generar otra muestra", conEleven, pieza)].slice(-40), reintentos: (c.reintentos || 0) + 1, actualizadaEn: ahora });
+        return { estado: "cambio_probando" };
+    }
     if (c.rama) await despachar(env, "oficina-cambio-aplicar", { id, modo: "borrar", rama: c.rama }).catch(() => {});
     const ahora = new Date();
     const progreso = [...(c.progreso || []), { rol: "dueño", agente: "Tú", paso: "Pidió reintentar", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: "Se empieza de nuevo desde el análisis." }];
@@ -385,7 +436,7 @@ export async function vigilarDesarrollo(fs) {
     for (const est of ["cambio_probando", "cambio_aplicando"]) {
         for (const c of await fs.where("Propuestas", "estado", est, 10).catch(() => [])) {
             if (minutosDesde(c.actualizadaEn) < MIN_COLGADO_GITHUB) continue;
-            const motivo = `GitHub Actions no respondió en ${MIN_COLGADO_GITHUB} minutos (revisa el flujo oficina-cambio en jdt-contenido).`;
+            const motivo = `GitHub Actions no respondió en ${MIN_COLGADO_GITHUB} minutos (revisa el flujo ${c.tipoTarea === "muestra" ? "oficina-render" : "oficina-cambio"} en jdt-contenido).`;
             await fs.set(`Propuestas/${c.id}`, { estado: "cambio_error", error: motivo, progreso: avance(c, { cerrar: { estado: "error", detalle: motivo } }), actualizadaEn: new Date() }).catch(() => {});
             colgados.push(c.id);
         }
@@ -444,10 +495,10 @@ export async function piezaDeMuestra(fs, c) {
 }
 
 /** URLs de la muestra en la rama oficina-previas (solo rutas de medios válidas). */
-export function urlsMuestra(id, resultado = {}, commit = "") {
-    const raw = (rel) => RUTA_MEDIO.test(String(rel || "")) ? `https://raw.githubusercontent.com/${REPO}/oficina-previas/previas/cambio-${id}/${rel}` : "";
+export function urlsMuestra(id, resultado = {}, commit = "", carpeta = "cambio-" + id) {
+    const raw = (rel) => RUTA_MEDIO.test(String(rel || "")) ? `https://raw.githubusercontent.com/${REPO}/oficina-previas/previas/${carpeta}/${rel}` : "";
     const voz = resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local";
-    return { video: raw(resultado.video), banner: raw(resultado.banner), voz, duracion: Number(resultado.duracion_s) || null,
+    return { video: raw(resultado.video), banner: raw(resultado.banner), audio: raw(resultado.audio), voz, duracion: Number(resultado.duracion_s) || null,
         estiloBanner: String(resultado.estilo_banner || "").slice(0, 40), commit: String(commit).slice(0, 40) };
 }
 

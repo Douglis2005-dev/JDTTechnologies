@@ -18,7 +18,7 @@
  */
 
 import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion } from "./produccion.js";
-import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, cambioProbado, cambioAplicado } from "./desarrollo.js";
+import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pedirMuestra, cambioProbado, cambioAplicado } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
 
 const PROVEEDORES = {
@@ -71,6 +71,7 @@ export async function manejarOficina(request, env, prefijo = "") {
             // Agente desarrollador: pedir, aprobar o rechazar cambios de código de jdt-contenido
             if (ruta === "/cambios" && request.method === "POST") {
                 const body = await request.json().catch(() => ({}));
+                if (body.tipo === "muestra") return responder(await pedirMuestra(env, { pedido: body.pedido, voz: body.voz, propuestaId: body.propuestaId, quien: usuario.email }));
                 return responder(await pedirCambio(env, { pedido: body.pedido, origen: body.origen === "chat" ? "chat" : "manual", contexto: body.contexto, quien: usuario.email }));
             }
             const cambio = ruta.match(/^\/cambios\/([A-Za-z0-9_-]+)\/(aprobar|rechazar|reintentar|borrar)$/);

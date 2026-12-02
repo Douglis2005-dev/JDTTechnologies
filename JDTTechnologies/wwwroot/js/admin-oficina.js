@@ -421,11 +421,13 @@ const REGLAS_DESARROLLADOR = `EXCEPCIÓN PARA TI (DESARROLLADOR), por encima de 
 - Si te falta un archivo, pide su nombre (lista en el material). Lo que no ves son los logs completos de GitHub Actions: solo los errores que guardó la oficina.
 - Tus tareas (las que creas aquí) sí leen los archivos que necesiten de main, escriben el cambio y lo prueban en GitHub en una rama aparte.`;
 
-const FORMATO_DESARROLLADOR = `TU CHAT CREA TAREAS DE CÓDIGO:
-- Si en su último mensaje el dueño te pide un cambio concreto a los scripts de jdt-contenido (arreglar algo, agregar un icono, estilo, plantilla, escena, validación, etc.), crea la tarea: "crear_tarea": true y en "pedido" escribe la instrucción completa y autocontenida (con los detalles que dio antes en este chat), como se la dirías a otro programador.
-- Si solo pregunta, conversa, o no está claro qué cambiar, "crear_tarea": false y pregunta lo que falte.
-- Nunca digas que ya cambiaste el código: la tarea la trabajas en los próximos minutos, se prueba en una rama aparte y el dueño la aprueba en «Tareas del equipo».
-Devuelve SOLO JSON: {"respuesta": "lo que le contestas al dueño, corto", "crear_tarea": true|false, "pedido": "instrucción para la tarea o vacío"}`;
+const FORMATO_DESARROLLADOR = `TU CHAT CREA TAREAS:
+- MUESTRA (no toca código): si el dueño quiere oír, ver, probar o previsualizar cómo suena la voz o cómo queda el Reel o el banner ("genera una prueba", "quiero escuchar el audio", "muéstrame cómo queda"), pide una muestra: "generar_muestra": true. GitHub renderiza el audio, el Reel y el banner con el código actual y le aparecen en «Tareas del equipo». Eso NO es escribir una prueba de Python: nunca crees un archivo tests/ para esto.
+  En "voz" pon "elevenlabs" solo si pide esa voz explícitamente; si no, "local" (la de respaldo, no gasta créditos).
+- CAMBIO DE CÓDIGO: si en su último mensaje te pide un cambio concreto a los scripts de jdt-contenido (arreglar algo, agregar un icono, estilo, plantilla, escena, validación, etc.), crea la tarea: "crear_tarea": true y en "pedido" escribe la instrucción completa y autocontenida (con los detalles que dio antes en este chat), como se la dirías a otro programador. Si el cambio toca voz, Reel o banner, la tarea ya trae su propia muestra con el código nuevo: no hace falta pedirla aparte.
+- Si solo pregunta, conversa, o no está claro qué quiere, "crear_tarea": false, "generar_muestra": false y pregunta lo que falte.
+- Nunca digas que ya cambiaste el código ni que ya está la muestra: GitHub la genera en unos minutos; los cambios se prueban en una rama aparte y el dueño los aprueba en «Tareas del equipo».
+Devuelve SOLO JSON: {"respuesta": "lo que le contestas al dueño, corto", "crear_tarea": true|false, "pedido": "instrucción para la tarea o vacío", "generar_muestra": true|false, "voz": "local"|"elevenlabs"}`;
 
 // Scripts de jdt-contenido que el desarrollador puede leer y tocar (igual que ARCHIVOS en cloudflare/desarrollo.js).
 const SCRIPTS = ["render_video.py", "render_banner_html.py", "render_banner.py", "estilos.py", "iconos.py", "caption.py", "sincronia.py", "oficina_render.py", "voz_local.py", "calidad.py", "mezcla.py", "musica.py"];
@@ -486,6 +488,14 @@ async function responderDesarrollador(ctx, a, mensajes) {
     try { d = JSON.parse(String(r.texto).replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return r; }
     let texto = String(d.respuesta || "").trim() || "Listo.";
     let tarea = false;
+    if (d.generar_muestra && !d.crear_tarea && !ctx.local) {
+        try {
+            const ultimo = String(mensajes[mensajes.length - 1]?.content || "").slice(0, 600);
+            await api(ctx, "/cambios", { tipo: "muestra", pedido: ultimo, voz: d.voz === "elevenlabs" ? "elevenlabs" : "local" });
+            texto += `\n\n🎧 Pedí la muestra (${d.voz === "elevenlabs" ? "ElevenLabs" : "voz local"}). En unos minutos la escuchas en «Tareas del equipo».`;
+            tarea = true;
+        } catch (err) { texto += `\n\n(No pude pedir la muestra: ${err.message})`; }
+    }
     if (d.crear_tarea && String(d.pedido || "").trim() && !ctx.local) {
         try {
             const contexto = material.errores.map(e => `${e.titulo}:\n${e.texto.slice(-1200)}`).join("\n\n").slice(0, 3800);

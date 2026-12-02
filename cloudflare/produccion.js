@@ -17,7 +17,7 @@
  */
 import { chatConCadena } from "./oficina.js";
 import { firestore } from "./firestore.js";
-import { pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias } from "./desarrollo.js";
+import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias } from "./desarrollo.js";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO_CONTENIDO}/main/`;
@@ -423,6 +423,7 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
     const fs = firestore(env);
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) return { error: "no existe" };
+    if (p.clase === "cambio") return muestraLista(fs, p, { ok, resultado, commit, error, ejecucion });
     if (ok) {
         const raw = (rel) => `https://raw.githubusercontent.com/${REPO_CONTENIDO}/oficina-previas/previas/${id}/${rel}`;
         const voz = resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local";
@@ -709,6 +710,7 @@ export function tipoDeHoy(registros) {
     return mejor;
 }
 
+export { despachar as despacharPropuesta };
 async function despachar(env, evento, propuesta) {
     if (!env.GITHUB_TOKEN) throw new Error("Falta el secreto GITHUB_TOKEN en el worker (permiso Contents: read/write en jdt-contenido)");
     const limpia = JSON.parse(JSON.stringify(propuesta, (k, v) => (["revision", "notas", "errores", "creadaEn", "actualizadaEn", "aprobadaEn", "listaEn", "error"].includes(k) ? undefined : v)));

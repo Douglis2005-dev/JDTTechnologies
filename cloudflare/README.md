@@ -139,6 +139,10 @@ Primer despliegue automático desde GitHub: 2026-11-29.
   misma máquina sin secretos (por eso la voz es la local, sin ElevenLabs), y la deja en
   `oficina-previas/previas/cambio-<id>/`. La tarjeta del cambio muestra el video y el banner antes de aprobar.
   Si la muestra falla, el cambio igual queda listo y se ve el motivo.
+- **Muestra sin cambio:** si en el chat le pides oír o ver una prueba («genera una prueba del audio»), el chat responde
+  `generar_muestra: true` y llama `POST /cambios` con `tipo: "muestra"` y `voz: "local" | "elevenlabs"`. No toca código:
+  se manda al flujo de vista previa (`oficina-previa`, código de main) con `sin_elevenlabs` según la voz, y la tarea
+  (`tipoTarea: "muestra"`, estado `cambio_mostrado`) trae el audio solo, el Reel y el banner. «Generar otra» la repite.
 - **Al aprobar:** pasa a Claude-testing, main y SandBox. ChatGPT-testing nunca se toca. Al rechazar se borra la rama
   y el motivo queda como lección (`OficinaLecciones`, tipo `codigo`).
 - Los cambios se guardan en `Propuestas` con `clase: "cambio"` y estados `cambio_*`: no necesitan reglas nuevas de Firestore.

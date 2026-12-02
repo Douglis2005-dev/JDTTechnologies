@@ -356,6 +356,7 @@ const ESTADOS_CAMBIO = {
     cambio_en_curso: { txt: "El desarrollador está trabajando", clase: "trabajando" },
     cambio_probando: { txt: "Probando en GitHub", clase: "trabajando" },
     cambio_listo: { txt: "Listo para que lo revises", clase: "esperando" },
+    cambio_mostrado: { txt: "Muestra lista", clase: "esperando" },
     cambio_aplicando: { txt: "Pasando a main", clase: "trabajando" },
     cambio_aplicado: { txt: "Aplicado en main", clase: "libre" },
     cambio_rechazado: { txt: "Rechazado", clase: "rechazada" },
@@ -415,6 +416,13 @@ function nodoMuestra(m, titulo = "") {
         muestra.appendChild(figB);
     }
     caja.appendChild(muestra);
+    if (m.audio) {
+        const audio = document.createElement("audio");
+        audio.controls = true; audio.preload = "metadata"; audio.src = m.audio;
+        const figA = el("figure", "of-muestra-audio"); figA.append(audio, el("figcaption", "", "Solo la voz · " + (m.voz || "")));
+        audio.addEventListener("error", () => figA.appendChild(enlace("Abrir el audio en otra pestaña", m.audio)));
+        caja.appendChild(figA);
+    }
     return caja;
 }
 
@@ -439,8 +447,8 @@ function tarjetaCambio(ctx, c, anidado = false) {
     }
     if (Array.isArray(c.progreso) && c.progreso.length) art.appendChild(lineaProgreso(ctx, c));
     if (c.muestra?.video || c.muestra?.banner) {
-        art.appendChild(nodoMuestra(c.muestra, "Muestra con el código nuevo"));
-        if (c.muestra.voz === "voz local") art.appendChild(el("p", "of-prop-nota", "La voz de la muestra es la local de respaldo: ElevenLabs solo se usa cuando se produce de verdad."));
+        art.appendChild(nodoMuestra(c.muestra, c.tipoTarea === "muestra" ? "Muestra con el código actual" : "Muestra con el código nuevo"));
+        if (c.muestra.voz === "voz local" && c.tipoTarea !== "muestra") art.appendChild(el("p", "of-prop-nota", "La voz de la muestra es la local de respaldo: ElevenLabs solo se usa cuando se produce de verdad."));
     } else if (c.muestraError && c.estado === "cambio_listo") {
         art.appendChild(el("p", "of-prop-nota", "No se pudo generar la muestra: " + String(c.muestraError).split("\n").filter(Boolean).slice(-2).join(" ")));
     }
@@ -494,9 +502,9 @@ function botonesDueño(ctx, c, acciones, msg) {
         try { await api(ctx, `/cambios/${c.id}/${ruta}`); ctx.setMsg(msg, ""); }
         catch (err) { ctx.setMsg(msg, "No se pudo: " + err.message, "error"); b.disabled = false; }
     };
-    if (/error|descartado|rechazado/.test(c.estado || "")) {
-        const b = boton("Reintentar", "adm-btn adm-btn-ghost");
-        b.addEventListener("click", () => llamar(b, "reintentar", "El desarrollador lo retoma en los próximos minutos…"));
+    if (/error|descartado|rechazado|mostrado/.test(c.estado || "")) {
+        const b = boton(c.estado === "cambio_mostrado" ? "Generar otra" : "Reintentar", "adm-btn adm-btn-ghost");
+        b.addEventListener("click", () => llamar(b, "reintentar", c.tipoTarea === "muestra" ? "Pidiendo otra muestra a GitHub…" : "El desarrollador lo retoma en los próximos minutos…"));
         acciones.appendChild(b);
     }
     if (!/probando|aplicando/.test(c.estado || "")) {
@@ -512,7 +520,7 @@ function botonesDueño(ctx, c, acciones, msg) {
 export function grupoTarea(estado) {
     const e = String(estado || "");
     if (/error/.test(e)) return "error";
-    if (/listo/.test(e)) return "revisar";
+    if (/listo|mostrado/.test(e)) return "revisar";
     if (/aplicado|descartado|rechazado|terminada/.test(e)) return "terminadas";
     return "activas";
 }
