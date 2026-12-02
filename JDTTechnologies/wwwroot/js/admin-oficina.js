@@ -1238,6 +1238,12 @@ function pintarAgenteLista(ctx, ul, a) {
         const txt = document.createElement("span"); txt.className = "of-agente-txt";
         const b = document.createElement("b"); b.textContent = a.nombre + (a.esJefe ? " ★" : "");
         const rol = document.createElement("small"); rol.textContent = a.rol;
+        if (a.desempeno?.texto) {
+            const hv = document.createElement("span"); hv.className = "of-hoja";
+            hv.textContent = " · " + a.desempeno.texto;
+            hv.title = "Hoja de vida: cambios que pasaron QA y pruebas al primer intento (para QA: revisiones que acertaron)";
+            rol.appendChild(hv);
+        }
         const nota = document.createElement("i"); nota.textContent = a.burbuja || "Sin novedades";
         txt.append(b, rol, nota);
         const est = document.createElement("span");

@@ -20,6 +20,7 @@
  * mismas reglas de lectura que la bandeja). Oficina/desarrollo guarda el turno en curso.
  */
 import { chatConCadena } from "./oficina.js";
+import { registrarLeccion, leerLecciones, lineaDeError, anotar, ordenarPorDesempeno, desempenoDe } from "./desempeno.js";
 import { firestore } from "./firestore.js";
 import { leerJSON, cadena, limiteDe, despacharPropuesta, instruccionesArea, reintentarPrevias } from "./produccion.js";
 import { avisar } from "./avisos.js";
@@ -187,6 +188,7 @@ export async function aprobarCambio(env, id, quien) {
     await despachar(env, "oficina-cambio-aplicar", { id, modo: "aplicar", rama: c.rama });
     const progreso = avance(c, { agregar: [{ rol: "github", agente: "GitHub", paso: "Pasar a Claude-testing, main y SandBox" }], cerrar: { rol: "dueño", estado: "hecho", detalle: "Aprobado" } });
     await fs.set(`Propuestas/${id}`, { estado: "cambio_aplicando", aprobadaPor: quien, aprobadaEn: new Date(), progreso, actualizadaEn: new Date() });
+    if (c.autor?.agenteId) await anotar(fs, c.autor.agenteId, "aprobado").catch(() => {});
     await estadoDev(fs, "trabajando", "Pasando tu cambio aprobado a main…", null, destinoDe(c));
     return { estado: "cambio_aplicando" };
 }
@@ -231,14 +233,18 @@ export async function borrarCambio(env, id) {
     return { borrado: true };
 }
 
-export async function rechazarCambio(env, id, motivo, quien) {
-    const fs = firestore(env);
+export async function rechazarCambio(env, id, motivo, quien, fs = firestore(env)) {
     const c = await fs.get(`Propuestas/${id}`);
     if (!c || c.clase !== "cambio") throw conEstado("El cambio no existe", 404);
     motivo = String(motivo || "").trim().slice(0, 500);
     const progreso = avance(c, { cerrar: { rol: "dueño", estado: "error", detalle: "Rechazado" + (motivo ? ": " + motivo : "") } });
     await fs.set(`Propuestas/${id}`, { estado: "cambio_rechazado", motivo, rechazadaPor: quien, rechazadaEn: new Date(), progreso, actualizadaEn: new Date() });
-    if (motivo) await fs.add("OficinaLecciones", { tipo: destinoDe(c).leccion, texto: motivo, cambio: id, pedido: c.pedido || "", fecha: new Date() }).catch(() => {});
+    if (motivo) await registrarLeccion(fs, { tipo: destinoDe(c).leccion, para: "dev", texto: motivo, origen: "el dueño lo rechazó", cambio: id, pedido: c.pedido }).catch(() => {});
+    if (c.autor?.agenteId) await anotar(fs, c.autor.agenteId, "rechazado").catch(() => {});
+    if (c.revisorQA) {
+        await anotar(fs, c.revisorQA, "qaFallo").catch(() => {});
+        if (motivo) await registrarLeccion(fs, { tipo: destinoDe(c).leccion, para: "qa", texto: `Aprobaste un cambio que el dueño rechazó: ${motivo}`, origen: "el dueño", cambio: id, pedido: c.pedido }).catch(() => {});
+    }
     if (c.rama) await borrarRama(env, c).catch(() => {});
     await estadoTrasDecision(fs, c, "Rechazaste el cambio");
     return { estado: "cambio_rechazado" };
@@ -256,6 +262,7 @@ export async function cambioProbado(env, { id, ok, salida = "", diff = "", rama 
         salida = `Las pruebas pasaron, pero la muestra con el código nuevo falló (el script real se cae):\n${String(muestraError).slice(-2500)}`;
     }
     const prueba = { ok: !!ok, salida: String(salida).slice(-6000), diff: String(diff).slice(0, 30000), ejecucion };
+    await anotarPrueba(fs, c, ok, salida).catch(() => {});
     if (ok) {
         const m = muestra?.resultado ? urlsMuestra(id, muestra.resultado, muestra.commit) : null;
         const nota = m?.video || m?.banner ? `. Generó una muestra con el código nuevo (${m.voz})` : muestraError ? ". No se pudo generar la muestra: " + String(muestraError).slice(-300) : "";
@@ -348,7 +355,7 @@ async function analizar(env, fs, c, dev) {
     await estadoDev(fs, "trabajando", "Analizando un pedido…", dev);
     const inicio = new Date().toISOString();
     const dest = destinoDe(c);
-    const lecciones = (await fs.where("OficinaLecciones", "tipo", dest.leccion, 8).catch(() => [])).map(l => `- ${l.texto}`).join("\n");
+    const lecciones = await leerLecciones(fs, dest.leccion, "dev", 8);
     const lista = Object.entries(dest.archivos).map(([a, d]) => `- ${a}: ${d}`).join("\n");
     // Mapa del código real: funciones de cada archivo y las líneas que coinciden con el pedido. Así elige los
     // archivos donde de verdad está lo que se pide, en vez de suponerlo.
@@ -360,7 +367,7 @@ Archivos que puedes tocar${dest.id === "web" ? " (y páginas nuevas JDTTechnolog
 ${lista}
 
 ${mapa}
-${lecciones ? `\nCosas que el dueño ya te rechazó antes:\n${lecciones}\n` : ""}
+${lecciones ? `\nErrores tuyos de antes (el dueño, QA o las pruebas te los marcaron; no los repitas):\n${lecciones}\n` : ""}
 Elige los archivos por lo que muestra el mapa del código real, no por suposición. Si el pedido da por hecho algo que no aparece en el código (por ejemplo un valor o una función que no existe), dilo en "razon" y planea sobre lo que sí hay.
 Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases", "archivos": ["TODOS los que vas a tocar, máx. ${dest.id === "web" ? 5 : 3}"], "plan": "qué vas a cambiar en cada archivo, concreto, citando funciones o líneas del mapa"}.`;
     const r = await llamar(env, fs, dev, dest.sis, pedido);
@@ -388,6 +395,7 @@ async function proponer(env, fs, c, dev) {
     const inicio = new Date().toISOString();
     // En una corrección, también lee los archivos que nombra el error (p. ej. una prueba vieja que ahora falla).
     const dest = destinoDe(c);
+    const lecciones = await leerLecciones(fs, dest.leccion, "dev", 6);
     const delError = c.ultimoError ? [...String(c.ultimoError).matchAll(dest.id === "web" ? /\b(JDTTechnologies\/[\w./-]+\.(?:cshtml|html|xml|txt))\b/g : /\b(tests\/test_\w+\.py|\w+\.py)\b/g)].map(m => m[1]) : [];
     const archivos = [...new Set([...(c.archivos || []), ...delError])].filter(dest.permitido).slice(0, dest.id === "web" ? 6 : 5);
     // La página se lee en el commit exacto de main sobre el que después se crea la rama (sin caché vieja).
@@ -405,7 +413,7 @@ ${c.contexto ? `Contexto:\n${c.contexto}\n` : ""}Plan acordado: ${c.plan || "(si
 ${c.mapa ? `Líneas del código que tienen que ver con el pedido:\n${c.mapa}\n` : ""}Si el plan da por hecho algo que no está en estos archivos, no lo inventes: trabaja sobre el código real y explícalo en el resumen.
 ${c.ultimoError ? `\nTu intento anterior falló. Corrígelo:\n${c.ultimoError}\n${c.cambios?.length ? `Cambios que habías propuesto: ${recortar(JSON.stringify(c.cambios), 6000)}\n` : ""}
 Ojo: ese intento NO quedó guardado. Vuelve a escribir la lista COMPLETA de cambios contra los archivos de main que ves abajo (una prueba que creaste antes se crea otra vez con "buscar": ""; si el archivo de pruebas ya aparece abajo, lo que pongas con "buscar": "" se agrega al final). Si una prueba vieja choca con lo que pidió el dueño, ajústala; no la borres para que pase.\n` : ""}
-Archivos actuales (rama main):
+${lecciones ? `\nErrores tuyos de antes (no los repitas):\n${lecciones}\n` : ""}Archivos actuales (rama main):
 ${codigo || "(ninguno: solo pruebas nuevas)"}
 ${dest.id === "web" ? "\nLas líneas marcadas ⟪…⟫ son dibujos SVG o datos largos: no son SEO, no las toques ni las incluyas en \"buscar\".\n" : ""}
 Devuelve {"resumen": "qué cambia y por qué, para el dueño, máx. 5 líneas", "cambios": [{"archivo": "${dest.ejemplo}", "buscar": "texto EXACTO que hoy está en el archivo y aparece UNA sola vez (incluye líneas vecinas si hace falta)", "reemplazar": "el texto nuevo"}], "pruebas": "${dest.id === "web" ? "qué debería mejorar en Google y cómo comprobarlo" : "qué valida la prueba que agregaste"}"}.
@@ -440,6 +448,8 @@ ${dest.crear}`;
         const detalle = `${qa.nombre} (QA) lo devolvió:\n${qa.problemas.map(x => "- " + x).join("\n")}`;
         const pasoQa = { rol: "qa", agente: qa.nombre, agenteId: qa.id, paso: "Revisar el cambio antes de probarlo", inicio: qa.inicio, fin: new Date().toISOString(), modelo: qa.modelo, estado: "error", detalle };
         const prog = [...(c.progreso || []), { ...paso, estado: "hecho", detalle: recortar(r.json.resumen || "", 600) }, pasoQa];
+        await anotar(fs, dev.id, "devueltoQA", r.modeloId).catch(() => {});
+        await registrarLeccion(fs, { tipo: dest.leccion, para: "dev", texto: qa.problemas[0], origen: `QA (${qa.nombre})`, cambio: c.id, pedido: c.pedido }).catch(() => {});
         if (vueltas + 1 >= MAX_VUELTAS) {
             await fs.set(`Propuestas/${c.id}`, { estado: "cambio_error", error: detalle, cambios, progreso: prog, actualizadaEn: new Date() });
             await estadoDev(fs, "error", "QA no aprobó el cambio", dev);
@@ -461,7 +471,8 @@ ${dest.crear}`;
     }
     const progreso = [...(c.progreso || []), { ...paso, estado: "hecho", detalle: recortar(r.json.resumen || "", 600) }, ...pasoQaOk,
         { rol: "github", agente: "GitHub", paso: dest.id === "web" ? "Armar la página y auditar el SEO en una rama aparte" : "Probar en una rama aparte", estado: "trabajando", inicio: new Date().toISOString() }];
-    await fs.set(`Propuestas/${c.id}`, { estado: "cambio_probando", archivos, resumen: recortar(r.json.resumen || "", 1200), pruebas: recortar(r.json.pruebas || "", 600), cambios, rama, ...extra, ultimoError: "", progreso, actualizadaEn: new Date() });
+    await fs.set(`Propuestas/${c.id}`, { estado: "cambio_probando", archivos, resumen: recortar(r.json.resumen || "", 1200), pruebas: recortar(r.json.pruebas || "", 600), cambios, rama, ...extra, ultimoError: "", progreso,
+        autor: { agenteId: dev.id, modelo: r.modeloId || "" }, revisorQA: qa?.aprobado ? qa.id : "", actualizadaEn: new Date() });
     await estadoDev(fs, "trabajando", "Probando el cambio en GitHub…", dev);
     return { libre: true, rama, cambios: cambios.length };
 }
@@ -478,6 +489,19 @@ export function agregarAlFinal(cambios, textos, dest = DESTINOS.contenido) {
         if (actual.includes(x.reemplazar.trim())) return x;   // ya está: que lo marque revisarCambios
         return { ...x, buscar: actual, reemplazar: actual.replace(/\s*$/, "") + "\n\n\n" + x.reemplazar.replace(/^\s+/, "") + (x.reemplazar.endsWith("\n") ? "" : "\n") };
     });
+}
+
+/** Resultado de GitHub en la hoja de vida: el autor acierta o falla; QA acierta si lo que aprobó pasó. */
+async function anotarPrueba(fs, c, ok, salida) {
+    if (!c.autor?.agenteId || c.estado !== "cambio_probando") return;   // un aviso repetido de GitHub no cuenta dos veces
+    const dest = destinoDe(c);
+    await anotar(fs, c.autor.agenteId, ok ? "acierto" : "falloPruebas", c.autor.modelo);
+    if (c.revisorQA) await anotar(fs, c.revisorQA, ok ? "qaAcierto" : "qaFallo");
+    if (ok) return;
+    const linea = lineaDeError(salida);
+    if (!linea) return;
+    await registrarLeccion(fs, { tipo: dest.leccion, para: "dev", texto: `Un cambio tuyo hizo fallar las pruebas: ${linea}`, origen: "pruebas de GitHub", cambio: c.id, pedido: c.pedido });
+    if (c.revisorQA) await registrarLeccion(fs, { tipo: dest.leccion, para: "qa", texto: `Dejaste pasar un cambio que falló en las pruebas: ${linea}`, origen: "pruebas de GitHub", cambio: c.id, pedido: c.pedido });
 }
 
 /** El agente QA del área de IT (rol «QA» o «tester»); el revisor de contenido (Tomás) no cuenta. */
@@ -498,6 +522,7 @@ export async function revisionQA(env, fs, c, cambios, resumen, textos) {
         return `--- Cambio ${i + 1}: ${x.archivo}\nANTES:\n${recortar(antes || "(archivo nuevo)", 2500)}\nDESPUÉS:\n${recortar(x.buscar && x.buscar === textos[x.archivo] ? x.reemplazar.slice(x.buscar.length) : x.reemplazar, 2500)}`;
     }).join("\n\n").slice(0, 14000);
     const config = (await fs.get("Oficina/config")) || {};
+    const lecciones = await leerLecciones(fs, destinoDe(c).leccion, "qa", 6);
     const r = await chatConCadena(env, {
         modelos: cadena(qa).slice(0, 2).map(id => ({ id, limiteDia: limiteDe(config, id) })),
         sistema: `${qa.prompt || ""}\n\n${instruccionesArea(config, qa)}\n\nEres QA de los scripts de jdt-contenido (Reels y banners). Revisas un cambio de código ANTES de probarlo. Recházalo solo por problemas reales:
@@ -506,7 +531,8 @@ export async function revisionQA(env, fs, c, cambios, resumen, textos) {
 - borra, debilita o cambia lo que esperan las pruebas existentes para poder pasar;
 - cambia valores por defecto o parámetros de calidad sin que el pedido lo diga;
 - toca archivos que no tienen que ver con el pedido.
-No rechaces por estilo ni por gustos. Respondes SOLO JSON: {"aprobado": true|false, "problemas": ["concretos, máx. 4"], "nota": "una línea para el dueño"}`.trim(),
+No rechaces por estilo ni por gustos. Si el pedido nombra un valor o un cambio concreto (p. ej. «noise_scale 0.4»), hacerlo NO es un motivo de rechazo: es lo que se pidió.
+${lecciones ? `Errores tuyos de antes (no los repitas):\n${lecciones}\n` : ""} Respondes SOLO JSON: {"aprobado": true|false, "problemas": ["concretos, máx. 4"], "nota": "una línea para el dueño"}`.trim(),
         mensajes: [{ role: "user", content: `Pedido del dueño: ${c.pedido}\n${c.plan ? `Plan acordado: ${c.plan}\n` : ""}Resumen del desarrollador: ${resumen}\n\nCambios propuestos:\n${diff}` }],
         json: true, limiteMs: 90000
     });
@@ -806,12 +832,12 @@ async function estadoDev(fs, estado, burbuja, dev, dest) {
 async function llamar(env, fs, dev, sistema, pedido) {
     const config = (await fs.get("Oficina/config")) || {};
     const r = await chatConCadena(env, {
-        modelos: cadena(dev).map(id => ({ id, limiteDia: limiteDe(config, id) })),
+        modelos: ordenarPorDesempeno(cadena(dev), await desempenoDe(fs, dev.id)).map(id => ({ id, limiteDia: limiteDe(config, id) })),
         sistema: `${dev.prompt || ""}\n\n${instruccionesArea(config, dev)}\n\n${sistema}`.trim(),
         mensajes: [{ role: "user", content: pedido }],
         json: true, limiteMs: LIMITE_ETAPA_MS, maxCaracteres: MAX_CODIGO + 20000
     });
-    return { json: leerJSON(r.texto), modelo: r.modelo + (r.intentos?.length ? ` (tras ${r.intentos.length} fallido${r.intentos.length > 1 ? "s" : ""})` : "") };
+    return { json: leerJSON(r.texto), modeloId: r.modelo, modelo: r.modelo + (r.intentos?.length ? ` (tras ${r.intentos.length} fallido${r.intentos.length > 1 ? "s" : ""})` : "") };
 }
 
 /** La pieza con la que se renderiza la muestra: la propuesta que originó el cambio o la más reciente que tenga guion y banner. */
