@@ -39,7 +39,34 @@ const SITIO = "https://jdt.technologicsjdt.workers.dev";
 const MAX_MATERIAL = 21000;
 
 const recortar = (t, n) => { t = String(t || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
-const leerJSON = (t) => { try { return JSON.parse(String(t).replace(/^```(?:json)?\s*|\s*```$/g, "").match(/\{[\s\S]*\}/)?.[0] || "{}"); } catch { return {}; } };
+const CAMPOS_RESPUESTA = ["respuesta", "texto", "mensaje", "reply", "answer", "response", "content"];
+/**
+ * Algunos modelos envuelven su JSON en una llave inventada ({".json": {"respuesta": …}}, {"data": {…}}): se
+ * desenvuelve mientras haya una sola llave cuyo valor sea otro objeto, para que la respuesta no salga cruda.
+ */
+export function desenvolver(d) {
+    for (let i = 0; i < 3 && d && typeof d === "object" && !Array.isArray(d); i++) {
+        const llaves = Object.keys(d);
+        if (llaves.length !== 1 || CAMPOS_RESPUESTA.includes(llaves[0]) || !d[llaves[0]] || typeof d[llaves[0]] !== "object" || Array.isArray(d[llaves[0]])) break;
+        d = d[llaves[0]];
+    }
+    return d && typeof d === "object" ? d : {};
+}
+const leerJSON = (t) => { try { return desenvolver(JSON.parse(String(t).replace(/^```(?:json)?\s*|\s*```$/g, "").match(/\{[\s\S]*\}/)?.[0] || "{}")); } catch { return {}; } };
+
+/**
+ * Lo que dice un agente, listo para mostrar: si el modelo devolvió JSON en vez de texto, se toma su respuesta;
+ * y se quita el «[Douglas] » que a veces copian del formato de los grupos.
+ */
+export function textoAgente(t) {
+    let texto = String(t ?? "").trim();
+    if (/^(```|\{)/.test(texto)) {
+        const d = leerJSON(texto);
+        const campo = CAMPOS_RESPUESTA.find(k => typeof d[k] === "string" && d[k].trim());
+        if (campo) texto = d[campo].trim();
+    }
+    return texto.replace(/^\[[^\]\n]{1,40}\]\s*/, "").trim();
+}
 const minutosDesde = (v) => { const d = v ? new Date(v) : null; return d && !isNaN(d) ? (Date.now() - d.getTime()) / 60000 : Infinity; };
 const conEstado = (msg, status) => { const e = new Error(msg); e.status = status; return e; };
 const rutaChat = (tipo, id) => tipo === "grupo" ? `Agentes/grupo-${id}/mensajes` : `Agentes/${id}/mensajes`;
@@ -209,9 +236,10 @@ async function modelo(env, of, agente, mensajes, { json = false, extra = "" } = 
     return chatConCadena(env, { modelos: orden.map(id => ({ id, limiteDia: limites[id] || 0 })), sistema, mensajes, json, limiteMs: LIMITE_MODELO_MS });
 }
 
-const ponerEstado = (fs, id, estado, burbuja = "") => fs.set(`Agentes/${id}`, { estado, burbuja, actualizadoEn: new Date() }).catch(() => {});
+const ponerEstado = (fs, id, estado, burbuja = "") => fs.set(`Agentes/${id}`, { estado, burbuja: textoAgente(burbuja), actualizadoEn: new Date() }).catch(() => {});
 
 async function guardarMensaje(fs, of, tipo, ref, m) {
+    if (m.de === "agente") m = { ...m, texto: textoAgente(m.texto) || "Listo." };
     await fs.add(rutaChat(tipo, ref), { ...m, creadoEn: new Date() });
     if (tipo !== "grupo") return;
     // Vista previa del último mensaje en la lista de grupos
