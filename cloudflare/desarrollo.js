@@ -369,9 +369,9 @@ ${lista}
 ${mapa}
 
 Elige los archivos por lo que muestra el mapa del código real, no por suposición. Si el pedido da por hecho algo que no aparece en el código (por ejemplo un valor o una función que no existe), dilo en "razon" y planea sobre lo que sí hay.
-Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases", "archivos": ["TODOS los que vas a tocar, máx. ${dest.id === "web" ? 5 : 3}"], "plan": "qué vas a cambiar en cada archivo, concreto, citando funciones o líneas del mapa"}.`;
+Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases", "archivos": ["TODOS los que vas a tocar, máx. ${dest.id === "web" ? 6 : 3}"], "plan": "qué vas a cambiar en cada archivo, concreto, citando funciones o líneas del mapa"}.`;
     const r = await llamar(env, fs, dev, dest.sis, pedido);
-    const archivos = [...new Set((r.json.archivos || []).map(String))].filter(dest.permitido).slice(0, dest.id === "web" ? 5 : 3);
+    const archivos = [...new Set((r.json.archivos || []).map(String))].filter(dest.permitido).slice(0, dest.id === "web" ? 6 : 3);
     const paso = { rol: "desarrollador", agente: dev.nombre, agenteId: dev.id, paso: "Analizar el pedido", inicio, fin: new Date().toISOString(), modelo: r.modelo };
     if (!r.json.necesita_cambio || !archivos.length) {
         const razon = recortar(r.json.razon || "No hace falta tocar código.", 600);
@@ -418,23 +418,24 @@ ${dest.id === "web" ? "\nLas líneas marcadas ⟪…⟫ son dibujos SVG o datos 
 Devuelve {"resumen": "qué cambia y por qué, para el dueño, máx. 5 líneas", "cambios": [{"archivo": "${dest.ejemplo}", "buscar": "texto EXACTO que hoy está en el archivo y aparece UNA sola vez (incluye líneas vecinas si hace falta)", "reemplazar": "el texto nuevo"}], "pruebas": "${dest.id === "web" ? "qué debería mejorar en Google y cómo comprobarlo" : "qué valida la prueba que agregaste"}"}.
 ${dest.crear}`;
     const r = await llamar(env, fs, dev, dest.sis, pedido);
-    const cambios = agregarAlFinal((Array.isArray(r.json.cambios) ? r.json.cambios : []).slice(0, 12)
-        .map(x => ({ archivo: String(x.archivo || ""), buscar: String(x.buscar ?? ""), reemplazar: String(x.reemplazar ?? "") })), textos, dest);
+    const cambios = escaparRazor(agregarAlFinal((Array.isArray(r.json.cambios) ? r.json.cambios : []).slice(0, 12)
+        .map(x => ({ archivo: String(x.archivo || ""), buscar: String(x.buscar ?? ""), reemplazar: String(x.reemplazar ?? "") })), textos, dest), textos);
     const problemas = revisarCambios(cambios, textos, dest);
     const paso = { rol: "desarrollador", agente: dev.nombre, agenteId: dev.id, paso: c.ultimoError ? "Corregir el cambio" : "Escribir el cambio", inicio, fin: new Date().toISOString(), modelo: r.modelo };
     const vueltas = c.vueltas || 0;
     if (problemas.length) {
         const detalle = problemas.join("\n");
-        if (vueltas + 1 >= MAX_VUELTAS) {
+        // Si quiso tocar un archivo que no leyó, se lo damos en la siguiente vuelta. Si ese fue el ÚNICO problema,
+        // no es culpa del cambio: no gasta una de sus vueltas (máx. 2 veces, para no quedar en bucle).
+        // Se calcula ANTES del tope de vueltas: antes, en la última vuelta, «te faltó leer X» acababa la tarea con error.
+        const pedidos = cambios.map(x => x.archivo).filter(a => dest.permitido(a) && !dest.nuevo(a) && !Object.hasOwn(textos, a));
+        const soloFaltaban = pedidos.length && problemas.every(x => /no leíste ese archivo/.test(x));
+        const ampliar = soloFaltaban && (c.ampliaciones || 0) < 2;
+        if (!ampliar && vueltas + 1 >= MAX_VUELTAS) {
             await fs.set(`Propuestas/${c.id}`, { estado: "cambio_error", error: detalle, cambios, progreso: [...(c.progreso || []), { ...paso, estado: "error", detalle }], actualizadaEn: new Date() });
             await estadoDev(fs, "error", "No logré escribir el cambio", dev);
             return { libre: true, error: detalle };
         }
-        // Si quiso tocar un archivo que no leyó, se lo damos en la siguiente vuelta. Si ese fue el ÚNICO problema,
-        // no es culpa del cambio: no gasta una de sus vueltas (máx. 2 veces, para no quedar en bucle).
-        const pedidos = cambios.map(x => x.archivo).filter(a => dest.permitido(a) && !dest.nuevo(a) && !Object.hasOwn(textos, a));
-        const soloFaltaban = pedidos.length && problemas.every(x => /no leíste ese archivo/.test(x));
-        const ampliar = soloFaltaban && (c.ampliaciones || 0) < 2;
         const nuevos = [...new Set([...archivos, ...pedidos])].slice(0, dest.id === "web" ? 6 : 5);
         await fs.set(`Propuestas/${c.id}`, { ultimoError: ampliar ? `Te faltaba leer ${pedidos.join(", ")}; ahora sí lo tienes. Escribe otra vez la lista completa de cambios.` : detalle,
             cambios, archivos: nuevos, vueltas: ampliar ? vueltas : vueltas + 1, ampliaciones: (c.ampliaciones || 0) + (ampliar ? 1 : 0), fallosEtapa: 0,
@@ -482,6 +483,21 @@ ${dest.crear}`;
  * en vez de rechazarla: el modelo repetía el mismo intento y la tarea se perdía («ese archivo ya existe»).
  * Se expresa como buscar = el archivo completo, así GitHub lo aplica igual que cualquier otro cambio.
  */
+/**
+ * En las vistas Razor (.cshtml) un @ suelto es código: el JSON-LD necesita "@@context", "@@type"… La SEO lo
+ * olvidaba una y otra vez y GitHub rechazaba el cambio. Se escapa solo, y si su "buscar" trae "@context" donde el
+ * archivo tiene "@@context", se usa el texto real del archivo.
+ */
+export function escaparRazor(cambios, textos = {}) {
+    const escapar = (t) => String(t).replace(/(["'])@(?!@)([A-Za-z]\w*)\1/g, "$1@@$2$1");
+    return cambios.map(x => {
+        if (!/\.cshtml$/i.test(x.archivo)) return x;
+        const texto = textos[x.archivo];
+        const buscar = texto !== undefined && x.buscar && !texto.includes(x.buscar) && texto.includes(escapar(x.buscar)) ? escapar(x.buscar) : x.buscar;
+        return { ...x, buscar, reemplazar: escapar(x.reemplazar) };
+    });
+}
+
 export function agregarAlFinal(cambios, textos, dest = DESTINOS.contenido) {
     return cambios.map(x => {
         const actual = textos[x.archivo];
