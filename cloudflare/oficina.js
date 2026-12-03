@@ -183,6 +183,7 @@ async function chat(body, env) {
                 const chico = achicar(sistema, mensajes, f);
                 texto = await llamar(cfg, env[cfg.clave], modelo, chico.sistema, chico.mensajes, !!body.json, espera());
             }
+            validarRespuesta(texto, body);
             await sumarUso(env, id);
             return { texto, modelo: id, intentos };
         } catch (err) {
@@ -204,6 +205,7 @@ async function chat(body, env) {
             if (queda() < 10000) break;
             try {
                 const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json, espera());
+                validarRespuesta(texto, body);
                 await sumarUso(env, id);
                 return { texto, modelo: id, intentos };
             } catch (err) {
@@ -222,6 +224,22 @@ async function chat(body, env) {
         + intentos.map(i => `${i.modelo}: ${i.error}`).join(" · "), sinTiempo ? 504 : 502);
     e.intentos = intentos;
     throw e;
+}
+
+/** Con json:true, una respuesta que no es un objeto JSON (o que no trae ninguna de las claves esperadas) cuenta como fallo del
+ *  modelo: se pasa al siguiente en vez de entregar un «{}» que después se confunde con «no propuso nada». */
+export function validarRespuesta(texto, body) {
+    if (!body.json) return;
+    const limpio = String(texto).replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
+    let obj;
+    try { obj = JSON.parse(limpio); }
+    catch {
+        const m = limpio.match(/\{[\s\S]*\}/);
+        try { obj = m ? JSON.parse(m[0]) : null; } catch { obj = null; }
+    }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj) || !Object.keys(obj).length) throw new Error("respuesta sin JSON válido");
+    const claves = Array.isArray(body.claves) ? body.claves : [];
+    if (claves.length && !claves.some(k => limpio.includes(`"${k}"`))) throw new Error(`el JSON no trae ${claves.map(k => `«${k}»`).join(" ni ")}`);
 }
 
 async function llamar(cfg, clave, modelo, sistema, mensajes, json, timeout = TIMEOUT_MS) {

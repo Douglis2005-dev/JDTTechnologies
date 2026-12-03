@@ -38,12 +38,32 @@ export function firestore(env) {
 
     const token = () => tokenGoogle(env, "https://www.googleapis.com/auth/datastore");
 
-    async function pedir(url, opciones = {}) {
-        const r = await fetch(url, { ...opciones, headers: { Authorization: "Bearer " + await token(), "Content-Type": "application/json", ...(opciones.headers || {}) } });
-        if (r.status === 404 && (opciones.method || "GET") === "GET") return null;
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(`Firestore ${r.status}: ${d.error?.message || "error"}`);
-        return d;
+    // Fallos pasajeros (429, 5xx, red caída un instante) se reintentan hasta 3 veces con pausa corta. Crear un documento con
+    // id automático (POST) no se repite si la respuesta se perdió, para no duplicarlo; los demás pedidos son idempotentes.
+    const TRANSITORIOS = new Set([408, 429, 500, 502, 503, 504]);
+    const pausa = (ms) => new Promise(r => setTimeout(r, ms));
+    async function pedir(url, { sinReintentoRed = false, ...opciones } = {}) {
+        const metodo = opciones.method || "GET";
+        const cuerpoExplicito = opciones.headers;
+        let ultimo;
+        for (let intento = 0; intento < 3; intento++) {
+            if (intento) await pausa(intento === 1 ? 350 : 1100);
+            const clave = await token();   // un error de configuración (falta el secreto) no se reintenta
+            let r;
+            try {
+                r = await fetch(url, { ...opciones, headers: { Authorization: "Bearer " + clave, "Content-Type": "application/json", ...(cuerpoExplicito || {}) } });
+            } catch (err) {
+                ultimo = new Error(`Firestore sin conexión: ${err.message}`);
+                if (sinReintentoRed) throw ultimo;
+                continue;
+            }
+            if (r.status === 404 && metodo === "GET") return null;
+            const d = await r.json().catch(() => ({}));
+            if (r.ok) return d;
+            ultimo = new Error(`Firestore ${r.status}: ${d.error?.message || "error"}`);
+            if (!TRANSITORIOS.has(r.status)) throw ultimo;
+        }
+        throw ultimo;
     }
 
     return {
@@ -98,7 +118,7 @@ export function firestore(env) {
         },
         /** Crea un documento con id automático; devuelve el id. */
         async add(coleccion, datos) {
-            const d = await pedir(`${base}/${coleccion}`, { method: "POST", body: JSON.stringify({ fields: aCampos(datos) }) });
+            const d = await pedir(`${base}/${coleccion}`, { method: "POST", sinReintentoRed: true, body: JSON.stringify({ fields: aCampos(datos) }) });
             return d.name.split("/").pop();
         },
         /** Actualiza solo los campos dados (merge). */

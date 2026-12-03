@@ -341,7 +341,7 @@ export async function avanzarDesarrollo(env, fs = firestore(env)) {
     try {
         if (!dev) throw new Error(dest.sinAgente);
         const r = etapa === "analizar" ? await analizar(env, fs, c, dev) : await proponer(env, fs, c, dev);
-        await fs.set("Oficina/desarrollo", { paso: null, ...(r.libre ? { enCurso: "" } : {}) });
+        await soltar(fs, { paso: null, ...(r.libre ? { enCurso: "" } : {}) });
         return { id, etapa, ...r };
     } catch (err) {
         const fallos = (c.fallosEtapa || 0) + 1;
@@ -351,7 +351,7 @@ export async function avanzarDesarrollo(env, fs = firestore(env)) {
         await fs.set(`Propuestas/${id}`, final
             ? { estado: "cambio_error", error: msg, progreso, actualizadaEn: new Date() }
             : { fallosEtapa: fallos, progreso, actualizadaEn: new Date() });
-        await fs.set("Oficina/desarrollo", { paso: null, ...(final ? { enCurso: "" } : {}) });
+        await soltar(fs, { paso: null, ...(final ? { enCurso: "" } : {}) });
         if (dev) await estadoDev(fs, final ? "error" : "libre", final ? "No pude con un cambio" : "", dev);
         return { id, etapa, error: msg, final };
     }
@@ -368,6 +368,14 @@ export function archivoNombrado(ruta, texto) {
         return partes.includes("wwwroot") && !!carpeta && carpeta !== "wwwroot" && t.includes(carpeta);
     }
     return nombre.length > 6 && t.includes(nombre);
+}
+
+/** Suelta el candado del desarrollador. Si Firestore falla un instante se repite; no queda bloqueado hasta que venza MIN_PASO. */
+async function soltar(fs, datos) {
+    for (let i = 0; i < 3; i++) {
+        try { await fs.set("Oficina/desarrollo", datos); return; }
+        catch (err) { if (i === 2) console.error("[desarrollo] no pude soltar el candado:", err.message); else await new Promise(r => setTimeout(r, 250)); }
+    }
 }
 
 async function analizar(env, fs, c, dev) {
@@ -388,7 +396,7 @@ ${mapa}
 
 Elige los archivos por lo que muestra el mapa del código real, no por suposición. Si el pedido da por hecho algo que no aparece en el código (por ejemplo un valor o una función que no existe), dilo en "razon" y planea sobre lo que sí hay.
 Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases", "archivos": ["TODOS los que vas a tocar, máx. ${dest.id === "web" ? 6 : 3}"], "plan": "qué vas a cambiar en cada archivo, concreto, citando funciones o líneas del mapa"}.`;
-    const r = await llamar(env, fs, dev, dest.sis, pedido);
+    const r = await llamar(env, fs, dev, dest.sis, pedido, ["necesita_cambio", "archivos", "plan"]);
     const tope = dest.id === "web" ? 6 : 3;
     // Los archivos que el pedido nombra tal cual (ruta completa o carpeta de la página) también se leen, aunque el modelo se olvide de listarlos.
     const nombrados = Object.keys(dest.archivos).filter(a => archivoNombrado(a, `${c.pedido} ${c.contexto || ""}`));
@@ -438,7 +446,7 @@ ${codigo || "(ninguno: solo pruebas nuevas)"}
 ${dest.id === "web" ? "\nLas líneas marcadas ⟪…⟫ son dibujos SVG o datos largos: no son SEO, no las toques ni las incluyas en \"buscar\".\n" : ""}
 Devuelve {"resumen": "qué cambia y por qué, para el dueño, máx. 5 líneas", "cambios": [{"archivo": "${dest.ejemplo}", "buscar": "texto EXACTO que hoy está en el archivo y aparece UNA sola vez (incluye líneas vecinas si hace falta)", "reemplazar": "el texto nuevo"}], "pruebas": "${dest.id === "web" ? "qué debería mejorar en Google y cómo comprobarlo" : "qué valida la prueba que agregaste"}"}.
 ${dest.crear}`;
-    const r = await llamar(env, fs, dev, dest.sis, pedido);
+    const r = await llamar(env, fs, dev, dest.sis, pedido, ["cambios", "resumen"]);
     const cambios = ajustarBuscar(escaparRazor(agregarAlFinal((Array.isArray(r.json.cambios) ? r.json.cambios : []).slice(0, 12)
         .map(x => ({ archivo: String(x.archivo || ""), buscar: String(x.buscar ?? ""), reemplazar: String(x.reemplazar ?? "") })), textos, dest), textos), textos);
     const problemas = revisarCambios(cambios, textos, dest);
@@ -605,7 +613,7 @@ export async function revisionQA(env, fs, c, cambios, resumen, textos) {
 No rechaces por estilo ni por gustos. Si el pedido nombra un valor o un cambio concreto (p. ej. «noise_scale 0.4»), hacerlo NO es un motivo de rechazo: es lo que se pidió. Y si por eso una prueba que esperaba el valor viejo se actualiza al valor nuevo, tampoco: eso no es debilitarla. «Podría fallar si…» sin una razón concreta en el código tampoco es motivo.
 ${aprendido ? aprendido + "\n" : ""} Respondes SOLO JSON: {"aprobado": true|false, "problemas": ["concretos, máx. 4"], "nota": "una línea para el dueño"}`.trim(),
         mensajes: [{ role: "user", content: `Pedido del dueño: ${c.pedido}\n${c.plan ? `Plan acordado: ${c.plan}\n` : ""}Resumen del desarrollador: ${resumen}\n\nCambios propuestos:\n${diff}` }],
-        json: true, limiteMs: 90000
+        json: true, claves: ["aprobado", "problemas"], limiteMs: 90000
     });
     const d = leerJSON(r.texto);
     const problemas = (Array.isArray(d.problemas) ? d.problemas : []).map(x => recortar(String(x), 300)).filter(Boolean).slice(0, 4);
@@ -900,13 +908,13 @@ async function estadoDev(fs, estado, burbuja, dev, dest) {
     if (dev) await fs.set(`Agentes/${dev.id}`, { estado, burbuja: burbuja || "", actualizadoEn: new Date() }).catch(() => {});
 }
 
-async function llamar(env, fs, dev, sistema, pedido) {
+async function llamar(env, fs, dev, sistema, pedido, claves = []) {
     const config = (await fs.get("Oficina/config")) || {};
     const r = await chatConCadena(env, {
         modelos: (await cadenaOrdenada(fs, dev, cadena(dev))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
         sistema: [dev.prompt || "", instruccionesArea(config, dev), await memoria(fs, dev), sistema].filter(Boolean).join("\n\n"),
         mensajes: [{ role: "user", content: pedido }],
-        json: true, limiteMs: LIMITE_ETAPA_MS, maxCaracteres: MAX_CODIGO + 20000, noRecortar: true
+        json: true, claves, limiteMs: LIMITE_ETAPA_MS, maxCaracteres: MAX_CODIGO + 20000, noRecortar: true
     });
     return { json: leerJSON(r.texto), modeloId: r.modelo, modelo: r.modelo + (r.intentos?.length ? ` (tras ${r.intentos.length} fallido${r.intentos.length > 1 ? "s" : ""})` : "") };
 }

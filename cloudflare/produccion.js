@@ -712,6 +712,8 @@ export async function solicitarProduccion(env, quien) {
 export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 === 0 } = {}, fs = firestore(env)) {
     const resumen = { colgadas: [], agentesLiberados: 0 };
     const ahora = new Date();
+    // Cada etapa va aislada: si una falla, las demás igual trabajan este minuto.
+    const aislar = (nombre, p) => Promise.resolve(p).catch(err => { console.error(`[oficina] ${nombre} falló:`, err.message); return { error: err.message }; });
     // Cada 2 minutos: resultado de las pruebas SEO de la página (GitHub Actions en JDTTechnologies).
     if (ahora.getUTCMinutes() % 2 === 0) resumen.web = await revisarPruebasWeb(env, fs).catch(err => ({ error: err.message }));
     // Cada minuto solo se lee Oficina/produccion; el vigilante completo corre cada 5 (cuida la cuota de lecturas).
@@ -720,16 +722,17 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         // Si se avanzó una, la producción espera al siguiente minuto (límite de peticiones por invocación).
         resumen.pedido = await atenderPedidos(env, fs).catch(err => ({ error: err.message }));
         if (resumen.pedido && !resumen.pedido.error && !resumen.pedido.ocupado) return resumen;
-        const prod = (await fs.get("Oficina/produccion")) || {};
-        if (prod.enCurso) resumen.etapa = await avanzar(env, fs);
+        let prod = {};
+        try { prod = (await fs.get("Oficina/produccion")) || {}; } catch (err) { resumen.produccion = { error: err.message }; }
+        if (prod.enCurso) resumen.etapa = await aislar("etapa", avanzar(env, fs));
         else if (prod.solicitud?.en) {
-            await fs.set("Oficina/produccion", { solicitud: null });
-            resumen.produccion = await producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` });
-        } else resumen.horario = await tocaHorario(env, fs, prod);
+            await fs.set("Oficina/produccion", { solicitud: null }).catch(() => {});
+            resumen.produccion = await aislar("producción manual", producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` }));
+        } else resumen.horario = await aislar("horario", tocaHorario(env, fs, prod));
         // El desarrollador solo trabaja cuando el contenido no gastó el turno (límite de peticiones por invocación).
         // Si la producción solo está esperando su turno (candado de etapa) no gastó peticiones: el desarrollador y la SEO sí pueden trabajar.
-        const etapaCorrio = resumen.etapa && !resumen.etapa.nada && !resumen.etapa.ocupado;
-        const ocupado = etapaCorrio || resumen.produccion || resumen.horario?.resultado;
+        const etapaCorrio = resumen.etapa && !resumen.etapa.nada && !resumen.etapa.ocupado && !resumen.etapa.error;
+        const ocupado = etapaCorrio || (resumen.produccion && !resumen.produccion.error) || resumen.horario?.resultado;
         if (!ocupado) {
             resumen.tendencias = await revisarTendencias(env, fs).catch(err => ({ error: err.message }));
             resumen.desarrollo = await avanzarDesarrollo(env, fs).catch(err => ({ error: err.message }));
@@ -737,62 +740,65 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         return resumen;
     }
 
-    // 1) Vigilante: propuestas que no avanzan.
-    const limites = { produciendo: MIN_COLGADA_PRODUCIENDO, validando: MIN_COLGADA_GITHUB, previsualizando: MIN_COLGADA_GITHUB, publicando: MIN_COLGADA_GITHUB };
-    let ocupadoGH = null;
-    for (const [est, min] of Object.entries(limites)) {
-        const lista = await fs.where("Propuestas", "estado", est, 20).catch(() => []);
-        for (const p of lista) {
-            const espera = minutosDesde(p.actualizadaEn || p.creadaEn);
-            // GitHub sin respuesta: si no hay nada en cola ni corriendo, el pedido se perdió y se manda otra vez (una vez).
-            if (est !== "produciendo" && espera >= MIN_REDESPACHO && (p.redespachos || 0) < 1 && p.clase !== "cambio") {
-                if (ocupadoGH === null) ocupadoGH = await githubOcupado(env);
-                if (ocupadoGH && espera < min) continue;   // GitHub va lento pero está trabajando: se espera
-                if (!ocupadoGH) {
-                    const evento = { validando: "oficina-validar", previsualizando: "oficina-previa", publicando: "oficina-aprobada" }[est];
-                    const progreso = (Array.isArray(p.progreso) ? p.progreso : []).map(x => x.estado === "trabajando" && /^(scripts|render|github)$/.test(x.rol)
-                        ? { ...x, detalle: `GitHub no recibió el pedido a los ${Math.round(espera)} min; se envió otra vez.` } : x);
-                    const ok = await despachar(env, evento, { ...p, id: p.id }).then(() => true).catch(() => false);
-                    if (ok) {
-                        await fs.set(`Propuestas/${p.id}`, { redespachos: (p.redespachos || 0) + 1, despachadoEn: ahora, progreso, actualizadaEn: ahora }).catch(() => {});
-                        (resumen.redespachadas = resumen.redespachadas || []).push(p.id);
-                        continue;
+    let prod = {}, viva = false;
+    try {
+        // 1) Vigilante: propuestas que no avanzan.
+        const limites = { produciendo: MIN_COLGADA_PRODUCIENDO, validando: MIN_COLGADA_GITHUB, previsualizando: MIN_COLGADA_GITHUB, publicando: MIN_COLGADA_GITHUB };
+        let ocupadoGH = null;
+        for (const [est, min] of Object.entries(limites)) {
+            const lista = await fs.where("Propuestas", "estado", est, 20).catch(() => []);
+            for (const p of lista) {
+                const espera = minutosDesde(p.actualizadaEn || p.creadaEn);
+                // GitHub sin respuesta: si no hay nada en cola ni corriendo, el pedido se perdió y se manda otra vez (una vez).
+                if (est !== "produciendo" && espera >= MIN_REDESPACHO && (p.redespachos || 0) < 1 && p.clase !== "cambio") {
+                    if (ocupadoGH === null) ocupadoGH = await githubOcupado(env);
+                    if (ocupadoGH && espera < min) continue;   // GitHub va lento pero está trabajando: se espera
+                    if (!ocupadoGH) {
+                        const evento = { validando: "oficina-validar", previsualizando: "oficina-previa", publicando: "oficina-aprobada" }[est];
+                        const progreso = (Array.isArray(p.progreso) ? p.progreso : []).map(x => x.estado === "trabajando" && /^(scripts|render|github)$/.test(x.rol)
+                            ? { ...x, detalle: `GitHub no recibió el pedido a los ${Math.round(espera)} min; se envió otra vez.` } : x);
+                        const ok = await despachar(env, evento, { ...p, id: p.id }).then(() => true).catch(() => false);
+                        if (ok) {
+                            await fs.set(`Propuestas/${p.id}`, { redespachos: (p.redespachos || 0) + 1, despachadoEn: ahora, progreso, actualizadaEn: ahora }).catch(() => {});
+                            (resumen.redespachadas = resumen.redespachadas || []).push(p.id);
+                            continue;
+                        }
                     }
                 }
+                if (espera < min) continue;
+                const motivo = est === "produciendo"
+                    ? `El equipo no avanzó en ${min} minutos (probablemente se agotó el tiempo del worker o la cuota de los modelos).`
+                    : `GitHub Actions no respondió en ${min} minutos. Revisa la pestaña Actions de jdt-contenido y que OFICINA_SECRETO sea igual en GitHub y Cloudflare.`;
+                const progreso = (Array.isArray(p.progreso) ? p.progreso : []).map(x => x.estado === "trabajando" ? { ...x, estado: "error", fin: ahora.toISOString(), detalle: motivo } : x);
+                const nuevo = est === "publicando" ? "error_publicar" : est === "previsualizando" ? "error_previa" : "error";
+                await fs.set(`Propuestas/${p.id}`, { estado: nuevo, error: motivo, progreso, actualizadaEn: ahora }).catch(() => {});
+                resumen.colgadas.push(p.id);
             }
-            if (espera < min) continue;
-            const motivo = est === "produciendo"
-                ? `El equipo no avanzó en ${min} minutos (probablemente se agotó el tiempo del worker o la cuota de los modelos).`
-                : `GitHub Actions no respondió en ${min} minutos. Revisa la pestaña Actions de jdt-contenido y que OFICINA_SECRETO sea igual en GitHub y Cloudflare.`;
-            const progreso = (Array.isArray(p.progreso) ? p.progreso : []).map(x => x.estado === "trabajando" ? { ...x, estado: "error", fin: ahora.toISOString(), detalle: motivo } : x);
-            const nuevo = est === "publicando" ? "error_publicar" : est === "previsualizando" ? "error_previa" : "error";
-            await fs.set(`Propuestas/${p.id}`, { estado: nuevo, error: motivo, progreso, actualizadaEn: ahora }).catch(() => {});
-            resumen.colgadas.push(p.id);
         }
-    }
 
-    resumen.cambiosColgados = await vigilarDesarrollo(fs).catch(() => []);
-    resumen.fallosIT = await revisarFallosSinIT(env, fs).catch(err => ({ error: err.message }));
+        resumen.cambiosColgados = await vigilarDesarrollo(fs).catch(() => []);
+        resumen.fallosIT = await revisarFallosSinIT(env, fs).catch(err => ({ error: err.message }));
 
-    // 2) Agentes que se quedaron "trabajando" sin una producción viva, o con un error de hace más de 30 minutos.
-    const prod = (await fs.get("Oficina/produccion")) || {};
-    const viva = prod.enCurso && minutosDesde(prod.enCursoDesde) < MIN_COLGADA_PRODUCIENDO;
-    if (prod.enCurso && !viva) await fs.set("Oficina/produccion", { enCurso: "" }).catch(() => {});
-    if (!viva) {
-        const agentes = await fs.list("Agentes").catch(() => []);
-        const esperandoSinMotivo = await esperandoSueltos(fs, agentes);
-        const cambios = agentes
-            .filter(a => (a.estado === "trabajando" && minutosDesde(a.actualizadoEn) >= 10) || (a.estado === "error" && minutosDesde(a.actualizadoEn) >= 30) || esperandoSinMotivo.has(a.id))
-            .map(a => ({ ruta: `Agentes/${a.id}`, datos: { estado: "libre", burbuja: "", actualizadoEn: ahora } }));
-        if (cambios.length) { await fs.lote(cambios).catch(() => {}); resumen.agentesLiberados = cambios.length; }
-    }
+        // 2) Agentes que se quedaron "trabajando" sin una producción viva, o con un error de hace más de 30 minutos.
+        prod = (await fs.get("Oficina/produccion")) || {};
+        viva = !!prod.enCurso && minutosDesde(prod.enCursoDesde) < MIN_COLGADA_PRODUCIENDO;
+        if (prod.enCurso && !viva) await fs.set("Oficina/produccion", { enCurso: "" }).catch(() => {});
+        if (!viva) {
+            const agentes = await fs.list("Agentes").catch(() => []);
+            const esperandoSinMotivo = await esperandoSueltos(fs, agentes);
+            const cambios = agentes
+                .filter(a => (a.estado === "trabajando" && minutosDesde(a.actualizadoEn) >= 10) || (a.estado === "error" && minutosDesde(a.actualizadoEn) >= 30) || esperandoSinMotivo.has(a.id))
+                .map(a => ({ ruta: `Agentes/${a.id}`, datos: { estado: "libre", burbuja: "", actualizadoEn: ahora } }));
+            if (cambios.length) { await fs.lote(cambios).catch(() => {}); resumen.agentesLiberados = cambios.length; }
+        }
+    } catch (err) { console.error("[oficina] vigilante falló:", err.message); resumen.vigilante = { error: err.message }; }
 
     // 3) Solicitud manual pendiente, o la siguiente etapa de la producción viva.
     if (prod.solicitud?.en && !viva) {
-        await fs.set("Oficina/produccion", { solicitud: null });
-        resumen.produccion = await producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` });
-    } else if (viva) resumen.etapa = await avanzar(env, fs);
-    else resumen.horario = await tocaHorario(env, fs, { ...prod, enCurso: "" });
+        await fs.set("Oficina/produccion", { solicitud: null }).catch(() => {});
+        resumen.produccion = await aislar("producción manual", producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` }));
+    } else if (viva) resumen.etapa = await aislar("etapa", avanzar(env, fs));
+    else resumen.horario = await aislar("horario", tocaHorario(env, fs, { ...prod, enCurso: "" }));
     return resumen;
 }
 
