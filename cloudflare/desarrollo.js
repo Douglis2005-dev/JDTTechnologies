@@ -357,6 +357,19 @@ export async function avanzarDesarrollo(env, fs = firestore(env)) {
     }
 }
 
+/** ¿El pedido nombra este archivo? Por su ruta, o por la carpeta de una página (desarrollo-web), o por su nombre (voz_local.py). */
+export function archivoNombrado(ruta, texto) {
+    const t = String(texto || "").toLowerCase();
+    const partes = ruta.toLowerCase().split("/");
+    const nombre = partes[partes.length - 1];
+    if (t.includes(ruta.toLowerCase())) return true;
+    if (nombre === "index.html" || nombre === "index.cshtml") {
+        const carpeta = partes[partes.length - 2];
+        return partes.includes("wwwroot") && !!carpeta && carpeta !== "wwwroot" && t.includes(carpeta);
+    }
+    return nombre.length > 6 && t.includes(nombre);
+}
+
 async function analizar(env, fs, c, dev) {
     await estadoDev(fs, "trabajando", "Analizando un pedido…", dev);
     const inicio = new Date().toISOString();
@@ -376,7 +389,10 @@ ${mapa}
 Elige los archivos por lo que muestra el mapa del código real, no por suposición. Si el pedido da por hecho algo que no aparece en el código (por ejemplo un valor o una función que no existe), dilo en "razon" y planea sobre lo que sí hay.
 Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases", "archivos": ["TODOS los que vas a tocar, máx. ${dest.id === "web" ? 6 : 3}"], "plan": "qué vas a cambiar en cada archivo, concreto, citando funciones o líneas del mapa"}.`;
     const r = await llamar(env, fs, dev, dest.sis, pedido);
-    const archivos = [...new Set((r.json.archivos || []).map(String))].filter(dest.permitido).slice(0, dest.id === "web" ? 6 : 3);
+    const tope = dest.id === "web" ? 6 : 3;
+    // Los archivos que el pedido nombra tal cual (ruta completa o carpeta de la página) también se leen, aunque el modelo se olvide de listarlos.
+    const nombrados = Object.keys(dest.archivos).filter(a => archivoNombrado(a, `${c.pedido} ${c.contexto || ""}`));
+    const archivos = [...new Set([...(r.json.archivos || []).map(String).filter(dest.permitido), ...nombrados])].filter(dest.permitido).slice(0, tope);
     const paso = { rol: "desarrollador", agente: dev.nombre, agenteId: dev.id, paso: "Analizar el pedido", inicio, fin: new Date().toISOString(), modelo: r.modelo };
     if (!r.json.necesita_cambio || !archivos.length) {
         const razon = recortar(r.json.razon || "No hace falta tocar código.", 600);
@@ -433,7 +449,9 @@ ${dest.crear}`;
         // Si quiso tocar un archivo que no leyó, se lo damos en la siguiente vuelta. Si ese fue el ÚNICO problema,
         // no es culpa del cambio: no gasta una de sus vueltas (máx. 2 veces, para no quedar en bucle).
         // Se calcula ANTES del tope de vueltas: antes, en la última vuelta, «te faltó leer X» acababa la tarea con error.
-        const pedidos = cambios.map(x => x.archivo).filter(a => dest.permitido(a) && !dest.nuevo(a) && !Object.hasOwn(textos, a));
+        // OJO: no se usa dest.nuevo(): las páginas de servicio ya existentes también encajan con el patrón de «página nueva»,
+        // y por eso Sara nunca recibía el archivo que le faltaba leer. Lo que cuenta es que quiso EDITAR (buscar no vacío) algo que no leyó.
+        const pedidos = [...new Set(cambios.filter(x => x.buscar && dest.permitido(x.archivo) && !Object.hasOwn(textos, x.archivo)).map(x => x.archivo))];
         const soloFaltaban = pedidos.length && problemas.every(x => /no leíste ese archivo/.test(x));
         const ampliar = soloFaltaban && (c.ampliaciones || 0) < 2;
         if (!ampliar && vueltas + 1 >= MAX_VUELTAS) {
