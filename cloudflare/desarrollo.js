@@ -28,7 +28,7 @@ import { REPO_WEB, ARCHIVOS_WEB, archivoSeoPermitido, esAterrizajeNueva, revisar
 
 const REPO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO}/main/`;
-const MAX_VUELTAS = 3;          // propuestas de código que fallan (validación local o pruebas) antes de rendirse
+const MAX_VUELTAS = 4;          // propuestas de código que fallan (validación local o pruebas) antes de rendirse
 const MIN_PASO = 10;            // una etapa colgada más de esto se retoma
 const LIMITE_ETAPA_MS = 8 * 60000;
 const MAX_CODIGO = 180000;      // caracteres de código que se le pasan al modelo (unos 50k tokens)
@@ -62,6 +62,8 @@ Reglas:
 - No agregues scripts (salvo JSON-LD), formularios, iframes ni atributos on…; en las vistas .cshtml escribe @@ para un @ literal (por ejemplo "@@context" en JSON-LD).
 - No inventes cifras, clientes, premios ni reseñas. No prometas posiciones en Google.
 - Todo cambio se prueba en una rama (GitHub arma la página y la audita) y el dueño lo aprueba antes de llegar a main: explica en el resumen qué mejora y por qué, en español sencillo.
+- Títulos de 30 a 65 caracteres y meta descriptions de 120 a 160; un solo h1 por página; ningún title ni description repetido entre páginas. Lo que cambies en title/description cámbialo igual en og:… y twitter:…
+- Cómo editar: cada "buscar" es un trozo CORTO (2 a 6 líneas) copiado letra por letra del archivo que ves abajo, que aparezca una sola vez. No resumas ni reescribas el "buscar"; si necesitas cambiar varias zonas, haz varios cambios pequeños.
 Respondes SOLO JSON.`;
 
 const SIS_DEV = `Eres el desarrollador de la oficina de JDT TECHNOLOGICS y das soporte a los scripts de Python del repositorio jdt-contenido, que generan los Reels (render_video.py) y los banners (render_banner_html.py) de Instagram.
@@ -74,6 +76,9 @@ Reglas:
 - Nunca hagas que un script se detenga (raise, SystemExit, assert) por un dato que hoy funciona. Si un valor puede venir fuera de rango, ajústalo al límite más cercano y sigue.
 - Las pruebas existentes protegen lo que ya funciona: no las borres, no las debilites y no cambies lo que esperan para que tu cambio pase. Si una prueba falla, lo más probable es que el error sea tu cambio.
 - Antes de responder, pregúntate: ¿un video o banner que hoy sale bien seguiría saliendo igual o mejor? Si la respuesta es no, el cambio está mal.
+- Si el dueño pide cambiar un valor (p. ej. noise_scale 0.4), la prueba que esperaba el valor viejo se actualiza al nuevo: eso es lo pedido, no debilitar la prueba.
+- Las pruebas que escribas comprueban el COMPORTAMIENTO (qué devuelve una función con una entrada real, p. ej. normalizar("IA") o configuracion(...)), nunca la forma interna (el texto de una regex, el orden de una lista, nombres privados): esas pruebas fallan aunque el cambio esté bien.
+- Cómo editar: cada "buscar" es un trozo CORTO (2 a 6 líneas) copiado letra por letra del archivo que ves abajo, que aparezca una sola vez. No resumas ni reescribas el "buscar"; si necesitas cambiar varias zonas, haz varios cambios pequeños.
 Respondes SOLO JSON.`;
 
 /* ---------- Dos destinos con el mismo flujo: los scripts (área de Contenido / Andrés) y la página (área de IT / SEO) ---------- */
@@ -418,8 +423,8 @@ ${dest.id === "web" ? "\nLas líneas marcadas ⟪…⟫ son dibujos SVG o datos 
 Devuelve {"resumen": "qué cambia y por qué, para el dueño, máx. 5 líneas", "cambios": [{"archivo": "${dest.ejemplo}", "buscar": "texto EXACTO que hoy está en el archivo y aparece UNA sola vez (incluye líneas vecinas si hace falta)", "reemplazar": "el texto nuevo"}], "pruebas": "${dest.id === "web" ? "qué debería mejorar en Google y cómo comprobarlo" : "qué valida la prueba que agregaste"}"}.
 ${dest.crear}`;
     const r = await llamar(env, fs, dev, dest.sis, pedido);
-    const cambios = escaparRazor(agregarAlFinal((Array.isArray(r.json.cambios) ? r.json.cambios : []).slice(0, 12)
-        .map(x => ({ archivo: String(x.archivo || ""), buscar: String(x.buscar ?? ""), reemplazar: String(x.reemplazar ?? "") })), textos, dest), textos);
+    const cambios = ajustarBuscar(escaparRazor(agregarAlFinal((Array.isArray(r.json.cambios) ? r.json.cambios : []).slice(0, 12)
+        .map(x => ({ archivo: String(x.archivo || ""), buscar: String(x.buscar ?? ""), reemplazar: String(x.reemplazar ?? "") })), textos, dest), textos), textos);
     const problemas = revisarCambios(cambios, textos, dest);
     const paso = { rol: "desarrollador", agente: dev.nombre, agenteId: dev.id, paso: c.ultimoError ? "Corregir el cambio" : "Escribir el cambio", inicio, fin: new Date().toISOString(), modelo: r.modelo };
     const vueltas = c.vueltas || 0;
@@ -483,6 +488,35 @@ ${dest.crear}`;
  * en vez de rechazarla: el modelo repetía el mismo intento y la tarea se perdía («ese archivo ya existe»).
  * Se expresa como buscar = el archivo completo, así GitHub lo aplica igual que cualquier otro cambio.
  */
+/**
+ * El error más común de los modelos gratis: el "buscar" no coincide letra por letra (otra sangría, espacios de más,
+ * saltos de línea distintos). Si ignorando solo los espacios aparece UNA vez en el archivo, se usa el texto real
+ * del archivo; y si la sangría venía corrida, se corrige igual en el "reemplazar" (en Python la sangría importa).
+ */
+export function ajustarBuscar(cambios, textos = {}) {
+    const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const sangria = (l) => (l.match(/^[ \t]*/) || [""])[0].replace(/\t/g, "    ").length;
+    return cambios.map(x => {
+        const texto = textos[x.archivo];
+        if (texto === undefined || !x.buscar || texto.split(x.buscar).length === 2) return x;
+        const fichas = x.buscar.trim().split(/\s+/).filter(Boolean);
+        if (!fichas.length || fichas.length > 400) return x;
+        const halladas = [...texto.matchAll(new RegExp(fichas.map(esc).join("\\s+"), "g"))];
+        if (halladas.length !== 1) return x;
+        const real = halladas[0][0];
+        const lb = x.buscar.replace(/^\s*\n/, "").split("\n"), lr = real.split("\n");
+        let reemplazar = x.reemplazar;
+        // Lo que el "buscar" traía antes de su primera palabra (sangría) se quita también del principio del "reemplazar".
+        const prefijo = (x.buscar.replace(/^\s*\n/, "").match(/^[ \t]*/) || [""])[0];
+        if (prefijo && reemplazar.startsWith(prefijo)) reemplazar = reemplazar.slice(prefijo.length);
+        if (lb.length > 1 && lr.length > 1) {
+            const delta = sangria(lr[1]) - sangria(lb[1]);
+            if (delta) reemplazar = reemplazar.split("\n").map((l, i) => i === 0 || !l.trim() ? l : delta > 0 ? " ".repeat(delta) + l : l.replace(new RegExp(`^ {0,${-delta}}`), "")).join("\n");
+        }
+        return { ...x, buscar: real, reemplazar, ajustado: true };
+    });
+}
+
 /**
  * En las vistas Razor (.cshtml) un @ suelto es código: el JSON-LD necesita "@@context", "@@type"… La SEO lo
  * olvidaba una y otra vez y GitHub rechazaba el cambio. Se escapa solo, y si su "buscar" trae "@context" donde el
@@ -550,7 +584,7 @@ export async function revisionQA(env, fs, c, cambios, resumen, textos) {
 - borra, debilita o cambia lo que esperan las pruebas existentes para poder pasar;
 - cambia valores por defecto o parámetros de calidad sin que el pedido lo diga;
 - toca archivos que no tienen que ver con el pedido.
-No rechaces por estilo ni por gustos. Si el pedido nombra un valor o un cambio concreto (p. ej. «noise_scale 0.4»), hacerlo NO es un motivo de rechazo: es lo que se pidió.
+No rechaces por estilo ni por gustos. Si el pedido nombra un valor o un cambio concreto (p. ej. «noise_scale 0.4»), hacerlo NO es un motivo de rechazo: es lo que se pidió. Y si por eso una prueba que esperaba el valor viejo se actualiza al valor nuevo, tampoco: eso no es debilitarla. «Podría fallar si…» sin una razón concreta en el código tampoco es motivo.
 ${aprendido ? aprendido + "\n" : ""} Respondes SOLO JSON: {"aprobado": true|false, "problemas": ["concretos, máx. 4"], "nota": "una línea para el dueño"}`.trim(),
         mensajes: [{ role: "user", content: `Pedido del dueño: ${c.pedido}\n${c.plan ? `Plan acordado: ${c.plan}\n` : ""}Resumen del desarrollador: ${resumen}\n\nCambios propuestos:\n${diff}` }],
         json: true, limiteMs: 90000
