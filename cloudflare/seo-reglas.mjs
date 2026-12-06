@@ -83,6 +83,10 @@ export function revisarLineasSeo(ruta, agregadas = [], quitadas = []) {
 
 /** Líneas agregadas y quitadas entre dos versiones (multiconjunto: suficiente para las guardas). */
 export function diferencias(antes = "", despues = "") {
+    // Index.cshtml empieza con BOM (U+FEFF). El worker lee los archivos sin él (fetch lo quita), así que el commit lo perdía y
+    // la primera línea «@{» parecía «agregada» y se rechazaba como código Razor: era el error que Sara veía siempre.
+    antes = String(antes).replace(/^\uFEFF/, "");
+    despues = String(despues).replace(/^\uFEFF/, "");
     const cuenta = new Map();
     for (const l of String(antes).split("\n")) cuenta.set(l, (cuenta.get(l) || 0) + 1);
     const agregadas = [];

@@ -870,6 +870,8 @@ function abrirHorario(ctx) {
     $("ofhDias").querySelectorAll("input").forEach(c => { c.checked = h.dias.map(Number).includes(Number(c.value)); });
     $("ofhMaxDia").value = h.maxPorDia;
     $("ofhMaxPend").value = h.maxPendientes;
+    $("ofhNota").value = h.notaMinima ?? HORARIO_BASE.notaMinima;
+    $("ofhVueltas").value = h.maxVueltasNota ?? HORARIO_BASE.maxVueltasNota;
     $("ofhResumen").textContent = textoHorario(h);
     ctx.setMsg($("ofhMsg"), "");
     $("oficinaHorarioDialog").showModal();
@@ -887,7 +889,9 @@ function leerHorario(ctx) {
     return {
         activa: $("ofhActiva").checked, horas: marcados("ofhHoras"), dias: marcados("ofhDias"),
         maxPorDia: Math.max(1, Math.min(24, Number($("ofhMaxDia").value) || HORARIO_BASE.maxPorDia)),
-        maxPendientes: Math.max(1, Math.min(30, Number($("ofhMaxPend").value) || HORARIO_BASE.maxPendientes))
+        maxPendientes: Math.max(1, Math.min(30, Number($("ofhMaxPend").value) || HORARIO_BASE.maxPendientes)),
+        notaMinima: Math.max(1, Math.min(10, Number($("ofhNota").value) || HORARIO_BASE.notaMinima)),
+        maxVueltasNota: Math.max(1, Math.min(8, Math.floor(Number($("ofhVueltas").value)) || HORARIO_BASE.maxVueltasNota))
     };
 }
 async function guardarHorario(ctx) {

@@ -7,7 +7,7 @@
  *   Dana (jefa)         -> elige tema, tipo de pieza (mezcla 70/20/10) y tema del banner, y da el brief
  *   Sofi (guionista)    -> guion del Reel en el formato de render_video.py + caption
  *   Mateo (diseñador)   -> banner (consejo guardable) + caption del banner
- *   Tomás (revisor)     -> nota de 1 a 10; si es baja, Sofi/Mateo corrigen (máx. 2 vueltas)
+ *   Tomás (revisor)     -> nota de 1 a 10; si no llega a la mínima (8 por defecto), Sofi/Mateo corrigen hasta lograrla (vueltas configurables)
  * Luego GitHub Actions la valida con las reglas reales de los scripts (oficina-validar); si hay
  * errores el equipo los corrige solo. Validada -> Actions genera voz, video y banner como VISTA PREVIA
  * en la rama oficina-previas (oficina-previa) y queda "pendiente" en la bandeja con el video para verlo.
@@ -176,7 +176,7 @@ function herramientas(env, p, equipo, config, fs = null) {
     const estado = (rol, e, burbuja) => { if (equipo[rol]) cambios.push({ ruta: `Agentes/${equipo[rol].id}`, datos: { estado: e, burbuja: burbuja || "", actualizadoEn: new Date() } }); };
     const flujo = Array.isArray(p.flujo) && p.flujo.length ? p.flujo : flujoNormal(null);
     return {
-        progreso, cambios, extra, estado, equipo,
+        progreso, cambios, extra, estado, equipo, config,
         /** Paso que sigue según el flujo de la propuesta; marca al agente que arranca. */
         siguiente(actual) {
             const i = actual.startsWith("extra:") ? Number(actual.slice(6)) : flujo.findIndex(x => x.etapa === actual);
@@ -271,7 +271,7 @@ Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
         h.termina("disenador", `Banner: ${(t.banner.banner || t.banner).titulo || "?"}`, "Banner entregado");
         return h.siguiente("banner");
     },
-    // 5) Tomás califica; con nota baja corrigen Sofi y/o Mateo (máx. 2 vueltas)
+    // 5) Tomás califica; con nota menor a la mínima corrigen Sofi y/o Mateo y se vuelve a calificar
     async revisar(h, p, env, fs) {
         const t = p.trabajo, tipo = t.ctx.tipo, vuelta = p.vuelta || 0;
         // Tomás conoce las mismas reglas que Sofi y Mateo: así no pide cambios que los scripts prohíben
@@ -282,15 +282,28 @@ REEL: ${JSON.stringify(t.guion).slice(0, 5000)}
 BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
 Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, concretas"], "correcciones_banner": ["máx. 2"]}`);
         const notaTxt = `Nota ${rev.nota}/10` + (rev.correcciones_guion?.length ? ` · pide: ${rev.correcciones_guion.join(" | ")}` : "") + (rev.fuertes?.length ? ` · bien: ${rev.fuertes.join(" | ")}` : "");
-        const pideGuion = !!rev.correcciones_guion?.length, pideBanner = !!rev.correcciones_banner?.length;
-        if ((rev.nota || 0) >= 8 || vuelta >= 2 || (!pideGuion && !pideBanner)) {
+        const { minima, vueltas } = reglaNota(h.config);
+        const nota = Number(rev.nota);
+        const aprobada = Number.isFinite(nota) && nota >= minima;
+        if (aprobada) {
+            t.bajaNota = false;
             h.termina("revisor", notaTxt, `Nota ${rev.nota}/10`);
-            const sig = h.siguiente("revisar");
-            return sig;   // «cerrar» va en su propio turno: aquí ya se gastaron peticiones en el revisor
+            return h.siguiente("revisar");   // «cerrar» va en su propio turno: aquí ya se gastaron peticiones en el revisor
         }
-        h.termina("revisor", notaTxt, `Nota ${rev.nota}: a corregir`, "esperando");
-        if (pideGuion) { h.empieza("guionista", `Corregir el guion (vuelta ${vuelta + 1})`); return "corregir_guion"; }
-        h.empieza("disenador", `Corregir el banner (vuelta ${vuelta + 1})`);
+        if (vuelta >= vueltas) {
+            // Se agotaron las vueltas sin llegar a la nota mínima: «cerrar» descarta la pieza en vez de mandarla a tu bandeja.
+            t.bajaNota = true;
+            h.termina("revisor", `${notaTxt} · no llegó a ${minima} en ${vueltas} correcciones`, `Nota ${Number.isFinite(nota) ? nota : "?"}: no llegó a ${minima}`);
+            return h.siguiente("revisar");
+        }
+        // Nota baja: si Tomás no dijo qué corregir, se obliga una mejora general para que cada vuelta cambie algo.
+        if (!rev.correcciones_guion?.length && !rev.correcciones_banner?.length) {
+            rev.correcciones_guion = [`Súbele la calidad hasta nota ${minima}: gancho más fuerte en los primeros 2 segundos, un beneficio concreto para el dueño de negocio y cierre claro con JDT.`];
+        }
+        const pideGuion = !!rev.correcciones_guion?.length;
+        h.termina("revisor", notaTxt, `Nota ${Number.isFinite(nota) ? nota : "?"}: a corregir (mínimo ${minima})`, "esperando");
+        if (pideGuion) { h.empieza("guionista", `Corregir el guion (vuelta ${vuelta + 1} de ${vueltas})`); return "corregir_guion"; }
+        h.empieza("disenador", `Corregir el banner (vuelta ${vuelta + 1} de ${vueltas})`);
         return "corregir_banner";
     },
     async corregir_guion(h, p) {
@@ -377,6 +390,14 @@ Devuelve {"notas": ["máx. 5, concretas"], "resumen": "una línea"}`);
 /** Última etapa: deja la propuesta lista y manda a GitHub Actions a validarla con los scripts. */
 async function cerrar(h, p, env, fs) {
     const t = p.trabajo, plan = t.plan || {}, rev = t.revision || {};
+    if (t.bajaNota) {
+        const { minima, vueltas } = reglaNota(h.config);
+        const motivo = `Tomás no la aprobó: sacó ${rev.nota ?? "?"}/10 y el mínimo es ${minima} (se intentó corregir ${vueltas} veces). No se envió a tu bandeja.`;
+        h.estado("jefe", "libre", "Pieza descartada por nota baja");
+        await fs.lote([...h.cambios, { ruta: `Propuestas/${p.id}`, datos: { estado: "descartada", error: motivo, nota: Number(rev.nota) || 0, revision: rev, trabajo: p.trabajo, progreso: h.progreso, agentes: p.agentes || {}, etapa: "", actualizadaEn: new Date() } }, { ruta: "Oficina/produccion", datos: { enCurso: "", paso: null } }]);
+        await avisar(env, { titulo: "Una pieza se descartó por nota baja", cuerpo: motivo, etiqueta: `propuesta-${p.id}` }, fs).catch(() => {});
+        return "fin";
+    }
     // La voz fuera de rango era el rechazo más común de GitHub: se mide aquí y se ajusta antes de enviar.
     const largo = largoVoz(t.guion);
     if (largo && (largo < VOZ_MIN || largo > VOZ_MAX) && !t.vozAjustada) {
@@ -673,7 +694,17 @@ const MIN_REDESPACHO = 12;            // sin respuesta y sin nada corriendo en A
 
 /* Horario de producción: se edita desde la oficina (botón «Horario») y vive en Oficina/config.produccion.
    horas y dias son de Bogotá; dias usa 0 = domingo … 6 = sábado. */
-export const HORARIO_BASE = { activa: true, horas: [6, 9, 12, 15, 18, 21], dias: [0, 1, 2, 3, 4, 5, 6], maxPorDia: 6, maxPendientes: 6 };
+export const HORARIO_BASE = { activa: true, horas: [6, 9, 12, 15, 18, 21], dias: [0, 1, 2, 3, 4, 5, 6], maxPorDia: 6, maxPendientes: 6, notaMinima: 8, maxVueltasNota: 4 };
+
+/** Nota mínima que debe sacar una pieza y cuántas vueltas de corrección se permiten (Oficina/config.produccion). */
+export function reglaNota(config) {
+    const c = (config && config.produccion) || {};
+    const min = Number(c.notaMinima), max = Number(c.maxVueltasNota);
+    return {
+        minima: Number.isFinite(min) && min >= 1 && min <= 10 ? min : HORARIO_BASE.notaMinima,
+        vueltas: Number.isFinite(max) && max >= 1 && max <= 8 ? Math.floor(max) : HORARIO_BASE.maxVueltasNota
+    };
+}
 
 function ahoraBogota() {
     const d = new Date(Date.now() - 5 * 3600e3);   // Bogotá no tiene horario de verano

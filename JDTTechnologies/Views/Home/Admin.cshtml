@@ -229,9 +229,11 @@
                 <div class="adm-form-grid">
                     <label class="adm-field"><span>Máximo de propuestas por día</span><input type="number" id="ofhMaxDia" min="1" max="24"></label>
                     <label class="adm-field"><span>No producir si hay esperando tu aprobación</span><input type="number" id="ofhMaxPend" min="1" max="30"></label>
+                    <label class="adm-field"><span>Nota mínima de Tomás para aprobar una pieza (1 a 10)</span><input type="number" id="ofhNota" min="1" max="10"></label>
+                    <label class="adm-field"><span>Máximo de correcciones para llegar a esa nota</span><input type="number" id="ofhVueltas" min="1" max="8"></label>
                 </div>
                 <p class="of-horario-resumen" id="ofhResumen"></p>
-                <p class="adm-hint">Cada propuesta tarda unos 15 a 20 minutos. El cambio aplica desde la siguiente hora; no hay que desplegar nada. «Producir ahora» no depende de este horario.</p>
+                <p class="adm-hint">Si Tomás califica por debajo de la nota mínima, Sofi y Mateo corrigen y se vuelve a calificar; si no llega en las correcciones permitidas, la pieza se descarta y no llega a tu bandeja. Cada propuesta tarda unos 15 a 20 minutos. El cambio aplica desde la siguiente hora; no hay que desplegar nada. «Producir ahora» no depende de este horario.</p>
                 <p class="adm-msg" id="ofhMsg" role="alert"></p>
                 <div class="adm-dialog-actions">
                     <button type="button" class="adm-btn adm-btn-ghost" id="ofhCancelar">Cancelar</button>
@@ -675,12 +677,52 @@
                     <button type="button" class="adm-btn adm-btn-ghost" id="exportCsvProspectosBtn">Exportar CSV</button>
                 </div>
 
+                <div class="adm-toolbar adm-toolbar-prosp" aria-label="Más filtros de prospectos">
+                    <select id="fProspectoBarrio" aria-label="Barrio"><option value="">Todos los barrios</option></select>
+                    <select id="fProspectoPagina" aria-label="Página propuesta">
+                        <option value="">Página propuesta: todas</option>
+                        <option value="con">Con página propuesta</option>
+                        <option value="sin">Sin página propuesta</option>
+                    </select>
+                    <select id="fProspectoTelefono" aria-label="Teléfono">
+                        <option value="">Teléfono: todos</option>
+                        <option value="con">Con teléfono</option>
+                        <option value="sin">Sin teléfono</option>
+                    </select>
+                    <select id="fProspectoWeb" aria-label="Web propia">
+                        <option value="">Web propia: todos</option>
+                        <option value="sin">Sin web propia</option>
+                        <option value="con">Con web propia</option>
+                    </select>
+                    <select id="fProspectoRating" aria-label="Rating mínimo">
+                        <option value="">Cualquier rating</option>
+                        <option value="4">Rating 4.0 o más</option>
+                        <option value="4.5">Rating 4.5 o más</option>
+                        <option value="4.8">Rating 4.8 o más</option>
+                    </select>
+                    <select id="fProspectoScore" aria-label="Score mínimo">
+                        <option value="">Cualquier score</option>
+                        <option value="50">Score 50 o más</option>
+                        <option value="70">Score 70 o más</option>
+                        <option value="90">Score 90 o más</option>
+                    </select>
+                    <select id="fProspectoOrden" aria-label="Ordenar por">
+                        <option value="score">Ordenar: mejor score</option>
+                        <option value="rating">Ordenar: mejor rating</option>
+                        <option value="resenas">Ordenar: más reseñas</option>
+                        <option value="nombre">Ordenar: nombre (A–Z)</option>
+                        <option value="reciente">Ordenar: más recientes</option>
+                    </select>
+                    <button type="button" class="adm-btn adm-btn-ghost" id="limpiarProspectosBtn">Limpiar filtros</button>
+                </div>
+                <p class="adm-muted" id="prospectosConteo" aria-live="polite"></p>
+
                 <p class="adm-msg" id="prospectosMsg" role="alert"></p>
 
                 <div class="adm-card adm-table-wrap">
                     <table class="adm-table">
                         <thead>
-                            <tr><th>Nombre</th><th>Teléfono</th><th>Rating</th><th>Estado</th><th>Acciones</th></tr>
+                            <tr><th>Nombre</th><th>Teléfono</th><th>Rating</th><th>Página propuesta</th><th>Estado</th><th>Acciones</th></tr>
                         </thead>
                         <tbody id="prospectosBody"></tbody>
                     </table>
@@ -1022,6 +1064,8 @@
             <dd id="pFuente"></dd>
             <dt>Web</dt>
             <dd id="pWeb"></dd>
+            <dt>Página propuesta</dt>
+            <dd id="pPagina"></dd>
             <dt>Motivo</dt>
             <dd id="pMotivo"></dd>
             <dt>Estado</dt>

@@ -69,6 +69,10 @@
 .adm-stat-new span { color: var(--accent); }
 
 .adm-toolbar { display: grid; grid-template-columns: 2fr 1fr 1fr auto auto; gap: .75rem; margin-bottom: 1rem; }
+.adm-toolbar-prosp { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: .5rem; }
+#prospectosConteo { margin: 0 0 1rem; font-size: .85rem; }
+.adm-pagina-link { display: inline-flex; align-items: center; gap: .3rem; color: var(--accent); text-decoration: none; font-size: .85rem; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adm-pagina-link:hover { text-decoration: underline; }
 
 /* Tabla */
 .adm-table-wrap { padding: 0; overflow: hidden; }

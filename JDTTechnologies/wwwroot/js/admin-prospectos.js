@@ -33,6 +33,7 @@ async function loadProspectos(ctx) {
         const snap = await ctx.withTimeout(getDocs(collection(ctx.db, COLLECTION)));
         ctx.all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         ctx.setMsg(msg, "");
+        fillOptions(ctx);
         render(ctx);
     } catch (err) {
         console.error("[prospectos] load:", err);
@@ -42,18 +43,93 @@ async function loadProspectos(ctx) {
     }
 }
 
+/* ---------- Página propuesta ---------- */
+// El flujo que genera los prospectos guarda la URL de la página propuesta en un campo propio. Se buscan primero los
+// nombres habituales y, si no está, cualquier campo cuyo nombre sugiera una página/demo/propuesta y cuyo valor sea una URL.
+const CLAVES_PAGINA = ["urlPropuesta", "paginaPropuesta", "propuestaUrl", "urlPaginaPropuesta", "paginaPropuestaUrl", "urlPagina", "paginaUrl",
+    "urlLanding", "landingUrl", "urlDemo", "demoUrl", "sitioPropuesto", "urlSitioPropuesto", "linkPropuesta", "propuesta"];
+const NO_PAGINA = /^(web|website|paginaWeb|webPagina|sitioWeb|mapsUrl|googleMapsUri|googleMaps|mapa|maps|photo|foto|imagen|logo|whatsapp|wa)/i;
+const SUGIERE_PAGINA = /(propuest|demo|landing|pagina|página|sitio|prototipo|preview|vista)/i;
+
+function comoUrl(v) {
+    if (typeof v !== "string") return "";
+    const t = v.trim();
+    if (!t || /\s/.test(t)) return "";
+    if (/^https?:\/\//i.test(t)) return t;
+    if (/^www\.[\w-]+\.[\w.-]+/i.test(t)) return "https://" + t;
+    return "";
+}
+/** Devuelve { url, campo } de la página propuesta del prospecto, o null. */
+export function paginaPropuesta(p) {
+    for (const k of CLAVES_PAGINA) { const u = comoUrl(p[k]); if (u) return { url: u, campo: k }; }
+    for (const [k, v] of Object.entries(p)) {
+        if (NO_PAGINA.test(k) || !SUGIERE_PAGINA.test(k)) continue;
+        const u = comoUrl(v); if (u) return { url: u, campo: k };
+    }
+    return null;
+}
+function enlacePagina(pag) {
+    const a = document.createElement("a");
+    a.className = "adm-pagina-link";
+    a.href = pag.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    a.title = pag.url;
+    a.textContent = "Abrir página ↗";
+    a.addEventListener("click", (e) => e.stopPropagation());
+    return a;
+}
+
 /* ---------- Filtros ---------- */
+const valor = (ctx, id) => (ctx.$(id)?.value ?? "");
+const tieneWeb = (p) => !!comoUrl(p.web) || (typeof p.web === "string" && p.web.trim().length > 3);
+
 function filtered(ctx) {
-    const q = ctx.$("fProspectoSearch").value.trim().toLowerCase();
-    const fuente = ctx.$("fProspectoFuente").value;
-    const estado = ctx.$("fProspectoEstado").value;
+    const q = valor(ctx, "fProspectoSearch").trim().toLowerCase();
+    const fuente = valor(ctx, "fProspectoFuente");
+    const estado = valor(ctx, "fProspectoEstado");
+    const barrio = valor(ctx, "fProspectoBarrio");
+    const pagina = valor(ctx, "fProspectoPagina");
+    const tel = valor(ctx, "fProspectoTelefono");
+    const web = valor(ctx, "fProspectoWeb");
+    const rating = parseFloat(valor(ctx, "fProspectoRating")) || 0;
+    const score = parseFloat(valor(ctx, "fProspectoScore")) || 0;
 
     return ctx.all.filter(p => {
         if (fuente && p.fuente !== fuente) return false;
         if (estado && p.estado !== estado) return false;
-        if (q && !(`${p.nombre || ""} ${p.telefono || ""} ${p.barrio || ""}`).toLowerCase().includes(q)) return false;
+        if (barrio && p.barrio !== barrio) return false;
+        if (pagina && (pagina === "con") !== !!paginaPropuesta(p)) return false;
+        if (tel && (tel === "con") !== !!String(p.telefono || "").replace(/\D/g, "")) return false;
+        if (web && (web === "con") !== tieneWeb(p)) return false;
+        if (rating && !(Number(p.rating) >= rating)) return false;
+        if (score && !(Number(p.score) >= score)) return false;
+        if (q && !(`${p.nombre || ""} ${p.telefono || ""} ${p.barrio || ""} ${p.direccion || ""} ${paginaPropuesta(p)?.url || ""}`).toLowerCase().includes(q)) return false;
         return true;
     });
+}
+
+const fechaDe = (p) => { const t = p.creadoEn || p.creadaEn || p.fecha || p.actualizadoEn; const d = t?.toDate ? t.toDate() : new Date(t); return +d || 0; };
+const ORDENES = {
+    score: (a, b) => (b.score || 0) - (a.score || 0),
+    rating: (a, b) => (b.rating || 0) - (a.rating || 0) || (b.numResenas || 0) - (a.numResenas || 0),
+    resenas: (a, b) => (b.numResenas || 0) - (a.numResenas || 0),
+    nombre: (a, b) => String(a.nombre || "").localeCompare(String(b.nombre || ""), "es"),
+    reciente: (a, b) => fechaDe(b) - fechaDe(a)
+};
+
+/** Llena las listas que dependen de los datos (barrios y fuentes) sin perder lo ya elegido. */
+function fillOptions(ctx) {
+    const llenar = (id, valores, vacio) => {
+        const sel = ctx.$(id); if (!sel) return;
+        const actual = sel.value;
+        const existentes = new Set([...sel.options].map(o => o.value));
+        for (const v of [...new Set(valores.filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b), "es"))) {
+            if (existentes.has(v)) continue;
+            const o = document.createElement("option"); o.value = v; o.textContent = v; sel.appendChild(o);
+        }
+        sel.value = [...sel.options].some(o => o.value === actual) ? actual : "";
+    };
+    llenar("fProspectoBarrio", ctx.all.map(p => p.barrio));
+    llenar("fProspectoFuente", ctx.all.map(p => p.fuente));
 }
 
 /* ---------- Render ---------- */
@@ -63,7 +139,12 @@ function render(ctx) {
     ctx.$("statProspectosContactados").textContent = ctx.all.filter(p => p.estado === "enviado").length;
     ctx.$("statProspectosRespondieron").textContent = ctx.all.filter(p => p.estado === "respondio").length;
 
-    const rows = filtered(ctx).sort((a, b) => (b.score || 0) - (a.score || 0));
+    const rows = filtered(ctx).sort(ORDENES[valor(ctx, "fProspectoOrden")] || ORDENES.score);
+    const conteo = ctx.$("prospectosConteo");
+    if (conteo) {
+        const conPagina = ctx.all.filter(p => paginaPropuesta(p)).length;
+        conteo.textContent = `Mostrando ${rows.length} de ${ctx.all.length} prospectos · ${conPagina} con página propuesta`;
+    }
     const body = ctx.$("prospectosBody");
     body.replaceChildren();
 
@@ -78,6 +159,12 @@ function render(ctx) {
             cell(p.telefono || "—", "Teléfono"),
             cell(p.rating ? `${p.rating} ⭐ (${p.numResenas || 0})` : "—", "Rating")
         );
+        const tdPag = document.createElement("td");
+        tdPag.dataset.label = "Página propuesta";
+        const pag = paginaPropuesta(p);
+        if (pag) tdPag.append(enlacePagina(pag)); else tdPag.textContent = "—";
+        tr.append(tdPag);
+
         const st = document.createElement("td");
         st.dataset.label = "Estado";
         const badge = document.createElement("span");
@@ -173,6 +260,16 @@ function openProspecto(ctx, id) {
     ctx.$("pScore").textContent = p.score != null ? p.score : "—";
     ctx.$("pFuente").textContent = p.fuente || "—";
     ctx.$("pWeb").textContent = p.web || "—";
+    const pagina = ctx.$("pPagina");
+    pagina.replaceChildren();
+    const pagDet = paginaPropuesta(p);
+    if (pagDet) {
+        const a = document.createElement("a");
+        a.href = pagDet.url; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = pagDet.url;
+        pagina.append(a);
+    } else pagina.textContent = "—";
+    const web = comoUrl(p.web);
+    if (web) { ctx.$("pWeb").replaceChildren(Object.assign(document.createElement("a"), { href: web, target: "_blank", rel: "noopener noreferrer", textContent: p.web })); }
     ctx.$("pMotivo").textContent = p.motivoScore || "—";
     ctx.$("pEstado").textContent = estadoLabel(p.estado);
     ctx.$("pMensaje").textContent = p.mensajeBorrador || "(sin mensaje borrador)";
@@ -238,8 +335,15 @@ async function markAsSent(ctx, p) {
 
 /* ---------- Filtros, botones, CSV ---------- */
 function wireFilters(ctx) {
-    ["fProspectoSearch", "fProspectoFuente", "fProspectoEstado"].forEach(id => {
-        ctx.$(id).addEventListener("input", () => render(ctx));
+    const ids = ["fProspectoSearch", "fProspectoFuente", "fProspectoEstado", "fProspectoBarrio", "fProspectoPagina",
+        "fProspectoTelefono", "fProspectoWeb", "fProspectoRating", "fProspectoScore", "fProspectoOrden"];
+    ids.forEach(id => {
+        const el = ctx.$(id);
+        if (el) { el.addEventListener("input", () => render(ctx)); el.addEventListener("change", () => render(ctx)); }
+    });
+    ctx.$("limpiarProspectosBtn")?.addEventListener("click", () => {
+        ids.forEach(id => { const el = ctx.$(id); if (el) el.value = id === "fProspectoOrden" ? "score" : ""; });
+        render(ctx);
     });
 }
 function wireRefresh(ctx) {
@@ -249,10 +353,10 @@ function wireCsv(ctx) {
     ctx.$("exportCsvProspectosBtn").addEventListener("click", () => {
         const esc = v => '"' + String(v ?? "").replace(/"/g, '""') + '"';
         const rows = filtered(ctx);
-        const head = ["Nombre", "Teléfono", "Barrio", "Dirección", "Rating", "Reseñas", "Score", "Estado", "Mensaje"];
+        const head = ["Nombre", "Teléfono", "Barrio", "Dirección", "Rating", "Reseñas", "Score", "Estado", "Página propuesta", "Mensaje"];
         const lines = rows.map(p => [
             p.nombre, p.telefono, p.barrio, p.direccion, p.rating, p.numResenas, p.score,
-            estadoLabel(p.estado), p.mensajeBorrador
+            estadoLabel(p.estado), paginaPropuesta(p)?.url || "", p.mensajeBorrador
         ].map(esc).join(","));
         const blob = new Blob(["\uFEFF" + [head.map(esc).join(","), ...lines].join("\r\n")],
             { type: "text/csv;charset=utf-8" });
