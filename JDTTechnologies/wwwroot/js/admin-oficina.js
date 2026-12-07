@@ -873,6 +873,7 @@ function abrirHorario(ctx) {
     $("ofhMaxPend").value = h.maxPendientes;
     $("ofhNota").value = h.notaMinima ?? HORARIO_BASE.notaMinima;
     $("ofhVueltas").value = h.maxVueltasNota ?? HORARIO_BASE.maxVueltasNota;
+    $("ofhVueltasDev").value = ctx.config?.desarrollo?.maxVueltas ?? 4;
     $("ofhResumen").textContent = textoHorario(h);
     ctx.setMsg($("ofhMsg"), "");
     $("oficinaHorarioDialog").showModal();
@@ -901,7 +902,8 @@ async function guardarHorario(ctx) {
         ctx.setMsg($("ofhMsg"), "Marca al menos una hora y un día, o desactiva la producción automática.", "error"); return;
     }
     try {
-        await guardarConfig(ctx, { ...ctx.config, produccion });
+        const maxVueltas = Math.max(0, Math.min(40, Math.floor(Number($("ofhVueltasDev").value)) || 0));
+        await guardarConfig(ctx, { ...ctx.config, produccion, desarrollo: { ...(ctx.config?.desarrollo || {}), maxVueltas } });
         pintarResumenHorario(ctx);
         $("oficinaHorarioDialog").close();
     } catch (err) { ctx.setMsg($("ofhMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }

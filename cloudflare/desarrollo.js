@@ -29,7 +29,15 @@ import { REPO_WEB, ARCHIVOS_WEB, archivoSeoPermitido, esAterrizajeNueva, revisar
 
 const REPO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO}/main/`;
-const MAX_VUELTAS = 4;          // propuestas de código que fallan (validación local o pruebas) antes de rendirse
+const MAX_VUELTAS = 4;
+/** Vueltas de corrección permitidas (Oficina/config.desarrollo.maxVueltas, se cambia desde la página). 0 = sin límite: sigue hasta que QA y las pruebas aprueben; el techo solo evita un bucle infinito. */
+export function reglaVueltasDev(config) {
+    const v = config?.desarrollo?.maxVueltas;
+    if (v === undefined || v === null || v === "") return MAX_VUELTAS;
+    const n = Math.floor(Number(v));
+    return n === 0 ? 40 : Number.isFinite(n) && n >= 1 && n <= 40 ? n : MAX_VUELTAS;
+}
+const maxVueltasDe = async (fs) => reglaVueltasDev(await fs.get("Oficina/config").catch(() => null));          // propuestas de código que fallan (validación local o pruebas) antes de rendirse
 const MIN_PASO = 10;            // una etapa colgada más de esto se retoma
 const LIMITE_ETAPA_MS = 8 * 60000;
 const MAX_CODIGO = 180000;      // caracteres de código que se le pasan al modelo (unos 50k tokens)
@@ -332,7 +340,7 @@ export async function cambioProbado(env, { id, ok, salida = "", diff = "", rama 
     }
     const vueltas = (c.vueltas || 0) + 1;
     const fallo = recortar(String(salida).split("\n").filter(Boolean).slice(-25).join("\n"), 2500);
-    if (vueltas >= MAX_VUELTAS || sinCorregir) {
+    if (vueltas >= await maxVueltasDe(fs) || sinCorregir) {
         const progreso = avance(c, { cerrar: { rol: "github", estado: "error", detalle: fallo } });
         await fs.set(`Propuestas/${id}`, { estado: "cambio_error", error: fallo, prueba, ejecucion, vueltas, progreso, actualizadaEn: new Date() });
         await estadoDev(fs, "error", "No logré que pasaran las pruebas", null, destinoDe(c));
@@ -542,7 +550,7 @@ ${dest.crear}`;
         const pedidos = [...new Set(cambios.filter(x => x.buscar && dest.permitido(x.archivo) && !Object.hasOwn(textos, x.archivo)).map(x => x.archivo))];
         const soloFaltaban = pedidos.length && problemas.every(x => /no leíste ese archivo/.test(x));
         const ampliar = soloFaltaban && (c.ampliaciones || 0) < 2;
-        if (!ampliar && vueltas + 1 >= MAX_VUELTAS) {
+        if (!ampliar && vueltas + 1 >= await maxVueltasDe(fs)) {
             await fs.set(`Propuestas/${c.id}`, { estado: "cambio_error", error: detalle, cambios, progreso: [...(c.progreso || []), { ...paso, estado: "error", detalle }], actualizadaEn: new Date() });
             await estadoDev(fs, "error", "No logré escribir el cambio", dev);
             return { libre: true, error: detalle };
@@ -561,7 +569,7 @@ ${dest.crear}`;
         const prog = [...(c.progreso || []), { ...paso, estado: "hecho", detalle: recortar(r.json.resumen || "", 600) }, pasoQa];
         await anotar(fs, dev, "devueltoQA", r.modeloId).catch(() => {});
         await registrarLeccion(fs, { puesto: dev, texto: qa.problemas[0], origen: `QA (${qa.nombre})`, ref: c.id, pedido: c.pedido }).catch(() => {});
-        if (vueltas + 1 >= MAX_VUELTAS) {
+        if (vueltas + 1 >= await maxVueltasDe(fs)) {
             await fs.set(`Propuestas/${c.id}`, { estado: "cambio_error", error: detalle, cambios, progreso: prog, actualizadaEn: new Date() });
             await estadoDev(fs, "error", "QA no aprobó el cambio", dev);
             return { libre: true, error: detalle };
