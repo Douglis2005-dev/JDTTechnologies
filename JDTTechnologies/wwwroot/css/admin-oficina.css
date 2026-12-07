@@ -408,3 +408,12 @@
 @media (max-width: 640px) {
     .of-repo-linea { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Menú único de configuración de la oficina */
+.of-menu-wrap { position: relative; }
+.of-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 220px; padding: 6px; display: flex; flex-direction: column; gap: 2px;
+    background: var(--adm-bg, #fff); color: var(--adm-text, inherit); border: 1px solid var(--adm-border-strong, rgba(0, 0, 0, .15)); border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, .22); }
+.of-menu[hidden], .of-menu-item[hidden] { display: none; }
+.of-menu-item { display: block; width: 100%; text-align: left; padding: 9px 12px; border: 0; border-radius: 7px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.of-menu-item:hover, .of-menu-item:focus-visible { background: rgba(127, 127, 127, .16); outline: none; }
+@media (max-width: 600px) { .of-menu { position: fixed; left: 12px; right: 12px; top: auto; bottom: 12px; } }

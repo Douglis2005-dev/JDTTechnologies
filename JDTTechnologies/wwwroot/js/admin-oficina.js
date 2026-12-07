@@ -878,6 +878,25 @@ function abrirHorario(ctx) {
     ctx.setMsg($("ofhMsg"), "");
     $("oficinaHorarioDialog").showModal();
 }
+/* Un solo botón «Configuración» agrupa Avisos, Horario, Flujo, Reglas, Áreas, Repositorios, Modelos y Nuevo agente. */
+function iniciarMenuConfig(ctx) {
+    const $ = ctx.$, btn = $("ofMenuBtn"), menu = $("ofMenu"), wrap = $("ofMenuWrap");
+    if (!btn || !menu) return;
+    const cerrar = (devolverFoco) => { menu.hidden = true; btn.setAttribute("aria-expanded", "false"); if (devolverFoco) btn.focus(); };
+    const abrir = () => { menu.hidden = false; btn.setAttribute("aria-expanded", "true"); menu.querySelector(".of-menu-item:not([hidden])")?.focus(); };
+    btn.addEventListener("click", () => menu.hidden ? abrir() : cerrar(false));
+    menu.addEventListener("click", (e) => { if (e.target.closest(".of-menu-item")) cerrar(false); });
+    document.addEventListener("click", (e) => { if (!menu.hidden && !wrap.contains(e.target)) cerrar(false); });
+    wrap.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !menu.hidden) { e.preventDefault(); cerrar(true); return; }
+        if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+        const items = [...menu.querySelectorAll(".of-menu-item:not([hidden])")];
+        if (!items.length || menu.hidden) return;
+        e.preventDefault();
+        const i = items.indexOf(document.activeElement);
+        items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+    });
+}
 function chip(valor, texto) {
     const l = document.createElement("label");
     l.className = "of-chip";
@@ -1136,6 +1155,7 @@ function wireUI(ctx) {
         asignarAlEquipo(ctx, t, area ? { areas: [area] } : {});
     });
     $("oficinaSeedBtn").addEventListener("click", () => crearEquipoBase(ctx));
+    iniciarMenuConfig(ctx);
     $("oficinaNuevoBtn").addEventListener("click", () => abrirEditor(ctx, null));
     $("oficinaConfigBtn").addEventListener("click", () => abrirConfig(ctx));
     $("oficinaHorarioBtn").addEventListener("click", () => abrirHorario(ctx));
