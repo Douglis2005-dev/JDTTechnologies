@@ -28,6 +28,7 @@ import { crearEscena, dibujarRetrato, VESTUARIO } from "./admin-oficina-escena.j
 import { iniciarBandeja, resumenBandeja, api, lineasCambios, pasaFiltroTarea } from "./admin-oficina-bandeja.js";
 import { iniciarGrupos } from "./admin-oficina-grupos.js";
 import { iniciarAvisos } from "./admin-oficina-avisos.js";
+import { iniciarRepos } from "./admin-oficina-repos.js";
 import { REGLAS_OFICINA, REGLAS_DESARROLLADOR, HORARIO_BASE, AREAS_BASE } from "./admin-oficina-textos.js";
 
 const COL_AGENTES = "Agentes";
@@ -1162,6 +1163,7 @@ function wireUI(ctx) {
     $("ofarAgregar").addEventListener("click", () => { ctx.areasEdit.push({ id: "", nombre: "", lider: "", color: "#a78bfa" }); pintarAreas(ctx); });
     $("ofarCerrar").addEventListener("click", () => $("oficinaAreasDialog").close());
     $("ofarCancelar").addEventListener("click", () => $("oficinaAreasDialog").close());
+    iniciarRepos(ctx, (config) => guardarConfig(ctx, config));
 
     const dlgA = $("oficinaAgenteDialog");
     $("ofaForm").addEventListener("submit", (e) => { e.preventDefault(); guardarEditor(ctx); });

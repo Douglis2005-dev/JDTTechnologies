@@ -22,6 +22,7 @@ import { memoria, cadenaOrdenada, registrarLeccion, anotar, leccionDeChat } from
 import { firestore } from "./firestore.js";
 import { chatConCadena } from "./oficina.js";
 import { pedirCambio, pedirMuestra } from "./desarrollo.js";
+import { reposDelAgente } from "./repos.mjs";
 import { instruccionesArea } from "./produccion.js";
 import { auditarHtml } from "./seo-reglas.mjs";
 import { avisar } from "./avisos.js";
@@ -218,7 +219,7 @@ function estadoReal(of, agente) {
     const u = of.prod.ultimoHorario;
     if (u?.en) bandeja.push(`Último turno automático (${fecha(u.en)}): ${u.iniciada ? "el equipo arrancó" : "no arrancó: " + (u.motivo || "sin motivo")}.`);
     const tareas = of.tareas.slice(0, 5).map(t => `- «${recortar(t.objetivo, 80)}»: ${t.estado || "?"}${t.plan?.length ? `, ${t.plan.filter(p => p.estado === "hecho").length} de ${t.plan.length} pasos` : ""}`);
-    const cambios = of.cambios.slice(0, 6).map(c => `- ${c.destino === "web" ? "[SEO de la página] " : ""}«${recortar(c.pedido, 80)}»: ${ESTADO_CAMBIO[c.estado] || c.estado}`);
+    const cambios = of.cambios.slice(0, 6).map(c => `- ${c.destino === "web" ? "[SEO de la página] " : c.destino === "repo" ? `[${c.repoCfg?.repo || "repositorio"}] ` : ""}«${recortar(c.pedido, 80)}»: ${ESTADO_CAMBIO[c.estado] || c.estado}`);
     return [`ESTADO REAL DE LA OFICINA (${ahora}, hora de Bogotá). Es lo único que sabes del trabajo del equipo:`, horario,
         "Equipo ahora:", ...equipo, "Bandeja de aprobación (Reels y banners):", ...bandeja,
         tareas.length ? "Tareas de equipo recientes:" : "No hay tareas de equipo registradas.", ...tareas,
@@ -278,6 +279,8 @@ async function historial(fs, tipo, ref, n = 12) {
 async function responder(env, fs, of, a, mensajes, quien) {
     if (esDev(a)) return responderDev(env, fs, of, a, mensajes, quien);
     if (esSeo(a)) return responderSeo(env, fs, of, a, mensajes, quien);
+    const repos = reposDelAgente(of.config, a.id);
+    if (repos.length) return responderRepo(env, fs, of, a, repos, mensajes, quien);
     return modelo(env, of, a, mensajes);
 }
 
@@ -342,6 +345,32 @@ async function responderDev(env, fs, of, a, mensajes, quien) {
             const c = await pedirCambio(env, { pedido: d.pedido, origen: "chat", contexto, quien }, fs);
             if (c.omitido) texto += `\n\n(No pude crear la tarea: ${c.omitido})`;
             else { texto += "\n\n📋 Quedó como tarea en «Tareas del equipo». Ahí ves cómo avanza y la apruebas o rechazas."; tarea = true; }
+        } catch (err) { texto += `\n\n(No pude crear la tarea: ${err.message})`; }
+    }
+    return { ...r, texto, tarea };
+}
+
+/** Un agente al que el dueño le dio acceso a repositorios desde la página: puede crear tareas de código sobre ellos. */
+async function responderRepo(env, fs, of, a, repos, mensajes, quien) {
+    const lista = repos.map(r => `- id «${r.id}»: ${r.repo} (rama ${r.rama}${r.rutas.length ? ", solo " + r.rutas.join(", ") : ""})`).join("\n");
+    const extra = `ACCESO A REPOSITORIOS (lo dio el dueño desde la página; puede quitarlo cuando quiera):
+${lista}
+- Si el dueño te pide un cambio concreto en uno de estos repositorios, crea la tarea: "crear_tarea": true, "repo" con el id exacto de la lista y en "pedido" la instrucción completa y autocontenida (qué archivo o función, qué cambia y por qué).
+- Si solo pregunta o conversa, responde y deja "crear_tarea": false.
+- Nunca digas que ya cambiaste algo: la tarea se trabaja en una rama aparte y el dueño la aprueba en «Tareas del equipo». Tú nunca escribes en la rama principal.
+Devuelve SOLO JSON: {"respuesta": "lo que le contestas al dueño, corto", "crear_tarea": true|false, "repo": "id del repositorio o vacío", "pedido": "instrucción para la tarea o vacío"}`;
+    const r = await modelo(env, of, a, mensajes, { json: true, extra });
+    const d = leerJSON(r.texto);
+    if (!Object.keys(d).length) return r;
+    let texto = String(d.respuesta || "").trim() || "Listo.";
+    let tarea = false;
+    if (d.crear_tarea && String(d.pedido || "").trim()) {
+        const repo = repos.find(x => x.id === String(d.repo || "")) || (repos.length === 1 ? repos[0] : null);
+        if (!repo) texto += "\n\n(No pude crear la tarea: no tengo claro en qué repositorio. Dime cuál: " + repos.map(x => x.repo).join(", ") + ".)";
+        else try {
+            const c = await pedirCambio(env, { pedido: d.pedido, origen: "chat", repoId: repo.id, agenteId: a.id, quien }, fs);
+            if (c.omitido) texto += `\n\n(No pude crear la tarea: ${c.omitido})`;
+            else { texto += `\n\n📋 Quedó como tarea sobre ${repo.repo} en «Tareas del equipo». Se trabaja en una rama aparte y tú la apruebas o rechazas.`; tarea = true; }
         } catch (err) { texto += `\n\n(No pude crear la tarea: ${err.message})`; }
     }
     return { ...r, texto, tarea };

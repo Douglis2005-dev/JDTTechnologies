@@ -394,3 +394,17 @@
 .of-area-instr { grid-column: 1 / -1; }
 .of-area-instr textarea { width: 100%; }
 .of-avisos-on { color: #fbbf24; border-color: rgba(251,191,36,.45); }
+
+/* Repositorios a los que tienen acceso los agentes (admin-oficina-repos.js) */
+.of-repos { list-style: none; margin: .5rem 0 .75rem; padding: 0; display: flex; flex-direction: column; gap: .7rem; }
+.of-repo-fila { display: flex; flex-direction: column; gap: .55rem; padding: .75rem; border: 1px solid var(--of-linea); border-radius: 12px; background: rgba(255, 255, 255, .02); }
+.of-repo-linea { display: grid; grid-template-columns: auto minmax(0, 2fr) minmax(0, 1fr); gap: .6rem; align-items: end; }
+.of-repo-agentes { display: flex; flex-wrap: wrap; gap: .4rem; }
+.of-repo-acciones { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.of-repo-acciones .adm-msg { flex: 1 1 14rem; margin: 0; min-height: 0; }
+.of-repo-fila textarea { width: 100%; }
+.of-repo-pedir { margin-top: 1rem; border-top: 1px solid var(--of-linea); padding-top: .6rem; }
+.of-repo-pedir > summary { cursor: pointer; font-weight: 600; margin-bottom: .5rem; }
+@media (max-width: 640px) {
+    .of-repo-linea { grid-template-columns: minmax(0, 1fr); }
+}

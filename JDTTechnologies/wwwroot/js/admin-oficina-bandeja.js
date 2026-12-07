@@ -380,7 +380,8 @@ const ESTADOS_CAMBIO = {
 const ORIGEN_CAMBIO = { chat: "Lo pediste en el chat", manual: "Pedido tuyo", rechazo: "Por un rechazo", error: "Falló un script", tendencias: "Tendencias de la semana" };
 const REPO_CONTENIDO = "https://github.com/Douglis2005-dev/jdt-contenido";
 const REPO_WEB = "https://github.com/Douglis2005-dev/JDTTechnologies";
-const repoDe = (c) => c.destino === "web" ? REPO_WEB : REPO_CONTENIDO;
+const repoDe = (c) => c.destino === "repo" ? `https://github.com/${c.repoCfg?.repo || ""}` : c.destino === "web" ? REPO_WEB : REPO_CONTENIDO;
+const ramaBase = (c) => c.destino === "repo" ? (c.repoCfg?.rama || "main") : "main";
 
 /** Una línea por cambio de código, para el estado real que ven los agentes en el chat. */
 export function lineasCambios(ctx, n = 6) {
@@ -445,15 +446,15 @@ function nodoMuestra(m, titulo = "") {
 function tarjetaCambio(ctx, c, anidado = false) {
     const est = { ...(ESTADOS_CAMBIO[c.estado] || { txt: c.estado, clase: "" }) };
     if (c.estado === "cambio_en_curso") {
-        const ag = (ctx.agentes || []).find(a => c.destino === "web" ? (a.id === "seo" || /\bseo\b/i.test(a.rol || "")) : (a.id === "desarrollador" || /desarroll/i.test(a.rol || "")));
-        est.txt = `${ag?.nombre || (c.destino === "web" ? "SEO" : "El desarrollador")} está trabajando`;
+        const ag = c.destino === "repo" ? (ctx.agentes || []).find(a => a.id === c.agenteId) : (ctx.agentes || []).find(a => c.destino === "web" ? (a.id === "seo" || /\bseo\b/i.test(a.rol || "")) : (a.id === "desarrollador" || /desarroll/i.test(a.rol || "")));
+        est.txt = `${ag?.nombre || (c.destino === "web" ? "SEO" : c.destino === "repo" ? "El agente" : "El desarrollador")} está trabajando`;
     }
     const art = el(anidado ? "section" : "article", (anidado ? "of-cambio of-cambio-anidado " : "of-prop of-cambio ") + "of-prop-" + (c.estado || ""));
     const head = el("header", "of-prop-head");
     const titulos = el("div", "of-prop-titulos");
-    const quien = c.destino === "web" ? ((ctx.agentes || []).find(a => a.id === "seo" || /\bseo\b/i.test(a.rol || ""))?.nombre || "SEO")
+    const quien = c.destino === "repo" ? ((ctx.agentes || []).find(a => a.id === c.agenteId)?.nombre || "El agente") : c.destino === "web" ? ((ctx.agentes || []).find(a => a.id === "seo" || /\bseo\b/i.test(a.rol || ""))?.nombre || "SEO")
         : (ctx.agentes || []).find(a => a.id === "desarrollador" || /desarroll/i.test(a.rol || ""))?.nombre || "El desarrollador";
-    const sello = c.destino === "web" ? "IT · SEO de la página" : "";
+    const sello = c.destino === "web" ? "IT · SEO de la página" : c.destino === "repo" ? `Repositorio · ${c.repoCfg?.repo || ""}` : "";
     titulos.append(el("small", "", [sello, anidado ? `${quien} · cambio de código` : ORIGEN_CAMBIO[c.origen] || c.origen, c.creadaEn && fecha(c.creadaEn)].filter(Boolean).join(" · ")),
         el(anidado ? "h4" : "h3", "", anidado ? (c.origen === "error" ? "Arreglar el script que falló" : "Ajustar el código por tu rechazo") : String(c.pedido || "Cambio").slice(0, 160)));
     const lado = el("div", "of-prop-lado");
@@ -475,13 +476,13 @@ function tarjetaCambio(ctx, c, anidado = false) {
         art.appendChild(el("p", "of-prop-nota", "No se pudo generar la muestra: " + String(c.muestraError).split("\n").filter(Boolean).slice(-2).join(" ")));
     }
     if (c.prueba?.diff) art.appendChild(detallesDiff(c.destino === "web" ? "Ver los cambios en la página" : "Ver los cambios en el código", c.prueba.diff, c.estado === "cambio_listo"));
-    if (c.prueba?.salida) art.appendChild(detalles(c.destino === "web" ? "Auditoría SEO de GitHub" : "Resultado de las pruebas", c.prueba.salida));
+    if (c.prueba?.salida) art.appendChild(detalles(c.destino === "web" ? "Auditoría SEO de GitHub" : c.destino === "repo" ? "Revisión del cambio" : "Resultado de las pruebas", c.prueba.salida));
     if (c.estado === "cambio_error" && c.error) art.appendChild(detalles("Detalle del error", c.error, true));
     if (c.estado === "cambio_rechazado" && c.motivo) art.appendChild(el("p", "of-prop-nota", "Tu motivo: " + c.motivo));
 
     const acciones = el("footer", "of-prop-acciones");
-    if (c.rama && c.estado === "cambio_listo") acciones.appendChild(enlace("Comparar en GitHub", `${repoDe(c)}/compare/main...${c.rama}`));
-    if (c.estado === "cambio_aplicado" && c.commit) acciones.appendChild(enlace("Ver el commit en main", `${repoDe(c)}/commit/${c.commit}`));
+    if (c.rama && c.estado === "cambio_listo") acciones.appendChild(enlace("Comparar en GitHub", `${repoDe(c)}/compare/${ramaBase(c)}...${c.rama}`));
+    if (c.estado === "cambio_aplicado" && c.commit) acciones.appendChild(enlace(`Ver el commit en ${ramaBase(c)}`, `${repoDe(c)}/commit/${c.commit}`));
     if (c.ejecucion) acciones.appendChild(enlace("Ver ejecución en GitHub", c.ejecucion));
     if (ctx.canEdit && c.estado === "cambio_listo") {
         const msg = el("p", "adm-msg");
@@ -491,11 +492,11 @@ function tarjetaCambio(ctx, c, anidado = false) {
         motivo.placeholder = "¿Qué no te gustó del cambio? El desarrollador lo tendrá en cuenta (opcional)";
         const confirmar = boton("Rechazar", "adm-btn adm-btn-ghost of-peligro");
         rechazo.append(motivo, confirmar);
-        const aprobar = boton(c.destino === "web" ? "Aprobar y publicar en la página" : "Aprobar y pasar a main", "adm-btn adm-btn-primary");
+        const aprobar = boton(c.destino === "web" ? "Aprobar y publicar en la página" : c.destino === "repo" ? `Aprobar y pasar a ${ramaBase(c)}` : "Aprobar y pasar a main", "adm-btn adm-btn-primary");
         const rechazar = boton("Rechazar…", "adm-btn adm-btn-ghost");
         aprobar.addEventListener("click", async () => {
             aprobar.disabled = rechazar.disabled = true;
-            ctx.setMsg(msg, "Pasando el cambio a Claude-testing, main y SandBox…");
+            ctx.setMsg(msg, c.destino === "repo" ? `Pasando el cambio a ${ramaBase(c)}…` : c.destino === "web" ? "Publicando el cambio en la página…" : "Pasando el cambio a Claude-testing, main y SandBox…");
             try { await api(ctx, `/cambios/${c.id}/aprobar`); ctx.setMsg(msg, ""); }
             catch (err) { ctx.setMsg(msg, "No se pudo aprobar: " + err.message, "error"); aprobar.disabled = rechazar.disabled = false; }
         });

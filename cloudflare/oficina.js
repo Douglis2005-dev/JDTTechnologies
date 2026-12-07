@@ -20,7 +20,7 @@
  */
 
 import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion, reintentarPropuesta } from "./produccion.js";
-import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pedirMuestra, cambioProbado, cambioAplicado } from "./desarrollo.js";
+import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pedirMuestra, cambioProbado, cambioAplicado, probarRepo } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
 import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope } from "./cuotas.js";
 import { crearPedido, avanzarPedido } from "./conversaciones.js";
@@ -78,7 +78,10 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
             if (ruta === "/cambios" && request.method === "POST") {
                 const body = await request.json().catch(() => ({}));
                 if (body.tipo === "muestra") return responder(await pedirMuestra(env, { pedido: body.pedido, voz: body.voz, propuestaId: body.propuestaId, quien: usuario.email }));
-                return responder(await pedirCambio(env, { pedido: body.pedido, origen: body.origen === "chat" ? "chat" : "manual", contexto: body.contexto, quien: usuario.email, destino: body.destino === "web" ? "web" : "contenido" }));
+                return responder(await pedirCambio(env, { pedido: body.pedido, origen: body.origen === "chat" ? "chat" : "manual", contexto: body.contexto, quien: usuario.email, destino: body.destino === "web" ? "web" : "contenido", repoId: String(body.repoId || ""), agenteId: String(body.agenteId || "") }));
+            }
+            if (ruta === "/repos/probar" && request.method === "POST") {
+                return responder(await probarRepo(env, await request.json().catch(() => ({}))));
             }
             const cambio = ruta.match(/^\/cambios\/([A-Za-z0-9_-]+)\/(aprobar|rechazar|reintentar|borrar)$/);
             if (cambio && request.method === "POST") {

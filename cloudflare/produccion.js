@@ -960,7 +960,7 @@ export async function esperandoSueltos(fs, agentes) {
         const esDev = !esSeo && (a.id === "desarrollador" || /desarroll/i.test(a.rol || ""));
         let motivo = lideresConSolicitud.has(a.id);
         if (a.esJefe || a.id === "jefe") motivo ||= pendientes.length > 0;
-        if (esDev) motivo ||= listos.some(c => c.destino !== "web") || mostrados.length > 0;
+        if (esDev) motivo ||= listos.some(c => c.destino !== "web" && c.destino !== "repo") || mostrados.length > 0;
         if (esSeo) motivo ||= listos.some(c => c.destino === "web");
         if (!motivo) sueltos.add(a.id);
     }

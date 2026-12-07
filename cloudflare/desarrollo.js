@@ -24,6 +24,7 @@ import { registrarLeccion, memoria, lineaDeError, anotar, cadenaOrdenada, puesto
 import { firestore } from "./firestore.js";
 import { leerJSON, cadena, limiteDe, despacharPropuesta, instruccionesArea, reintentarPrevias } from "./produccion.js";
 import { avisar } from "./avisos.js";
+import { repoPorId, rutaPermitida, REPO_VALIDO, RAMA_VALIDA } from "./repos.mjs";
 import { REPO_WEB, ARCHIVOS_WEB, archivoSeoPermitido, esAterrizajeNueva, revisarLineasSeo, diferencias } from "./seo-reglas.mjs";
 
 const REPO = "Douglis2005-dev/jdt-contenido";
@@ -95,18 +96,64 @@ const DESTINOS = {
         crear: "Para crear una página de aterrizaje nueva usa \"buscar\": \"\" y pon el HTML completo en \"reemplazar\" (solo JDTTechnologies/wwwroot/<slug>/index.html, con su propio title, description, canonical y h1), y agrégala al sitemap.xml con otro cambio.",
         ejemplo: "JDTTechnologies/Views/Shared/_Layout.cshtml" }
 };
-export const destinoDe = (c) => DESTINOS[c?.destino === "web" ? "web" : "contenido"];
+const SIS_REPO = (cfg) => `Eres un agente de JDT TECHNOLOGICS con acceso, dado por el dueño desde la página, al repositorio ${cfg.repo} (rama ${cfg.rama}).
+Reglas del repositorio: haz SOLO lo que pide la tarea y con el cambio más pequeño que la resuelva; respeta el estilo, la sangría y las convenciones que ya hay; no toques secretos, credenciales, flujos de GitHub Actions ni archivos binarios; no borres archivos; no inventes funciones ni archivos que no veas en el código real.
+Nunca escribes en la rama ${cfg.rama}: tu cambio va a una rama aparte y el dueño lo revisa y lo aprueba.${cfg.rutas?.length ? `\nSolo puedes tocar: ${cfg.rutas.join(", ")}.` : ""}${cfg.instrucciones ? `\nInstrucciones del dueño para este repositorio:\n${cfg.instrucciones}` : ""}
+Respondes SOLO JSON.`;
+/** Destino de un repositorio configurado en la página. Los archivos existentes se llenan con prepararDestino (el árbol de la rama). */
+function destinoRepo(cfg, archivos = {}) {
+    const permitido = (a) => rutaPermitida(cfg, a);
+    return { id: "repo", nombre: cfg.repo, repo: cfg.repo, cfg, archivos, permitido, nuevo: (a) => permitido(a) && !Object.hasOwn(archivos, a), sis: SIS_REPO(cfg), leccion: "repo",
+        agente: (a) => (cfg.agentes || []).includes(a.id),
+        sinAgente: `Ningún agente activo tiene acceso al repositorio ${cfg.repo}. Dáselo en «Repositorios».`,
+        crear: "Para crear un archivo nuevo usa \"buscar\": \"\" y pon el archivo completo en \"reemplazar\" (solo dentro de las rutas permitidas y si el archivo no existe).",
+        ejemplo: Object.keys(archivos)[0] || "README.md" };
+}
+export const destinoDe = (c) => c?.destino === "repo" && c.repoCfg ? destinoRepo(c.repoCfg) : DESTINOS[c?.destino === "web" ? "web" : "contenido"];
+/** Destinos que trabajan con ramas por la API de GitHub (la página y los repositorios dados desde la página). */
+const conRama = (dest) => dest.id === "web" || dest.id === "repo";
+/** Para un destino de repositorio: lee el árbol de la rama y lista lo que existe (y se puede tocar). */
+async function prepararDestino(env, dest) {
+    if (dest.id !== "repo") return dest;
+    const arbol = await gh(env, "GET", `/git/trees/${rutaRef(dest.cfg.rama)}?recursive=1`, undefined, dest.repo);
+    const archivos = {};
+    for (const f of arbol.tree || []) if (f.type === "blob" && dest.permitido(f.path) && (f.size || 0) <= 250000) archivos[f.path] = `${f.size || 0} bytes`;
+    return { ...destinoRepo(dest.cfg, archivos), truncado: !!arbol.truncated };
+}
+const rutaRef = (r) => String(r).split("/").map(encodeURIComponent).join("/");
+/** Lee un archivo de un repositorio (privado o no) con el token del worker. null si no existe. */
+async function leerRepo(env, repo, ref, ruta) {
+    if (!env.GITHUB_TOKEN) throw new Error("Falta el secreto GITHUB_TOKEN en el worker");
+    const r = await fetch(`https://api.github.com/repos/${repo}/contents/${rutaRef(ruta)}?ref=${encodeURIComponent(ref)}`, { headers: cabecerasGh(env, "application/vnd.github.raw+json") });
+    if (r.status === 404) return null;
+    if (!r.ok) throw conEstado(`GitHub respondió ${r.status} al leer ${ruta} de ${repo}.${AYUDA_TOKEN(repo)}`, 502);
+    return await r.text();
+}
+const cabecerasGh = (env, accept = "application/vnd.github+json") => ({ Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: accept, "User-Agent": "jdt-oficina", "Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28" });
+const AYUDA_TOKEN = (repo) => ` Revisa que el token del worker (GITHUB_TOKEN) tenga acceso al repositorio ${repo}: Contents de lectura y escritura.`;
+/** El acceso se puede quitar desde la página en cualquier momento: antes de cada paso se vuelve a mirar la configuración. */
+async function repoVigente(fs, c) {
+    const config = (await fs.get("Oficina/config").catch(() => null)) || {};
+    const cfg = repoPorId(config, c.repoId || c.repoCfg?.id);
+    return cfg && cfg.activo ? cfg : null;
+}
 
 /* ============================================
    API (rutas del worker)
    ============================================ */
 /** Crea un pedido para el desarrollador. Devuelve { id } o { omitido }. */
 const ABIERTO = /en_curso|probando|listo|aplicando/;
-export async function pedirCambio(env, { pedido, origen = "manual", contexto = "", propuestaId = "", quien = "", destino = "contenido", firma = "" }, fs = firestore(env)) {
+export async function pedirCambio(env, { pedido, origen = "manual", contexto = "", propuestaId = "", quien = "", destino = "contenido", firma = "", repoId = "", agenteId = "" }, fs = firestore(env)) {
     pedido = String(pedido || "").trim().slice(0, 1500);
     if (!pedido) throw conEstado("Escribe qué necesitas cambiar", 400);
-    const dest = destinoDe({ destino });
-    const dev = await cargarAgente(fs, dest);
+    let repoCfg = null;
+    if (repoId) {
+        repoCfg = repoPorId((await fs.get("Oficina/config")) || {}, String(repoId));
+        if (!repoCfg) throw conEstado("Ese repositorio no está configurado en «Repositorios».", 404);
+        if (!repoCfg.activo) return { omitido: `El acceso al repositorio ${repoCfg.repo} está desactivado en «Repositorios».` };
+    }
+    const dest = repoCfg ? destinoRepo(repoCfg) : destinoDe({ destino });
+    const dev = await cargarAgente(fs, dest, agenteId);
     if (!dev) return { omitido: dest.sinAgente };
     if (propuestaId) {
         const abiertos = await fs.where("Propuestas", "propuestaId", propuestaId, 5).catch(() => []);
@@ -131,7 +178,7 @@ export async function pedirCambio(env, { pedido, origen = "manual", contexto = "
     }
     const ahora = new Date();
     const id = await fs.add("Propuestas", {
-        clase: "cambio", destino: dest.id, estado: "cambio_en_curso", etapa: "analizar", origen, pedido, contexto: String(contexto || "").slice(0, 4000),
+        clase: "cambio", destino: dest.id, ...(repoCfg ? { repoId: repoCfg.id, repoCfg, agenteId: dev.id } : {}), estado: "cambio_en_curso", etapa: "analizar", origen, pedido, contexto: String(contexto || "").slice(0, 4000),
         propuestaId, propuestas: propuestaId ? [propuestaId] : [], firma: firma || "", pedidoPor: quien, creadaEn: ahora, actualizadaEn: ahora, vueltas: 0, fallosEtapa: 0,
         progreso: [{ rol: "dueño", agente: ["manual", "chat"].includes(origen) ? "Tú" : "Oficina", paso: TXT_ORIGEN[origen] || "Pedido", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: pedido.slice(0, 400) }]
     });
@@ -184,11 +231,15 @@ export async function muestraLista(fs, c, { ok, resultado, commit, error, ejecuc
 
 const TXT_ORIGEN = { chat: "Lo pidió en el chat", manual: "Pidió un cambio", rechazo: "Rechazaste una propuesta", error: "Falló un script", tendencias: "Revisión semanal de tendencias" };
 
-export async function aprobarCambio(env, id, quien) {
-    const fs = firestore(env);
+export async function aprobarCambio(env, id, quien, fs = firestore(env)) {
     const c = await fs.get(`Propuestas/${id}`);
     if (!c || c.clase !== "cambio") throw conEstado("El cambio no existe", 404);
     if (c.estado !== "cambio_listo") throw conEstado(`El cambio está en estado "${c.estado}"`, 409);
+    if (c.destino === "repo") {
+        const vigente = await repoVigente(fs, c);
+        if (!vigente) throw conEstado("Ese repositorio ya no está activo en «Repositorios»: no se puede aplicar el cambio.", 409);
+        return aplicarWeb(env, fs, { ...c, repoCfg: vigente }, quien);
+    }
     if (c.destino === "web") return aplicarWeb(env, fs, c, quien);
     await despachar(env, "oficina-cambio-aplicar", { id, modo: "aplicar", rama: c.rama });
     const progreso = avance(c, { agregar: [{ rol: "github", agente: "GitHub", paso: "Pasar a Claude-testing, main y SandBox" }], cerrar: { rol: "dueño", estado: "hecho", detalle: "Aprobado" } });
@@ -263,7 +314,7 @@ export async function cambioProbado(env, { id, ok, salida = "", diff = "", rama 
     // Si el cambio toca voz, Reel o banner y la muestra con el código nuevo se cayó, no está listo: las pruebas
     // unitarias pasaron pero el script real falla (así se aprobaron dos arreglos de voz que seguían rotos).
     const tocaMuestra = (c.archivos || []).some(a => ARCHIVOS_MUESTRA.has(a)) || (c.cambios || []).some(x => ARCHIVOS_MUESTRA.has(x.archivo));
-    if (ok && !muestra?.resultado && muestraError && tocaMuestra && c.destino !== "web" && /Traceback|Error\b/.test(String(muestraError))) {
+    if (ok && !muestra?.resultado && muestraError && tocaMuestra && destinoDe(c).id === "contenido" && /Traceback|Error\b/.test(String(muestraError))) {
         ok = false;
         salida = `Las pruebas pasaron, pero la muestra con el código nuevo falló (el script real se cae):\n${String(muestraError).slice(-2500)}`;
     }
@@ -276,7 +327,7 @@ export async function cambioProbado(env, { id, ok, salida = "", diff = "", rama 
             agregar: [{ rol: "dueño", agente: "Tú", paso: m ? "Ver la muestra y aprobar o rechazar" : "Revisar el cambio y aprobar o rechazar" }] });
         await fs.set(`Propuestas/${id}`, { estado: "cambio_listo", prueba, rama, ejecucion, progreso, muestra: m, muestraError: m ? "" : String(muestraError).slice(-1500), actualizadaEn: new Date() });
         await estadoDev(fs, "esperando", "Un cambio espera tu revisión", null, destinoDe(c));
-        await avisar(env, { titulo: c.destino === "web" ? "Cambio de SEO listo para revisar" : "Cambio de código listo para revisar", cuerpo: c.resumen || c.pedido, etiqueta: `cambio-${id}` }, fs);
+        await avisar(env, { titulo: c.destino === "web" ? "Cambio de SEO listo para revisar" : c.destino === "repo" ? `Cambio listo para revisar en ${c.repoCfg?.repo || "un repositorio"}` : "Cambio de código listo para revisar", cuerpo: c.resumen || c.pedido, etiqueta: `cambio-${id}` }, fs);
         return { estado: "cambio_listo" };
     }
     const vueltas = (c.vueltas || 0) + 1;
@@ -313,7 +364,7 @@ export async function cambioAplicado(env, { id, ok, commit = "", error = "", eje
         : { estado: "cambio_error", error: String(error).slice(-1500), ejecucion, progreso, actualizadaEn: new Date() });
     if (ok) await estadoTrasDecision(fs, c, "Cambio aplicado en main");
     // Con el arreglo en main, las muestras que se habían caído por ese error se vuelven a generar solas.
-    if (ok && c.destino !== "web") await reintentarPrevias(env, fs, { ...c, id }).catch(err => console.warn("[desarrollo] reintentar previas:", err.message));
+    if (ok && destinoDe(c).id === "contenido") await reintentarPrevias(env, fs, { ...c, id }).catch(err => console.warn("[desarrollo] reintentar previas:", err.message));
     else await estadoDev(fs, "error", "No se pudo aplicar el cambio", null, destinoDe(c));
     await avisar(env, { titulo: ok ? "Cambio aplicado en main" : "No se pudo aplicar el cambio", cuerpo: c.resumen || c.pedido, etiqueta: `cambio-${id}` }, fs);
     return { estado: ok ? "cambio_aplicado" : "cambio_error" };
@@ -336,8 +387,19 @@ export async function avanzarDesarrollo(env, fs = firestore(env)) {
     }
     const etapa = c.etapa === "proponer" ? "proponer" : "analizar";
     await fs.set("Oficina/desarrollo", { enCurso: id, paso: { etapa, en: new Date() } });
+    if (c.destino === "repo") {
+        // El acceso se puede quitar desde la página: se usa la configuración de ahora, no la de cuando se pidió.
+        const vigente = await repoVigente(fs, c);
+        if (!vigente) {
+            const msg = `El acceso al repositorio ${c.repoCfg?.repo || ""} se quitó o se desactivó en «Repositorios».`;
+            await fs.set(`Propuestas/${id}`, { estado: "cambio_error", error: msg, progreso: avance(c, { cerrar: { rol: "desarrollador", estado: "error", detalle: msg } }), actualizadaEn: new Date() });
+            await soltar(fs, { paso: null, enCurso: "" });
+            return { id, etapa, error: msg, final: true };
+        }
+        c = { ...c, repoCfg: vigente };
+    }
     const dest = destinoDe(c);
-    const dev = await cargarAgente(fs, dest);
+    const dev = await cargarAgente(fs, dest, c.agenteId);
     try {
         if (!dev) throw new Error(dest.sinAgente);
         const r = etapa === "analizar" ? await analizar(env, fs, c, dev) : await proponer(env, fs, c, dev);
@@ -381,23 +443,23 @@ async function soltar(fs, datos) {
 async function analizar(env, fs, c, dev) {
     await estadoDev(fs, "trabajando", "Analizando un pedido…", dev);
     const inicio = new Date().toISOString();
-    const dest = destinoDe(c);
-    const lista = Object.entries(dest.archivos).map(([a, d]) => `- ${a}: ${d}`).join("\n");
+    const dest = await prepararDestino(env, destinoDe(c));
+    const lista = Object.entries(dest.archivos).slice(0, 300).map(([a, d]) => `- ${a}: ${d}`).join("\n") + (Object.keys(dest.archivos).length > 300 ? "\n(…hay más archivos; si necesitas uno que no aparece, escribe su ruta completa en \"archivos\")" : "");
     // Mapa del código real: funciones de cada archivo y las líneas que coinciden con el pedido. Así elige los
     // archivos donde de verdad está lo que se pide, en vez de suponerlo.
-    const todos = await leerTodos(dest);
+    const todos = await leerTodos(dest, env, `${c.pedido} ${c.contexto || ""}`);
     const mapa = mapaCodigo(todos, `${c.pedido} ${c.contexto || ""}`);
     const pedido = `Pedido (${TXT_ORIGEN[c.origen] || c.origen}): ${c.pedido}
 ${c.contexto ? `\nContexto:\n${c.contexto}\n` : ""}${c.origen === "rechazo" ? "\nOjo: el motivo de un rechazo puede ser de contenido (tema, tono, texto), que lo arregla el equipo de contenido y NO es trabajo tuyo. Solo propón cambio de código si el problema está en cómo los scripts dibujan, validan o arman la pieza.\n" : ""}${c.origen === "tendencias" ? "\nRevisa el catálogo de estilos frente a lo que se está usando ahora en Reels y posts de Instagram para negocios. Propón UNA plantilla nueva (estilo de banner o recurso de video) solo si de verdad falta y encaja con la marca (azul marino, dorado, blanco).\n" : ""}
-Archivos que puedes tocar${dest.id === "web" ? " (y páginas nuevas JDTTechnologies/wwwroot/<slug>/index.html)" : ""}:
+Archivos que puedes tocar${dest.id === "web" ? " (y páginas nuevas JDTTechnologies/wwwroot/<slug>/index.html)" : dest.id === "repo" ? " en " + dest.repo + " (y archivos nuevos dentro de las rutas permitidas)" : ""}:
 ${lista}
 
 ${mapa}
 
 Elige los archivos por lo que muestra el mapa del código real, no por suposición. Si el pedido da por hecho algo que no aparece en el código (por ejemplo un valor o una función que no existe), dilo en "razon" y planea sobre lo que sí hay.
-Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases", "archivos": ["TODOS los que vas a tocar, máx. ${dest.id === "web" ? 6 : 3}"], "plan": "qué vas a cambiar en cada archivo, concreto, citando funciones o líneas del mapa"}.`;
+Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases", "archivos": ["TODOS los que vas a tocar, máx. ${conRama(dest) ? 6 : 3}"], "plan": "qué vas a cambiar en cada archivo, concreto, citando funciones o líneas del mapa"}.`;
     const r = await llamar(env, fs, dev, dest.sis, pedido, ["necesita_cambio", "archivos", "plan"]);
-    const tope = dest.id === "web" ? 6 : 3;
+    const tope = conRama(dest) ? 6 : 3;
     // Los archivos que el pedido nombra tal cual (ruta completa o carpeta de la página) también se leen, aunque el modelo se olvide de listarlos.
     const nombrados = Object.keys(dest.archivos).filter(a => archivoNombrado(a, `${c.pedido} ${c.contexto || ""}`));
     const archivos = [...new Set([...(r.json.archivos || []).map(String).filter(dest.permitido), ...nombrados])].filter(dest.permitido).slice(0, tope);
@@ -405,7 +467,7 @@ Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases
     if (!r.json.necesita_cambio || !archivos.length) {
         const razon = recortar(r.json.razon || "No hace falta tocar código.", 600);
         await fs.set(`Propuestas/${c.id}`, { estado: "cambio_descartado", razon, progreso: [...(c.progreso || []), { ...paso, estado: "hecho", detalle: "Sin cambio de código: " + razon }], actualizadaEn: new Date() });
-        await estadoDev(fs, "libre", dest.id === "web" ? "No hacía falta tocar la página" : "No hacía falta tocar código", dev);
+        await estadoDev(fs, "libre", dest.id === "web" ? "No hacía falta tocar la página" : dest.id === "repo" ? "No hacía falta tocar el repositorio" : "No hacía falta tocar código", dev);
         // Un script que falló pero que ya está bien en main (otro arreglo llegó antes): la muestra se repite.
         if (c.origen === "error") await reintentarPrevias(env, fs, c).catch(err => console.warn("[desarrollo] reintentar previas:", err.message));
         return { libre: true, necesitaCambio: false };
@@ -423,13 +485,19 @@ async function proponer(env, fs, c, dev) {
     await estadoDev(fs, "trabajando", "Escribiendo el cambio…", dev);
     const inicio = new Date().toISOString();
     // En una corrección, también lee los archivos que nombra el error (p. ej. una prueba vieja que ahora falla).
-    const dest = destinoDe(c);
-    const delError = c.ultimoError ? [...String(c.ultimoError).matchAll(dest.id === "web" ? /\b(JDTTechnologies\/[\w./-]+\.(?:cshtml|html|xml|txt))\b/g : /\b(tests\/test_\w+\.py|\w+\.py)\b/g)].map(m => m[1]) : [];
-    const archivos = [...new Set([...(c.archivos || []), ...delError])].filter(dest.permitido).slice(0, dest.id === "web" ? 6 : 5);
-    // La página se lee en el commit exacto de main sobre el que después se crea la rama (sin caché vieja).
-    const base = dest.id === "web" ? await shaMain(env) : "";
+    const dest = await prepararDestino(env, destinoDe(c));
+    const delError = c.ultimoError ? [...String(c.ultimoError).matchAll(dest.id === "web" ? /\b(JDTTechnologies\/[\w./-]+\.(?:cshtml|html|xml|txt))\b/g : dest.id === "repo" ? /([\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]{1,8})\b/g : /\b(tests\/test_\w+\.py|\w+\.py)\b/g)].map(m => m[1]).filter(a => dest.id !== "repo" || Object.hasOwn(dest.archivos, a)) : [];
+    const archivos = [...new Set([...(c.archivos || []), ...delError])].filter(dest.permitido).slice(0, conRama(dest) ? 6 : 5);
+    // La página y los repositorios se leen en el commit exacto de la rama sobre el que después se crea la rama del cambio (sin caché vieja).
+    const base = conRama(dest) ? await shaMain(env, dest) : "";
     const textos = {};
     for (const a of archivos) {
+        if (dest.id === "repo") {
+            const t = await leerRepo(env, dest.repo, base, a);
+            if (t !== null) textos[a] = t;
+            else if (!dest.nuevo(a)) throw new Error(`No pude leer ${a} de ${dest.cfg.rama}`);
+            continue;
+        }
         const r = await fetch(dest.id === "web" ? RAW_WEB(base) + a : RAW + a);
         if (r.ok) textos[a] = await r.text();
         else if (!dest.nuevo(a)) throw new Error(`No pude leer ${a} de main (${r.status})`);
@@ -441,7 +509,7 @@ ${c.contexto ? `Contexto:\n${c.contexto}\n` : ""}Plan acordado: ${c.plan || "(si
 ${c.mapa ? `Líneas del código que tienen que ver con el pedido:\n${c.mapa}\n` : ""}Si el plan da por hecho algo que no está en estos archivos, no lo inventes: trabaja sobre el código real y explícalo en el resumen.
 ${c.ultimoError ? `\nTu intento anterior falló. Corrígelo:\n${c.ultimoError}\n${c.cambios?.length ? `Cambios que habías propuesto: ${recortar(JSON.stringify(c.cambios), 6000)}\n` : ""}
 Ojo: ese intento NO quedó guardado. Vuelve a escribir la lista COMPLETA de cambios contra los archivos de main que ves abajo (una prueba que creaste antes se crea otra vez con "buscar": ""; si el archivo de pruebas ya aparece abajo, lo que pongas con "buscar": "" se agrega al final). Si una prueba vieja choca con lo que pidió el dueño, ajústala; no la borres para que pase.\n` : ""}
-Archivos actuales (rama main):
+Archivos actuales (rama ${dest.id === "repo" ? dest.cfg.rama : "main"}):
 ${codigo || "(ninguno: solo pruebas nuevas)"}
 ${dest.id === "web" ? "\nLas líneas marcadas ⟪…⟫ son dibujos SVG o datos largos: no son SEO, no las toques ni las incluyas en \"buscar\".\n" : ""}
 Devuelve {"resumen": "qué cambia y por qué, para el dueño, máx. 5 líneas", "cambios": [{"archivo": "${dest.ejemplo}", "buscar": "texto EXACTO que hoy está en el archivo y aparece UNA sola vez (incluye líneas vecinas si hace falta)", "reemplazar": "el texto nuevo"}], "pruebas": "${dest.id === "web" ? "qué debería mejorar en Google y cómo comprobarlo" : "qué valida la prueba que agregaste"}"}.
@@ -450,6 +518,11 @@ ${dest.crear}`;
     const cambios = ajustarBuscar(escaparRazor(agregarAlFinal((Array.isArray(r.json.cambios) ? r.json.cambios : []).slice(0, 12)
         .map(x => ({ archivo: String(x.archivo || ""), buscar: String(x.buscar ?? ""), reemplazar: String(x.reemplazar ?? "") })), textos, dest), textos), textos);
     const problemas = revisarCambios(cambios, textos, dest);
+    if (dest.id === "repo" && !problemas.length) {
+        // Crear un archivo con "buscar" vacío pisaría uno que ya exista y no se leyó (el árbol puede venir cortado): se comprueba de verdad.
+        for (const x of cambios.filter(x => !x.buscar && !Object.hasOwn(textos, x.archivo)).slice(0, 6))
+            if ((await leerRepo(env, dest.repo, base, x.archivo)) !== null) problemas.push(`Cambio (${x.archivo}): ese archivo ya existe en ${dest.cfg.rama}; edítalo con un "buscar" (agrégalo al plan para leerlo).`);
+    }
     const paso = { rol: "desarrollador", agente: dev.nombre, agenteId: dev.id, paso: c.ultimoError ? "Corregir el cambio" : "Escribir el cambio", inicio, fin: new Date().toISOString(), modelo: r.modelo };
     const vueltas = c.vueltas || 0;
     if (problemas.length) {
@@ -467,7 +540,7 @@ ${dest.crear}`;
             await estadoDev(fs, "error", "No logré escribir el cambio", dev);
             return { libre: true, error: detalle };
         }
-        const nuevos = [...new Set([...archivos, ...pedidos])].slice(0, dest.id === "web" ? 6 : 5);
+        const nuevos = [...new Set([...archivos, ...pedidos])].slice(0, conRama(dest) ? 6 : 5);
         await fs.set(`Propuestas/${c.id}`, { ultimoError: ampliar ? `Te faltaba leer ${pedidos.join(", ")}; ahora sí lo tienes. Escribe otra vez la lista completa de cambios.` : detalle,
             cambios, archivos: nuevos, vueltas: ampliar ? vueltas : vueltas + 1, ampliaciones: (c.ampliaciones || 0) + (ampliar ? 1 : 0), fallosEtapa: 0,
             progreso: [...(c.progreso || []), { ...paso, estado: ampliar ? "hecho" : "error", detalle: ampliar ? `Necesita leer también ${pedidos.join(", ")}; lo retoma con esos archivos.` : detalle }], actualizadaEn: new Date() });
@@ -490,8 +563,14 @@ ${dest.crear}`;
         return { reintento: vueltas + 1, qa: qa.problemas };
     }
     const pasoQaOk = qa && qa.aprobado ? [{ rol: "qa", agente: qa.nombre, agenteId: qa.id, paso: "Revisar el cambio antes de probarlo", inicio: qa.inicio, fin: new Date().toISOString(), modelo: qa.modelo, estado: "hecho", detalle: recortar(qa.nota || "Aprobado", 400) }] : [];
-    let rama, extra = {};
-    if (dest.id === "web") {
+    let rama, extra = {}, revRepo = null;
+    if (dest.id === "repo") {
+        rama = `oficina/repo-${c.id}`;
+        const commit = await crearRamaWeb(env, rama, base, aplicarCambios(cambios, textos), `Oficina (${dev.nombre}): ${recortar(r.json.resumen || c.pedido, 120)}`, dest.repo);
+        extra = { commitRama: commit, base, pruebaDesde: new Date() };
+        revRepo = await revisarRamaWeb(env, rama, dest);
+        if (!revRepo.adelante && !revRepo.problemas.length) revRepo.problemas.push("La rama no cambia nada frente a " + dest.cfg.rama + ".");
+    } else if (dest.id === "web") {
         rama = `oficina/seo-${c.id}`;
         const commit = await crearRamaWeb(env, rama, base, aplicarCambios(cambios, textos), `SEO (oficina): ${recortar(r.json.resumen || c.pedido, 120)}`);
         extra = { commitRama: commit, base, pruebaDesde: new Date() };
@@ -501,11 +580,16 @@ ${dest.crear}`;
         await despachar(env, "oficina-cambio-probar", { id: c.id, rama, cambios }, muestra);
     }
     const progreso = [...(c.progreso || []), { ...paso, estado: "hecho", detalle: recortar(r.json.resumen || "", 600) }, ...pasoQaOk,
-        { rol: "github", agente: "GitHub", paso: dest.id === "web" ? "Armar la página y auditar el SEO en una rama aparte" : "Probar en una rama aparte", estado: "trabajando", inicio: new Date().toISOString() }];
+        { rol: "github", agente: "GitHub", paso: dest.id === "web" ? "Armar la página y auditar el SEO en una rama aparte" : dest.id === "repo" ? `Crear la rama ${rama} en ${dest.repo} y revisar los cambios` : "Probar en una rama aparte", estado: "trabajando", inicio: new Date().toISOString() }];
     await fs.set(`Propuestas/${c.id}`, { estado: "cambio_probando", archivos, resumen: recortar(r.json.resumen || "", 1200), pruebas: recortar(r.json.pruebas || "", 600), cambios, rama, ...extra, ultimoError: "", progreso,
         autor: { agenteId: dev.id, puesto: puestoDe(dev), modelo: r.modeloId || "" },
         revisorQA: qa?.aprobado ? qa.id : "", revisorPuesto: qa?.aprobado ? qa.puesto : "", actualizadaEn: new Date() });
     await estadoDev(fs, "trabajando", "Probando el cambio en GitHub…", dev);
+    if (revRepo) {
+        // Un repositorio de afuera no tiene pruebas automáticas aquí: la revisión es el diff contra la rama y lo que el dueño ve antes de aprobar.
+        await cambioProbado(env, { id: c.id, ok: !revRepo.problemas.length, rama, diff: revRepo.diff,
+            salida: revRepo.problemas.length ? revRepo.problemas.join("\n") : `Este repositorio no tiene pruebas automáticas en la oficina: revisa el cambio antes de aprobar. La rama ${rama} se compara con ${dest.cfg.rama}.` }, fs);
+    }
     return { libre: true, rama, cambios: cambios.length };
 }
 
@@ -630,7 +714,7 @@ export function revisarCambios(cambios, textos, dest = DESTINOS.contenido) {
         const n = `Cambio ${i + 1} (${x.archivo || "sin archivo"})`;
         if (!dest.permitido(x.archivo)) { problemas.push(`${n}: ese archivo no se puede tocar.`); continue; }
         if (!x.buscar) {
-            if (!dest.nuevo(x.archivo)) problemas.push(dest.id === "web" ? `${n}: "buscar" vacío solo sirve para crear páginas nuevas JDTTechnologies/wwwroot/<slug>/index.html.` : `${n}: "buscar" vacío solo sirve para crear pruebas en tests/.`);
+            if (!dest.nuevo(x.archivo)) problemas.push(dest.id === "web" ? `${n}: "buscar" vacío solo sirve para crear páginas nuevas JDTTechnologies/wwwroot/<slug>/index.html.` : dest.id === "repo" ? `${n}: "buscar" vacío solo sirve para crear un archivo que NO existe todavía (ese ya existe o está fuera de las rutas permitidas).` : `${n}: "buscar" vacío solo sirve para crear pruebas en tests/.`);
             else if (Object.hasOwn(textos, x.archivo)) problemas.push(`${n}: ese archivo ya existe; edítalo con un "buscar".`);
             continue;
         }
@@ -672,7 +756,16 @@ export function aplicarCambios(cambios, textos) {
 }
 
 /* ---------- Leer el código real ---------- */
-async function leerTodos(dest = DESTINOS.contenido) {
+async function leerTodos(dest = DESTINOS.contenido, env = null, consulta = "") {
+    if (dest.id === "repo") {
+        // Un repositorio puede tener cientos de archivos y el worker tiene pocas peticiones: se leen los que el pedido nombra
+        // o cuya ruta comparte palabras con él (máx. 10).
+        const palabras = [...new Set((sinTilde(String(consulta).toLowerCase()).match(/[a-z]{4,}/g) || []).filter(w => !VACIAS.has(w)))];
+        const puntos = Object.keys(dest.archivos).map(a => ({ a, n: (archivoNombrado(a, consulta) ? 100 : 0) + palabras.filter(w => sinTilde(a.toLowerCase()).includes(w)).length }));
+        const elegidos = puntos.filter(x => x.n > 0).sort((x, y) => y.n - x.n).slice(0, 10).map(x => x.a);
+        const pares = await Promise.all(elegidos.map(async a => { try { return [a, (await leerRepo(env, dest.repo, dest.cfg.rama, a)) || ""]; } catch { return [a, ""]; } }));
+        return Object.fromEntries(pares);
+    }
     const raiz = dest.id === "web" ? RAW_WEB("main") : RAW;
     const pares = await Promise.all(Object.keys(dest.archivos).map(async a => {
         try { const r = await fetch(raiz + a); return [a, r.ok ? await r.text() : ""]; } catch { return [a, ""]; }
@@ -729,13 +822,30 @@ export function pista(texto, buscar) {
     return ` Lo más parecido que sí hay (líneas ${ini + 1}-${fin}); si es eso, cópialo tal cual:\n${lineas.slice(ini, fin).join("\n")}`;
 }
 
+/** Botón «Probar acceso» de la página: ¿el token del worker llega a este repositorio y a esta rama? ¿puede escribir? */
+export async function probarRepo(env, { repo, rama = "main" }) {
+    repo = String(repo || "").trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/\/+$/, "");
+    rama = String(rama || "main").trim();
+    if (!REPO_VALIDO.test(repo)) throw conEstado("Escribe el repositorio como dueño/nombre, por ejemplo Douglis2005-dev/mi-repo.", 400);
+    if (!RAMA_VALIDA.test(rama)) throw conEstado("El nombre de la rama no es válido.", 400);
+    if (!env.GITHUB_TOKEN) return { ok: false, mensaje: "Falta el secreto GITHUB_TOKEN en el worker: agrégalo en Cloudflare (Variables y secretos)." };
+    const info = await gh(env, "GET", "", undefined, repo).catch(err => ({ error: err }));
+    if (info.error) return { ok: false, mensaje: `El token no llega a ${repo}: ${info.error.message}` };
+    const puedeEscribir = info.permissions ? !!(info.permissions.push || info.permissions.admin) : null;
+    const r = await gh(env, "GET", `/branches/${rutaRef(rama)}`, undefined, repo).catch(err => ({ error: err }));
+    if (r.error) return { ok: false, mensaje: `Se ve el repositorio, pero no la rama «${rama}»: ${r.error.message}`, privado: !!info.private };
+    return { ok: puedeEscribir !== false, privado: !!info.private, puedeEscribir, ramaPorDefecto: info.default_branch || "",
+        mensaje: puedeEscribir === false ? `El token ve ${repo} pero solo puede leer: debe tener Contents de lectura y escritura para crear ramas.`
+            : `Acceso correcto a ${repo} (${info.private ? "privado" : "público"}), rama ${rama}${puedeEscribir ? ", con permiso de escritura" : ""}.` };
+}
+
 /** Vigilante (cada 5 min): cambios que GitHub no devolvió. */
 export async function vigilarDesarrollo(fs) {
     const colgados = [];
     for (const est of ["cambio_probando", "cambio_aplicando"]) {
         for (const c of await fs.where("Propuestas", "estado", est, 10).catch(() => [])) {
             if (minutosDesde(c.actualizadaEn) < MIN_COLGADO_GITHUB) continue;
-            const motivo = `GitHub Actions no respondió en ${MIN_COLGADO_GITHUB} minutos (revisa el flujo ${c.destino === "web" ? "oficina-seo en JDTTechnologies" : (c.tipoTarea === "muestra" ? "oficina-render" : "oficina-cambio") + " en jdt-contenido"}).`;
+            const motivo = c.destino === "repo" ? `La revisión del cambio en ${c.repoCfg?.repo || "el repositorio"} no terminó en ${MIN_COLGADO_GITHUB} minutos. Dale «Reintentar».` : `GitHub Actions no respondió en ${MIN_COLGADO_GITHUB} minutos (revisa el flujo ${c.destino === "web" ? "oficina-seo en JDTTechnologies" : (c.tipoTarea === "muestra" ? "oficina-render" : "oficina-cambio") + " en jdt-contenido"}).`;
             await fs.set(`Propuestas/${c.id}`, { estado: "cambio_error", error: motivo, progreso: avance(c, { cerrar: { estado: "error", detalle: motivo } }), actualizadaEn: new Date() }).catch(() => {});
             colgados.push(c.id);
         }
@@ -759,36 +869,36 @@ export async function revisarTendencias(env, fs) {
 /* ============================================
    Página web (área de IT): ramas por la API de GitHub, sin secretos en Actions
    ============================================ */
-async function gh(env, metodo, ruta, cuerpo) {
+async function gh(env, metodo, ruta, cuerpo, repo = REPO_WEB) {
     if (!env.GITHUB_TOKEN) throw new Error("Falta el secreto GITHUB_TOKEN en el worker");
-    const r = await fetch(`https://api.github.com/repos/${REPO_WEB}${ruta}`, {
+    const r = await fetch(`https://api.github.com/repos/${repo}${ruta}`, {
         method: metodo,
-        headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "jdt-oficina", "Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28" },
+        headers: cabecerasGh(env),
         body: cuerpo ? JSON.stringify(cuerpo) : undefined
     });
     if (r.status === 204) return null;
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-        const acceso = [401, 403, 404].includes(r.status) ? " Revisa que el token del worker (GITHUB_TOKEN) tenga acceso al repositorio JDTTechnologies: Contents de lectura y escritura, y Actions de lectura." : "";
+        const acceso = [401, 403, 404].includes(r.status) ? (repo === REPO_WEB ? " Revisa que el token del worker (GITHUB_TOKEN) tenga acceso al repositorio JDTTechnologies: Contents de lectura y escritura, y Actions de lectura." : AYUDA_TOKEN(repo)) : "";
         throw conEstado(`GitHub respondió ${r.status} en ${ruta.split("?")[0]}: ${data.message || ""}.${acceso}`, r.status === 409 ? 409 : 502);
     }
     return data;
 }
 
-async function shaMain(env) { return (await gh(env, "GET", "/git/ref/heads/main")).object.sha; }
+async function shaMain(env, dest = null) { return (await gh(env, "GET", `/git/ref/heads/${rutaRef(dest?.id === "repo" ? dest.cfg.rama : "main")}`, undefined, dest?.repo || REPO_WEB)).object.sha; }
 
 /** Crea (o reescribe) la rama con los archivos finales, encima del commit de main que se leyó. */
-async function crearRamaWeb(env, rama, base, finales, mensaje) {
-    const padre = await gh(env, "GET", `/git/commits/${base}`);
+async function crearRamaWeb(env, rama, base, finales, mensaje, repo = REPO_WEB) {
+    const padre = await gh(env, "GET", `/git/commits/${base}`, undefined, repo);
     const arbol = await gh(env, "POST", "/git/trees", {
         base_tree: padre.tree.sha,
         tree: Object.entries(finales).map(([path, content]) => ({ path, mode: "100644", type: "blob", content }))
-    });
-    const commit = await gh(env, "POST", "/git/commits", { message: mensaje, tree: arbol.sha, parents: [base] });
-    try { await gh(env, "POST", "/git/refs", { ref: `refs/heads/${rama}`, sha: commit.sha }); }
+    }, repo);
+    const commit = await gh(env, "POST", "/git/commits", { message: mensaje, tree: arbol.sha, parents: [base] }, repo);
+    try { await gh(env, "POST", "/git/refs", { ref: `refs/heads/${rama}`, sha: commit.sha }, repo); }
     catch (err) {
         if (!/Reference already exists|422/.test(err.message)) throw err;
-        await gh(env, "PATCH", `/git/refs/heads/${rama}`, { sha: commit.sha, force: true });
+        await gh(env, "PATCH", `/git/refs/heads/${rutaRef(rama)}`, { sha: commit.sha, force: true }, repo);
     }
     return commit.sha;
 }
@@ -796,6 +906,7 @@ async function crearRamaWeb(env, rama, base, finales, mensaje) {
 async function borrarRama(env, c) {
     if (!c.rama) return;
     if (c.destino === "web") { await gh(env, "DELETE", `/git/refs/heads/${c.rama}`).catch(() => {}); return; }
+    if (c.destino === "repo") { await gh(env, "DELETE", `/git/refs/heads/${rutaRef(c.rama)}`, undefined, c.repoCfg?.repo).catch(() => {}); return; }
     await despachar(env, "oficina-cambio-aplicar", { id: c.id, modo: "borrar", rama: c.rama });
 }
 
@@ -810,13 +921,14 @@ function lineasParche(patch = "") {
 }
 
 /** Tercera guarda: lo que de verdad cambió la rama frente a main. */
-async function revisarRamaWeb(env, rama) {
-    const cmp = await gh(env, "GET", `/compare/main...${encodeURIComponent(rama)}`);
+async function revisarRamaWeb(env, rama, dest = DESTINOS.web) {
+    const repo = dest.repo || REPO_WEB, baseRama = dest.id === "repo" ? dest.cfg.rama : "main";
+    const cmp = await gh(env, "GET", `/compare/${rutaRef(baseRama)}...${rutaRef(rama)}`, undefined, repo);
     const problemas = [];
     for (const f of cmp.files || []) {
         if (f.status === "removed") { problemas.push(`${f.filename}: la rama lo borra.`); continue; }
-        if (!archivoSeoPermitido(f.filename)) { problemas.push(`${f.filename}: fuera de lo que puede tocar el área de IT.`); continue; }
-        if (f.patch) { const { agregadas, quitadas } = lineasParche(f.patch); problemas.push(...revisarLineasSeo(f.filename, agregadas, quitadas)); }
+        if (!dest.permitido(f.filename)) { problemas.push(`${f.filename}: fuera de lo que este agente puede tocar.`); continue; }
+        if (f.patch) { if (dest.id === "web") { const { agregadas, quitadas } = lineasParche(f.patch); problemas.push(...revisarLineasSeo(f.filename, agregadas, quitadas)); } }
         else if (f.changes > 0) problemas.push(`${f.filename}: GitHub no mostró el cambio (muy grande); no se puede revisar.`);
     }
     const diff = (cmp.files || []).map(f => `diff --git a/${f.filename} b/${f.filename}\n${f.patch || "(sin vista del cambio)"}`).join("\n");
@@ -826,25 +938,26 @@ async function revisarRamaWeb(env, rama) {
 /** El dueño aprobó: merge a main (Cloudflare publica solo) y se borra la rama. */
 async function aplicarWeb(env, fs, c, quien) {
     const ahora = new Date();
-    const { problemas, adelante } = await revisarRamaWeb(env, c.rama);
+    const dest = destinoDe(c), esRepo = dest.id === "repo", baseRama = esRepo ? dest.cfg.rama : "main", repo = dest.repo || REPO_WEB;
+    const { problemas, adelante } = await revisarRamaWeb(env, c.rama, dest);
     if (problemas.length || !adelante) {
-        const motivo = problemas.length ? "La rama no pasó la revisión final: " + problemas.join(" ") : "La rama ya no tiene cambios frente a main.";
+        const motivo = problemas.length ? "La rama no pasó la revisión final: " + problemas.join(" ") : `La rama ya no tiene cambios frente a ${baseRama}.`;
         await fs.set(`Propuestas/${c.id}`, { estado: "cambio_error", error: recortar(motivo, 1500), progreso: avance(c, { cerrar: { rol: "dueño", estado: "error", detalle: recortar(motivo, 600) } }), actualizadaEn: ahora });
         throw conEstado(motivo, 409);
     }
     let sha = "";
     try {
-        const r = await gh(env, "POST", "/merges", { base: "main", head: c.rama, commit_message: `SEO (oficina): ${recortar(c.resumen || c.pedido || "", 100)}\n\nCambio ${c.id}, aprobado por ${quien || "el dueño"}.` });
+        const r = await gh(env, "POST", "/merges", { base: baseRama, head: c.rama, commit_message: `${esRepo ? "Oficina" : "SEO (oficina)"}: ${recortar(c.resumen || c.pedido || "", 100)}\n\nCambio ${c.id}, aprobado por ${quien || "el dueño"}.` }, repo);
         sha = r?.sha || "";
     } catch (err) {
-        if (err.status === 409) throw conEstado("El cambio choca con algo que entró a main después. Dale «Reintentar» para que lo rehaga sobre la versión actual.", 409);
+        if (err.status === 409) throw conEstado(`El cambio choca con algo que entró a ${baseRama} después. Dale «Reintentar» para que lo rehaga sobre la versión actual.`, 409);
         throw err;
     }
-    await gh(env, "DELETE", `/git/refs/heads/${c.rama}`).catch(() => {});
+    await gh(env, "DELETE", `/git/refs/heads/${rutaRef(c.rama)}`, undefined, repo).catch(() => {});
     const progreso = avance({ ...c, progreso: avance(c, { cerrar: { rol: "dueño", estado: "hecho", detalle: "Aprobado" } }) }, {
-        agregar: [{ rol: "github", agente: "GitHub", paso: "Pasar a main (Cloudflare publica la página)", estado: "hecho", fin: new Date().toISOString(), detalle: sha ? `En main (${sha.slice(0, 7)}). Cloudflare la publica en unos minutos.` : "Ya estaba en main." }] });
+        agregar: [{ rol: "github", agente: "GitHub", paso: esRepo ? `Pasar a ${baseRama} de ${repo}` : "Pasar a main (Cloudflare publica la página)", estado: "hecho", fin: new Date().toISOString(), detalle: sha ? `En ${baseRama} (${sha.slice(0, 7)}).${esRepo ? "" : " Cloudflare la publica en unos minutos."}` : `Ya estaba en ${baseRama}.` }] });
     await fs.set(`Propuestas/${c.id}`, { estado: "cambio_aplicado", commit: sha, aprobadaPor: quien, aprobadaEn: ahora, aplicadoEn: ahora, progreso, actualizadaEn: ahora });
-    await estadoTrasDecision(fs, c, "Cambio publicado en la página");
+    await estadoTrasDecision(fs, c, esRepo ? "Cambio aplicado en el repositorio" : "Cambio publicado en la página");
     return { estado: "cambio_aplicado", commit: sha };
 }
 
@@ -890,8 +1003,9 @@ export async function revisarPruebasWeb(env, fs = firestore(env)) {
 /* ============================================
    Internos
    ============================================ */
-async function cargarAgente(fs, dest = DESTINOS.contenido) {
+async function cargarAgente(fs, dest = DESTINOS.contenido, preferido = "") {
     const agentes = (await fs.list("Agentes").catch(() => [])).filter(a => a.activo !== false);
+    if (dest.id === "repo") return agentes.find(a => a.id === preferido && dest.agente(a)) || agentes.find(dest.agente) || null;
     const fijo = dest.id === "web" ? "seo" : "desarrollador";
     return agentes.find(a => a.id === fijo) || agentes.find(dest.agente) || null;
 }
