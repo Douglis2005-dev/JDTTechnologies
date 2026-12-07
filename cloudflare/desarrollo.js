@@ -491,6 +491,7 @@ async function proponer(env, fs, c, dev) {
     // La página y los repositorios se leen en el commit exacto de la rama sobre el que después se crea la rama del cambio (sin caché vieja).
     const base = conRama(dest) ? await shaMain(env, dest) : "";
     const textos = {};
+    Object.defineProperty(textos, "__bom", { value: new Set(), enumerable: false, writable: true });
     for (const a of archivos) {
         if (dest.id === "repo") {
             const t = await leerRepo(env, dest.repo, base, a);
@@ -499,7 +500,13 @@ async function proponer(env, fs, c, dev) {
             continue;
         }
         const r = await fetch(dest.id === "web" ? RAW_WEB(base) + a : RAW + a);
-        if (r.ok) textos[a] = await r.text();
+        if (r.ok) {
+            // Index.cshtml y otros archivos empiezan con BOM (EF BB BF) que .text() quita: se recuerda para devolvérselo al guardar
+            // y que el commit no «borre» el BOM (eso hacía parecer nueva la primera línea, «@{»).
+            const buf = new Uint8Array(await r.arrayBuffer());
+            if (buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) (textos.__bom ||= new Set()).add(a);
+            textos[a] = new TextDecoder().decode(buf);
+        }
         else if (!dest.nuevo(a)) throw new Error(`No pude leer ${a} de main (${r.status})`);
     }
     const codigo = Object.entries(textos).map(([a, t]) => `===== ${a} =====\n${dest.id === "web" ? compactar(t) : t}`).join("\n\n");
@@ -572,7 +579,7 @@ ${dest.crear}`;
         if (!revRepo.adelante && !revRepo.problemas.length) revRepo.problemas.push("La rama no cambia nada frente a " + dest.cfg.rama + ".");
     } else if (dest.id === "web") {
         rama = `oficina/seo-${c.id}`;
-        const commit = await crearRamaWeb(env, rama, base, aplicarCambios(cambios, textos), `SEO (oficina): ${recortar(r.json.resumen || c.pedido, 120)}`);
+        const commit = await crearRamaWeb(env, rama, base, conBom(aplicarCambios(cambios, textos), textos), `SEO (oficina): ${recortar(r.json.resumen || c.pedido, 120)}`);
         extra = { commitRama: commit, base, pruebaDesde: new Date() };
     } else {
         rama = `oficina/cambio-${c.id}`;
@@ -910,14 +917,28 @@ async function borrarRama(env, c) {
     await despachar(env, "oficina-cambio-aplicar", { id: c.id, modo: "borrar", rama: c.rama });
 }
 
+/** Devuelve el BOM a los archivos que lo tenían, para que guardar no cambie esa primera línea. */
+export function conBom(finales, textos) {
+    for (const a of textos.__bom || []) if (typeof finales[a] === "string" && !finales[a].startsWith("\uFEFF")) finales[a] = "\uFEFF" + finales[a];
+    return finales;
+}
+
 /** Líneas + y - de un parche de GitHub (sin las cabeceras). */
-function lineasParche(patch = "") {
+export function lineasParche(patch = "") {
     const agregadas = [], quitadas = [];
     for (const l of String(patch).split("\n")) {
         if (l.startsWith("+++") || l.startsWith("---") || l.startsWith("@@")) continue;
         if (l.startsWith("+")) agregadas.push(l.slice(1)); else if (l.startsWith("-")) quitadas.push(l.slice(1));
     }
-    return { agregadas: agregadas.filter(x => x.trim()), quitadas: quitadas.filter(x => x.trim()) };
+    // Una línea que solo cambió por el BOM (o que se quitó y se volvió a poner igual) no es un cambio real.
+    const sinBom = (x) => x.replace(/^\uFEFF/, "");
+    const cuenta = new Map();
+    for (const x of quitadas) cuenta.set(sinBom(x), (cuenta.get(sinBom(x)) || 0) + 1);
+    const nuevas = [];
+    for (const x of agregadas) { const k = sinBom(x), n = cuenta.get(k) || 0; if (n > 0) cuenta.set(k, n - 1); else nuevas.push(k); }
+    const viejas = [];
+    for (const [k, n] of cuenta) for (let i = 0; i < n; i++) viejas.push(k);
+    return { agregadas: nuevas.filter(x => x.trim()), quitadas: viejas.filter(x => x.trim()) };
 }
 
 /** Tercera guarda: lo que de verdad cambió la rama frente a main. */
