@@ -282,7 +282,7 @@ REEL: ${JSON.stringify(t.guion).slice(0, 5000)}
 BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
 Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, concretas"], "correcciones_banner": ["máx. 2"]}`);
         const notaTxt = `Nota ${rev.nota}/10` + (rev.correcciones_guion?.length ? ` · pide: ${rev.correcciones_guion.join(" | ")}` : "") + (rev.fuertes?.length ? ` · bien: ${rev.fuertes.join(" | ")}` : "");
-        const { minima, vueltas } = reglaNota(h.config);
+        const { minima, vueltas, limitada } = reglaNota(h.config);
         const nota = Number(rev.nota);
         const aprobada = Number.isFinite(nota) && nota >= minima;
         if (aprobada) {
@@ -291,7 +291,7 @@ Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, con
             return h.siguiente("revisar");   // «cerrar» va en su propio turno: aquí ya se gastaron peticiones en el revisor
         }
         if (vuelta >= vueltas) {
-            // Se agotaron las vueltas sin llegar a la nota mínima: «cerrar» descarta la pieza en vez de mandarla a tu bandeja.
+            // Se agotaron las vueltas sin llegar a la nota mínima: «cerrar» la entrega a tu bandeja marcada con nota baja (nunca se descarta).
             t.bajaNota = true;
             h.termina("revisor", `${notaTxt} · no llegó a ${minima} en ${vueltas} correcciones`, `Nota ${Number.isFinite(nota) ? nota : "?"}: no llegó a ${minima}`);
             return h.siguiente("revisar");
@@ -302,8 +302,8 @@ Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, con
         }
         const pideGuion = !!rev.correcciones_guion?.length;
         h.termina("revisor", notaTxt, `Nota ${Number.isFinite(nota) ? nota : "?"}: a corregir (mínimo ${minima})`, "esperando");
-        if (pideGuion) { h.empieza("guionista", `Corregir el guion (vuelta ${vuelta + 1} de ${vueltas})`); return "corregir_guion"; }
-        h.empieza("disenador", `Corregir el banner (vuelta ${vuelta + 1} de ${vueltas})`);
+        if (pideGuion) { h.empieza("guionista", `Corregir el guion (vuelta ${vuelta + 1}${limitada ? ` de ${vueltas}` : ""})`); return "corregir_guion"; }
+        h.empieza("disenador", `Corregir el banner (vuelta ${vuelta + 1}${limitada ? ` de ${vueltas}` : ""})`);
         return "corregir_banner";
     },
     async corregir_guion(h, p) {
@@ -391,12 +391,9 @@ Devuelve {"notas": ["máx. 5, concretas"], "resumen": "una línea"}`);
 async function cerrar(h, p, env, fs) {
     const t = p.trabajo, plan = t.plan || {}, rev = t.revision || {};
     if (t.bajaNota) {
-        const { minima, vueltas } = reglaNota(h.config);
-        const motivo = `Tomás no la aprobó: sacó ${rev.nota ?? "?"}/10 y el mínimo es ${minima} (se intentó corregir ${vueltas} veces). No se envió a tu bandeja.`;
-        h.estado("jefe", "libre", "Pieza descartada por nota baja");
-        await fs.lote([...h.cambios, { ruta: `Propuestas/${p.id}`, datos: { estado: "descartada", error: motivo, nota: Number(rev.nota) || 0, revision: rev, trabajo: p.trabajo, progreso: h.progreso, agentes: p.agentes || {}, etapa: "", actualizadaEn: new Date() } }, { ruta: "Oficina/produccion", datos: { enCurso: "", paso: null } }]);
-        await avisar(env, { titulo: "Una pieza se descartó por nota baja", cuerpo: motivo, etiqueta: `propuesta-${p.id}` }, fs).catch(() => {});
-        return "fin";
+        // Nunca se descarta: si se agotó el tope de vueltas la pieza llega a tu bandeja marcada con su nota para que decidas tú.
+        const { minima } = reglaNota(h.config);
+        await avisar(env, { titulo: "Pieza con nota baja en tu bandeja", cuerpo: `Tomás le puso ${rev.nota ?? "?"}/10 (mínimo ${minima}) y se agotaron las correcciones permitidas.`, etiqueta: `propuesta-${p.id}` }, fs).catch(() => {});
     }
     // La voz fuera de rango era el rechazo más común de GitHub: se mide aquí y se ajusta antes de enviar.
     const largo = largoVoz(t.guion);
@@ -414,7 +411,7 @@ async function cerrar(h, p, env, fs) {
         tema: plan.tema || {}, banner_tema: plan.banner_tema || {},
         guion: t.guion.guion || t.guion, caption: t.guion.caption || "",
         banner: t.banner.banner || t.banner, caption_banner: t.banner.caption_banner || "",
-        nota: Number(rev.nota) || 0, revision: rev, notas: t.notas || [], agentes: p.agentes || {}, reparaciones: 0, actualizadaEn: new Date()
+        nota: Number(rev.nota) || 0, notaBaja: !!t.bajaNota, revision: rev, notas: t.notas || [], agentes: p.agentes || {}, reparaciones: 0, actualizadaEn: new Date()
     };
     h.progreso.push({ rol: "scripts", agente: "GitHub", paso: "Validar con las reglas de los scripts", estado: "trabajando", inicio: new Date().toISOString() });
     await fs.set(`Propuestas/${p.id}`, { ...propuesta, progreso: h.progreso, etapa: "", trabajo: null, despachadoEn: null, redespachos: 0 });
@@ -694,15 +691,18 @@ const MIN_REDESPACHO = 12;            // sin respuesta y sin nada corriendo en A
 
 /* Horario de producción: se edita desde la oficina (botón «Horario») y vive en Oficina/config.produccion.
    horas y dias son de Bogotá; dias usa 0 = domingo … 6 = sábado. */
-export const HORARIO_BASE = { activa: true, horas: [6, 9, 12, 15, 18, 21], dias: [0, 1, 2, 3, 4, 5, 6], maxPorDia: 6, maxPendientes: 6, notaMinima: 8, maxVueltasNota: 4 };
+export const HORARIO_BASE = { activa: true, horas: [6, 9, 12, 15, 18, 21], dias: [0, 1, 2, 3, 4, 5, 6], maxPorDia: 6, maxPendientes: 6, notaMinima: 8, maxVueltasNota: 0 };
 
 /** Nota mínima que debe sacar una pieza y cuántas vueltas de corrección se permiten (Oficina/config.produccion). */
+/** Sin límite configurado, Tomás sigue pidiendo correcciones hasta aprobar; este techo solo evita un bucle infinito. */
+const TECHO_VUELTAS = 40;
 export function reglaNota(config) {
     const c = (config && config.produccion) || {};
     const min = Number(c.notaMinima), max = Number(c.maxVueltasNota);
     return {
         minima: Number.isFinite(min) && min >= 1 && min <= 10 ? min : HORARIO_BASE.notaMinima,
-        vueltas: Number.isFinite(max) && max >= 1 && max <= 8 ? Math.floor(max) : HORARIO_BASE.maxVueltasNota
+        vueltas: Number.isFinite(max) && max >= 1 && max <= 40 ? Math.floor(max) : TECHO_VUELTAS,
+        limitada: Number.isFinite(max) && max >= 1 && max <= 40
     };
 }
 

@@ -892,7 +892,7 @@ function leerHorario(ctx) {
         maxPorDia: Math.max(1, Math.min(24, Number($("ofhMaxDia").value) || HORARIO_BASE.maxPorDia)),
         maxPendientes: Math.max(1, Math.min(30, Number($("ofhMaxPend").value) || HORARIO_BASE.maxPendientes)),
         notaMinima: Math.max(1, Math.min(10, Number($("ofhNota").value) || HORARIO_BASE.notaMinima)),
-        maxVueltasNota: Math.max(1, Math.min(8, Math.floor(Number($("ofhVueltas").value)) || HORARIO_BASE.maxVueltasNota))
+        maxVueltasNota: Math.max(0, Math.min(40, Math.floor(Number($("ofhVueltas").value)) || 0))
     };
 }
 async function guardarHorario(ctx) {

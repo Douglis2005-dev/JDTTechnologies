@@ -230,7 +230,7 @@
                     <label class="adm-field"><span>Máximo de propuestas por día</span><input type="number" id="ofhMaxDia" min="1" max="24"></label>
                     <label class="adm-field"><span>No producir si hay esperando tu aprobación</span><input type="number" id="ofhMaxPend" min="1" max="30"></label>
                     <label class="adm-field"><span>Nota mínima de Tomás para aprobar una pieza (1 a 10)</span><input type="number" id="ofhNota" min="1" max="10"></label>
-                    <label class="adm-field"><span>Máximo de correcciones para llegar a esa nota</span><input type="number" id="ofhVueltas" min="1" max="8"></label>
+                    <label class="adm-field"><span>Máximo de correcciones (0 = sin límite: reintenta hasta llegar a esa nota)</span><input type="number" id="ofhVueltas" min="0" max="40"></label>
                 </div>
                 <p class="of-horario-resumen" id="ofhResumen"></p>
                 <p class="adm-hint">Si Tomás califica por debajo de la nota mínima, Sofi y Mateo corrigen y se vuelve a calificar; si no llega en las correcciones permitidas, la pieza se descarta y no llega a tu bandeja. Cada propuesta tarda unos 15 a 20 minutos. El cambio aplica desde la siguiente hora; no hay que desplegar nada. «Producir ahora» no depende de este horario.</p>

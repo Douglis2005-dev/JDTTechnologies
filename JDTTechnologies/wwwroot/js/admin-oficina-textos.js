@@ -46,7 +46,7 @@ Devuelve SOLO JSON: {"respuesta": "lo que le contestas al dueño, corto", "crear
 export // Scripts de jdt-contenido que el desarrollador puede leer y tocar (igual que ARCHIVOS en cloudflare/desarrollo.js).
 const SCRIPTS = ["render_video.py", "render_banner_html.py", "render_banner.py", "estilos.py", "iconos.py", "caption.py", "sincronia.py", "oficina_render.py", "voz_local.py", "calidad.py", "mezcla.py", "musica.py"];
 
-export const HORARIO_BASE = { activa: true, horas: [6, 9, 12, 15, 18, 21], dias: [0, 1, 2, 3, 4, 5, 6], maxPorDia: 6, maxPendientes: 6, notaMinima: 8, maxVueltasNota: 4 };
+export const HORARIO_BASE = { activa: true, horas: [6, 9, 12, 15, 18, 21], dias: [0, 1, 2, 3, 4, 5, 6], maxPorDia: 6, maxPendientes: 6, notaMinima: 8, maxVueltasNota: 0 };
 
 export // Áreas de fábrica. El dueño las edita en «Áreas» (Oficina/config.areas): nombre, líder y color.
 const AREAS_BASE = [
