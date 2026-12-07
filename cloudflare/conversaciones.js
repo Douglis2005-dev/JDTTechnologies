@@ -31,7 +31,7 @@ import {
 } from "../JDTTechnologies/wwwroot/js/admin-oficina-textos.js";
 
 const COL = "OficinaPedidos";
-const BLOQUEO_MIN = 3;
+const BLOQUEO_MIN = 1.5;   // un pedido tomado se bloquea este rato; si la página se cierra a mitad de una fase, el cron lo retoma pronto
 const MAX_INTENTOS = 3;
 const MAX_LLAMADOS = 2;
 const LIMITE_MODELO_MS = 100000;
@@ -116,11 +116,16 @@ export async function avanzarPedido(env, id, fs = firestore(env)) {
         await fallo(fs, await cargarOficina(fs), p, msg).catch(() => {});
         return { id, estado: "error", error: msg };
     }
-    await fs.set(`${COL}/${id}`, { tomadoEn: new Date(), tomas });
+    // Cada toma lleva su propio sello: si esta ejecución se cortó o tardó más que el bloqueo y otra ya retomó el pedido,
+    // la vieja no debe escribir una segunda respuesta (vigente() lo comprueba antes de guardar).
+    const sello = Math.random().toString(36).slice(2, 10);
+    await fs.set(`${COL}/${id}`, { tomadoEn: new Date(), tomas, sello });
+    p.vigente = async () => (await fs.get(`${COL}/${id}`).catch(() => null))?.sello === sello;
     const of = await cargarOficina(fs);
     try {
         const r = await FASES[p.tipo](env, fs, of, p);
         const fin = !r?.siguiente;
+        if (!(await p.vigente())) return { id, estado: "pendiente", fase: p.fase, cedido: true };   // otra ejecución retomó el pedido
         await fs.set(`${COL}/${id}`, { ...(r?.datos || {}), fase: fin ? "fin" : r.siguiente, estado: fin ? "hecho" : "pendiente", tomadoEn: null, intentos: 0, tomas: 0, actualizadoEn: new Date() });
         if (fin) await avisoFinal(env, fs, of, p);
         return { id, estado: fin ? "hecho" : "pendiente", fase: fin ? "fin" : r.siguiente };
@@ -136,6 +141,15 @@ export async function avanzarPedido(env, id, fs = firestore(env)) {
         await avisar(env, { titulo: "La oficina no pudo terminar algo", cuerpo: msg, etiqueta: `${p.tipo}-${p.ref}` }, fs);
         return { id, estado: "error", error: msg.slice(0, 300) };
     }
+}
+
+/**
+ * La página se cerró a mitad de una fase: Cloudflare solo deja seguir ~30 s después de que se va el navegador y una respuesta
+ * de modelo puede tardar más. Se suelta el bloqueo para que el cron retome el pedido en el siguiente minuto (sin esperar a que venza).
+ */
+export async function liberarPedido(env, id, fs = firestore(env)) {
+    const p = await fs.get(`${COL}/${id}`);
+    if (p && p.estado === "pendiente" && p.tomadoEn) await fs.set(`${COL}/${id}`, { tomadoEn: null });
 }
 
 /** Cron: una fase de un pedido pendiente por turno (el más viejo que no esté tomado). */
@@ -454,6 +468,7 @@ const FASES = {
         await ponerEstado(fs, a.id, "trabajando", "Escribiendo…");
         await aprenderDeChat(fs, of, docs, a).catch(() => {});
         const r = await responder(env, fs, of, a, comoMensajes(of, docs), p.quien);
+        if (!(await p.vigente())) return null;   // otra ejecución ya retomó este pedido: no se contesta dos veces
         await guardarMensaje(fs, of, "chat", a.id, { de: "agente", texto: r.texto, modelo: r.modelo || "" });
         await anotar(fs, a, "respuesta").catch(() => {});
         if (!r.tarea) await ponerEstado(fs, a.id, "libre", recortar(r.texto, 40));
@@ -486,6 +501,7 @@ const FASES = {
             const r = await modelo(env, of, l, conversacion, { json: true, extra });
             const d = leerJSON(r.texto);
             const respuesta = String(d.respuesta || (d.llamar?.length ? "" : r.texto) || "").trim();
+            if (!(await p.vigente())) return null;
             if (respuesta) await guardarMensaje(fs, of, "grupo", g.id, { de: "agente", agente: l.id, texto: respuesta, modelo: r.modelo || "" });
             await ponerEstado(fs, l.id, "libre", recortar(respuesta || "Llamé al equipo", 40));
             const llamados = (Array.isArray(d.llamar) ? d.llamar : [])
@@ -507,6 +523,7 @@ const FASES = {
                 await ponerEstado(fs, a.id, "trabajando", "Escribiendo…");
                 try {
                     const r = await responder(env, fs, of, a, [{ role: "user", content: `(Te llama ${lider.nombre} en el grupo «${g.nombre}», en nombre del dueño. Lo último del grupo:\n${p.contexto || ""})\n\n${x.pedido}` }], p.quien);
+                    if (!(await p.vigente())) return null;
                     await guardarMensaje(fs, of, "grupo", g.id, { de: "agente", agente: a.id, texto: r.texto, modelo: r.modelo || "" });
                     if (!r.tarea) await ponerEstado(fs, a.id, "libre", recortar(r.texto, 40));
                 } catch (err) {

@@ -23,7 +23,7 @@ import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProducc
 import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pedirMuestra, cambioProbado, cambioAplicado, probarRepo } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
 import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope } from "./cuotas.js";
-import { crearPedido, avanzarPedido } from "./conversaciones.js";
+import { liberarPedido, crearPedido, avanzarPedido } from "./conversaciones.js";
 import { avisar } from "./avisos.js";
 
 const PROVEEDORES = {
@@ -106,8 +106,15 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
             // Chats, grupos y tareas de equipo: se procesan aquí aunque cierres la página (el cron termina lo que falte).
             const avanzar = async (id) => {
                 const trabajo = avanzarPedido(env, id);
-                ctx?.waitUntil?.(trabajo.catch(() => {}));   // si se corta la conexión, sigue unos segundos más
-                return trabajo;
+                ctx?.waitUntil?.(trabajo.catch(() => {}));   // si se corta la conexión, sigue unos segundos más (máx. ~30 s)
+                // Si el navegador se va y la fase no termina a tiempo, se suelta el bloqueo antes de que Cloudflare la corte:
+                // el cron la retoma en el siguiente minuto y la termina sin que nadie tenga la página abierta.
+                const corte = new Promise(res => {
+                    trabajo.then(() => res(null), () => res(null));   // terminó a tiempo: nada que soltar
+                    request.signal?.addEventListener?.("abort", () => setTimeout(() => { liberarPedido(env, id).catch(() => {}).then(() => res(null)); }, 26000));
+                });
+                ctx?.waitUntil?.(corte);
+                return Promise.race([trabajo, corte]);
             };
             if (ruta === "/pedidos" && request.method === "POST") {
                 const creado = await crearPedido(env, await request.json(), usuario.email);
