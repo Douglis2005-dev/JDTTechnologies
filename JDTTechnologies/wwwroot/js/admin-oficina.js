@@ -873,7 +873,7 @@ function abrirHorario(ctx) {
     $("ofhMaxPend").value = h.maxPendientes;
     $("ofhNota").value = h.notaMinima ?? HORARIO_BASE.notaMinima;
     $("ofhVueltas").value = h.maxVueltasNota ?? HORARIO_BASE.maxVueltasNota;
-    $("ofhVueltasDev").value = ctx.config?.desarrollo?.maxVueltas ?? 4;
+    $("ofhVueltasDev").value = ctx.config?.desarrollo?.maxVueltas ?? 0;
     $("ofhResumen").textContent = textoHorario(h);
     ctx.setMsg($("ofhMsg"), "");
     $("oficinaHorarioDialog").showModal();

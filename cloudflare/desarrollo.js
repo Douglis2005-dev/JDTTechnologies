@@ -29,13 +29,13 @@ import { REPO_WEB, ARCHIVOS_WEB, archivoSeoPermitido, esAterrizajeNueva, revisar
 
 const REPO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO}/main/`;
-const MAX_VUELTAS = 4;
-/** Vueltas de corrección permitidas (Oficina/config.desarrollo.maxVueltas, se cambia desde la página). 0 = sin límite: sigue hasta que QA y las pruebas aprueben; el techo solo evita un bucle infinito. */
+const TECHO_VUELTAS_DEV = 40;   // por defecto el desarrollador corrige hasta que QA y GitHub aprueben; el techo solo evita un bucle infinito
+/** Vueltas de corrección permitidas (Oficina/config.desarrollo.maxVueltas, se cambia desde la página). Sin configurar o 0 = sin límite: sigue hasta que QA y las pruebas aprueben; el techo solo evita un bucle infinito. */
 export function reglaVueltasDev(config) {
     const v = config?.desarrollo?.maxVueltas;
-    if (v === undefined || v === null || v === "") return MAX_VUELTAS;
+    if (v === undefined || v === null || v === "") return TECHO_VUELTAS_DEV;
     const n = Math.floor(Number(v));
-    return n === 0 ? 40 : Number.isFinite(n) && n >= 1 && n <= 40 ? n : MAX_VUELTAS;
+    return n === 0 ? 40 : Number.isFinite(n) && n >= 1 && n <= 40 ? n : TECHO_VUELTAS_DEV;
 }
 const maxVueltasDe = async (fs) => reglaVueltasDev(await fs.get("Oficina/config").catch(() => null));          // propuestas de código que fallan (validación local o pruebas) antes de rendirse
 const MIN_PASO = 10;            // una etapa colgada más de esto se retoma
