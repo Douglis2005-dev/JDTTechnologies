@@ -874,6 +874,10 @@ function abrirHorario(ctx) {
     $("ofhNota").value = h.notaMinima ?? HORARIO_BASE.notaMinima;
     $("ofhVueltas").value = h.maxVueltasNota ?? HORARIO_BASE.maxVueltasNota;
     $("ofhVueltasDev").value = ctx.config?.desarrollo?.maxVueltas ?? 0;
+    const vz = ctx.config?.produccion?.variedad || {};
+    $("ofhVarActiva").checked = vz.activa !== false;
+    $("ofhVarEvitar").value = vz.evitarUltimos ?? 8;
+    $("ofhVarMaxTipo").value = vz.maxPorTipo ?? 2;
     $("ofhResumen").textContent = textoHorario(h);
     ctx.setMsg($("ofhMsg"), "");
     $("oficinaHorarioDialog").showModal();
@@ -912,7 +916,13 @@ function leerHorario(ctx) {
         maxPorDia: Math.max(1, Math.min(24, Number($("ofhMaxDia").value) || HORARIO_BASE.maxPorDia)),
         maxPendientes: Math.max(1, Math.min(30, Number($("ofhMaxPend").value) || HORARIO_BASE.maxPendientes)),
         notaMinima: Math.max(1, Math.min(10, Number($("ofhNota").value) || HORARIO_BASE.notaMinima)),
-        maxVueltasNota: Math.max(0, Math.min(40, Math.floor(Number($("ofhVueltas").value)) || 0))
+        maxVueltasNota: Math.max(0, Math.min(40, Math.floor(Number($("ofhVueltas").value)) || 0)),
+        variedad: {
+            ...(ctx.config?.produccion?.variedad || {}),
+            activa: $("ofhVarActiva").checked,
+            evitarUltimos: Math.max(1, Math.min(20, Math.floor(Number($("ofhVarEvitar").value)) || 8)),
+            maxPorTipo: Math.max(1, Math.min(4, Math.floor(Number($("ofhVarMaxTipo").value)) || 2))
+        }
     };
 }
 async function guardarHorario(ctx) {

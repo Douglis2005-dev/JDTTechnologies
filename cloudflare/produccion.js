@@ -25,6 +25,7 @@ import { memoria, cadenaOrdenada, registrarLeccion, anotar } from "./desempeno.j
 import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias, revisarPruebasWeb } from "./desarrollo.js";
 import { atenderPedidos } from "./conversaciones.js";
 import { avisar } from "./avisos.js";
+import { reglaVariedad, elegirConcepto, conceptoPorId, directivaConcepto, revisarVariedad, huella } from "./variedad.mjs";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO_CONTENIDO}/main/`;
@@ -252,12 +253,23 @@ Devuelve {"tema":{"titulo":"...","url":"...","servicio":"..."},"slug":"3-5 palab
         return h.siguiente("planear");
     },
     // 3) Sofi: guion + caption
-    async guion(h, p) {
+    async guion(h, p, env, fs) {
         const t = p.trabajo, tipo = t.ctx.tipo;
-        t.guion = await h.llamar("guionista", SIS_GUION(), `Tema: ${t.plan.tema?.titulo} · Servicio: ${t.plan.tema?.servicio} · Tipo: ${tipo} (${MEZCLA[tipo].que})
+        // Concepto visual: distinto al de los últimos videos (se ajusta en ⚙ Configuración → Horario).
+        const regla = reglaVariedad(h.config);
+        let concepto = null;
+        if (regla.activa) {
+            const doc = await fs.get("Oficina/variedad").catch(() => null);
+            concepto = elegirConcepto((doc?.recientes || []).filter(r => r.pieza !== p.id), regla);
+            t.concepto = concepto.id;
+        }
+        const pedir = (extra = "") => h.llamar("guionista", SIS_GUION(), `Tema: ${t.plan.tema?.titulo} · Servicio: ${t.plan.tema?.servicio} · Tipo: ${tipo} (${MEZCLA[tipo].que})
 Brief de Dana: ${t.plan.brief_guion}
 Lecciones del dueño: ${t.ctx.lecciones || "ninguna aún"}${notasTxt(t)}${aprende(t, "guionista")}
+${directivaConcepto(concepto, regla)}${extra}
 Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
+        t.guion = await pedir();
+        await verificarVariedad(h, fs, p, t, (errores) => pedir(`\nTU GUION ANTERIOR NO CUMPLE LA VARIEDAD: ${errores.join(" | ")}\nGuion anterior: ${JSON.stringify(t.guion.guion || t.guion)}\nEntrega el guion completo corregido.`));
         const g = t.guion.guion || t.guion;
         h.termina("guionista", `${(g.escenas || []).length} escenas · ${g.concepto || g.formato || ""}`, "Guion entregado");
         return h.siguiente("guion");
@@ -306,10 +318,13 @@ Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, con
         h.empieza("disenador", `Corregir el banner (vuelta ${vuelta + 1}${limitada ? ` de ${vueltas}` : ""})`);
         return "corregir_banner";
     },
-    async corregir_guion(h, p) {
+    async corregir_guion(h, p, env, fs) {
         const t = p.trabajo, vuelta = p.vuelta || 0;
-        t.guion = await h.llamar("guionista", SIS_GUION(),
-            `Corrige esta pieza según el revisor y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nCorrecciones: ${t.revision.correcciones_guion.join(" | ")}\nPieza actual: ${JSON.stringify(t.guion)}`);
+        const regla = reglaVariedad(h.config), concepto = regla.activa ? conceptoPorId(t.concepto) : null;
+        const pedir = (extra = "") => h.llamar("guionista", SIS_GUION(),
+            `Corrige esta pieza según el revisor y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nCorrecciones: ${t.revision.correcciones_guion.join(" | ")}\nPieza actual: ${JSON.stringify(t.guion)}\n${directivaConcepto(concepto, regla)}${extra}`);
+        t.guion = await pedir();
+        await verificarVariedad(h, fs, p, t, (errores) => pedir(`\nTU CORRECCIÓN ROMPIÓ LA VARIEDAD: ${errores.join(" | ")}\nEntrega el guion completo corregido.`));
         h.termina("guionista", "Aplicó: " + t.revision.correcciones_guion.join(" | "), "Corregido");
         if (t.revision.correcciones_banner?.length) { h.empieza("disenador", `Corregir el banner (vuelta ${vuelta + 1})`); return "corregir_banner"; }
         p.vuelta = vuelta + 1;
@@ -1028,6 +1043,21 @@ export function decisionesDueno(rechazadas = [], publicadas = [], n = 10) {
         dueno: lineas.join("\n"),
         dueno_jefe: total >= 3 ? `El dueño aprobó ${apro.length} de las últimas ${total} propuestas decididas.` : ""
     };
+}
+
+/** Revisa la variedad del guion (hasta 2 reintentos con la lista de problemas) y deja su huella para que los próximos videos sean distintos. */
+async function verificarVariedad(h, fs, p, t, rehacer) {
+    const regla = reglaVariedad(h.config);
+    if (!regla.activa) return;
+    const doc = await fs.get("Oficina/variedad").catch(() => null);
+    const recientes = (doc?.recientes || []).filter(r => r.pieza !== p.id);
+    const concepto = conceptoPorId(t.concepto);
+    for (let i = 0; i < 2; i++) {
+        const errores = revisarVariedad(t.guion.guion || t.guion, regla, concepto, recientes);
+        if (!errores.length) break;
+        t.guion = await rehacer(errores);
+    }
+    h.cambios.push({ ruta: "Oficina/variedad", datos: { recientes: [...recientes, huella(t.guion.guion || t.guion, t.concepto, p.id)].slice(-30) } });
 }
 
 export function tipoDeHoy(registros) {
