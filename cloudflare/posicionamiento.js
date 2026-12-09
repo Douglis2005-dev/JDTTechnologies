@@ -1,0 +1,234 @@
+/**
+ * JDT TECHNOLOGICS — Agente de posicionamiento (trabaja junto a Sara, la de SEO)
+ *
+ * Cada cierto tiempo (Oficina/config.posicionamiento.cadaHoras) revisa en qué puesto de Google sale la página
+ * para cada palabra clave y, además, lo que dice Google Search Console (posición media real, clics, impresiones).
+ * Si una palabra no está entre los primeros puestos, le crea una tarea a Sara (destino "web"): ella propone el
+ * cambio, pasa las pruebas y tú lo apruebas como siempre. Nunca toca la página por su cuenta.
+ *
+ * Fuentes (las dos son opcionales; usa la que tenga configurada):
+ *   - Búsqueda en Google por palabra clave: secreto SERPER_API_KEY del worker (serper.dev, hay plan gratis).
+ *   - Search Console: la cuenta de servicio de Firebase (FIREBASE_SERVICE_ACCOUNT) debe estar agregada como
+ *     usuario del sitio en Search Console (Configuración → Usuarios y permisos).
+ *
+ * Estado en Oficina/posicion; configuración (editable desde la oficina) en Oficina/config.posicionamiento.
+ * La revisión se hace en rondas de pocas palabras por turno para no pasar el límite de peticiones del worker.
+ */
+
+import { firestore, tokenGoogle } from "./firestore.js";
+import { pedirCambio } from "./desarrollo.js";
+
+export const ID_AGENTE_POS = "posicionamiento";
+const POR_TURNO = 4;          // palabras que se buscan por turno del cron
+const MAX_PALABRAS = 20;
+const MAX_HISTORIAL = 60;
+const SCOPE_GSC = "https://www.googleapis.com/auth/webmasters.readonly";
+
+export const POS_BASE = {
+    activo: true,
+    cadaHoras: 24,
+    sitio: "jdt.technologicsjdt.workers.dev",
+    sitioGsc: "",
+    palabras: [
+        "desarrollo de software a medida Bogotá",
+        "desarrollo de aplicaciones móviles Colombia",
+        "automatización de procesos para empresas Colombia",
+        "desarrollo web a medida Bogotá"
+    ],
+    meta: 10,
+    crearTareas: true,
+    maxTareas: 2,
+    esperaDias: 14,
+    pais: "co",
+    idioma: "es"
+};
+
+/** Configuración con valores válidos (todo lo que falte o venga raro vuelve al valor base). */
+export function reglaPos(config) {
+    const c = { ...POS_BASE, ...(config?.posicionamiento || {}) };
+    const num = (v, min, max, base) => { v = Number(v); return Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : base; };
+    const palabras = [...new Set((Array.isArray(c.palabras) ? c.palabras : String(c.palabras || "").split(/\r?\n/))
+        .map(p => String(p).trim().replace(/\s+/g, " ")).filter(Boolean))].slice(0, MAX_PALABRAS);
+    return {
+        activo: c.activo !== false,
+        cadaHoras: num(c.cadaHoras, 1, 24 * 14, POS_BASE.cadaHoras),
+        sitio: dominioDe(c.sitio) || POS_BASE.sitio,
+        sitioGsc: String(c.sitioGsc || "").trim(),
+        palabras,
+        meta: num(c.meta, 1, 50, POS_BASE.meta),
+        crearTareas: c.crearTareas !== false,
+        maxTareas: num(c.maxTareas, 0, 5, POS_BASE.maxTareas),
+        esperaDias: num(c.esperaDias, 1, 90, POS_BASE.esperaDias),
+        pais: String(c.pais || "co").toLowerCase().slice(0, 2),
+        idioma: String(c.idioma || "es").toLowerCase().slice(0, 2)
+    };
+}
+
+/** «https://www.ejemplo.com/ruta» → «ejemplo.com» */
+export function dominioDe(t) {
+    const s = String(t || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split(/[/?#]/)[0];
+    return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(s) ? s : "";
+}
+
+const hostDe = (url) => { try { return new URL(url).hostname.toLowerCase().replace(/^www\./, ""); } catch { return ""; } };
+const esDelSitio = (url, sitio) => { const h = hostDe(url); return !!h && (h === sitio || h.endsWith("." + sitio)); };
+export const slugPalabra = (p) => String(p).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50) || "palabra";
+
+/** Resultado de la búsqueda (formato de Serper: { organic: [{ title, link }] }) → puesto del sitio o null. */
+export function posicionEnBusqueda(json, sitio) {
+    const org = Array.isArray(json?.organic) ? json.organic : [];
+    const i = org.findIndex(r => esDelSitio(r.link, sitio));
+    return {
+        posicion: i >= 0 ? i + 1 : null,
+        url: i >= 0 ? org[i].link : "",
+        arriba: org.filter(r => !esDelSitio(r.link, sitio)).slice(0, 3).map(r => ({ titulo: String(r.title || "").slice(0, 90), dominio: hostDe(r.link) }))
+    };
+}
+
+/** Search Console: filas { keys:[consulta], clicks, impressions, position } → resumen para mostrar y decidir. */
+export function resumenGsc(filas, meta = 10) {
+    const f = (Array.isArray(filas) ? filas : []).map(r => ({
+        consulta: String(r.keys?.[0] || ""), clics: Math.round(r.clicks || 0), impresiones: Math.round(r.impressions || 0), posicion: Math.round((r.position || 0) * 10) / 10
+    })).filter(r => r.consulta);
+    const consultas = [...f].sort((a, b) => b.impresiones - a.impresiones).slice(0, 15);
+    // «Casi arriba»: ya sale en Google, pero fuera de la meta; un empujón basta.
+    const oportunidades = f.filter(r => r.posicion > meta && r.posicion <= 30 && r.impresiones >= 3).sort((a, b) => b.impresiones - a.impresiones).slice(0, 8);
+    const imp = f.reduce((s, r) => s + r.impresiones, 0);
+    const media = imp ? Math.round(f.reduce((s, r) => s + r.posicion * r.impresiones, 0) / imp * 10) / 10 : null;
+    return { consultas, oportunidades, impresiones: imp, clics: f.reduce((s, r) => s + r.clics, 0), posicionMedia: media };
+}
+
+/** ¿Toca revisar? (por tiempo o porque lo pidieron). */
+export function tocaRevisar(st, cfg, ahora = new Date()) {
+    if (st?.ronda) return true;
+    if (st?.solicitud) return true;
+    if (!st?.ultima) return true;
+    return ahora - new Date(st.ultima) >= cfg.cadaHoras * 3600 * 1000;
+}
+
+/** Palabras que merecen una tarea para Sara: fuera de la meta, sin tarea reciente; las más cercanas primero. */
+export function palabrasParaTarea(resultados, tareas, cfg, ahora = new Date()) {
+    return resultados
+        .filter(r => !r.error && (r.posicion == null || r.posicion > cfg.meta))
+        .filter(r => {
+            const t = tareas?.[slugPalabra(r.palabra)];
+            return !t || ahora - new Date(t) >= cfg.esperaDias * 86400000;
+        })
+        .sort((a, b) => (a.posicion ?? 999) - (b.posicion ?? 999))
+        .slice(0, cfg.maxTareas);
+}
+
+export function pedidoParaSara(r, cfg) {
+    const donde = r.posicion ? `en el puesto ${r.posicion} de Google` : "fuera de los primeros 100 resultados de Google";
+    const arriba = (r.arriba || []).map((a, i) => `${i + 1}) ${a.titulo} (${a.dominio})`).join("; ");
+    return `Posicionamiento: cuando alguien busca «${r.palabra}», la página sale ${donde}. La meta es estar entre los ${cfg.meta} primeros. `
+        + `Propón cambios concretos en la página (título, descripción, encabezados, texto o una página de servicio) para esa búsqueda, sin copiar a nadie.`
+        + (arriba ? ` Hoy salen arriba: ${arriba}.` : "");
+}
+
+/* ============================================
+   Fuentes de datos
+   ============================================ */
+async function buscarSerper(env, palabra, cfg) {
+    const r = await fetch("https://google.serper.dev/search", {
+        method: "POST",
+        headers: { "X-API-KEY": env.SERPER_API_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ q: palabra, gl: cfg.pais, hl: cfg.idioma, num: 100 })
+    });
+    if (!r.ok) throw Object.assign(new Error(`Serper respondió ${r.status}`), { fatal: [401, 402, 403, 429].includes(r.status) });
+    return posicionEnBusqueda(await r.json(), cfg.sitio);
+}
+
+async function consultarGsc(env, cfg) {
+    const token = await tokenGoogle(env, SCOPE_GSC);
+    const fin = new Date(Date.now() - 2 * 86400000), ini = new Date(fin - 27 * 86400000);
+    const d = (x) => x.toISOString().slice(0, 10);
+    const sitios = cfg.sitioGsc ? [cfg.sitioGsc] : [`https://${cfg.sitio}/`, `sc-domain:${cfg.sitio}`];
+    let ultimo = "";
+    for (const s of sitios) {
+        const r = await fetch(`https://searchconsole.googleapis.com/webmasters/v3/sites/${encodeURIComponent(s)}/searchAnalytics/query`, {
+            method: "POST",
+            headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+            body: JSON.stringify({ startDate: d(ini), endDate: d(fin), dimensions: ["query"], rowLimit: 100 })
+        });
+        if (r.ok) return { sitio: s, ...resumenGsc((await r.json()).rows, cfg.meta) };
+        ultimo = r.status === 403 || r.status === 404
+            ? "Search Console no deja ver este sitio: agrega la cuenta de servicio de Firebase como usuario en Search Console (o verifica el sitio)."
+            : `Search Console respondió ${r.status}`;
+    }
+    return { error: ultimo };
+}
+
+async function estadoAgente(fs, estado, burbuja) {
+    const a = await fs.get(`Agentes/${ID_AGENTE_POS}`).catch(() => null);
+    if (!a) return;   // si no existe el agente no se crea un documento a medias
+    await fs.set(`Agentes/${ID_AGENTE_POS}`, { estado, burbuja, actualizadoEn: new Date() }).catch(() => {});
+}
+
+/** Botón «Revisar ahora»: se atiende en el próximo turno del cron (el navegador no espera). */
+export async function solicitarPosicion(env, quien = "", fs = firestore(env)) {
+    await fs.set("Oficina/posicion", { solicitud: { en: new Date().toISOString(), por: quien } });
+    return { encolado: true, mensaje: "Listo: Nico revisa las posiciones en los próximos minutos." };
+}
+
+/**
+ * Un turno del agente: avanza la ronda de búsquedas y, al terminar, guarda el resultado y le pasa tareas a Sara.
+ * "fuentes" permite probarlo sin red.
+ */
+export async function revisarPosicion(env, fs = firestore(env), { ahora = new Date(), fuentes = {} } = {}) {
+    const config = (await fs.get("Oficina/config")) || {};
+    const cfg = reglaPos(config);
+    if (!cfg.activo) return null;
+    const st = (await fs.get("Oficina/posicion")) || {};
+    if (!tocaRevisar(st, cfg, ahora)) return null;
+
+    const buscar = fuentes.buscar || ((p) => buscarSerper(env, p, cfg));
+    const gsc = fuentes.gsc || (() => consultarGsc(env, cfg));
+    const hayBusqueda = !!(fuentes.buscar || env.SERPER_API_KEY);
+    const ronda = st.ronda || { inicio: ahora.toISOString(), hechos: {} };
+    await estadoAgente(fs, "trabajando", "Revisando en qué puesto sale la página…");
+
+    let fatal = "";
+    if (hayBusqueda) {
+        const faltan = cfg.palabras.filter(p => !ronda.hechos[p]);
+        for (const p of faltan.slice(0, POR_TURNO)) {
+            try { ronda.hechos[p] = { palabra: p, ...(await buscar(p)) }; }
+            catch (err) {
+                ronda.hechos[p] = { palabra: p, error: err.message };
+                if (err.fatal) { fatal = err.message + " (revisa la clave SERPER_API_KEY o la cuota)."; break; }
+            }
+        }
+        if (!fatal && cfg.palabras.some(p => !ronda.hechos[p])) {
+            await fs.set("Oficina/posicion", { ronda, solicitud: null });
+            return { avance: Object.keys(ronda.hechos).length, total: cfg.palabras.length };
+        }
+    }
+
+    // Ronda completa: Search Console, comparación con la vez anterior y tareas para Sara.
+    const previos = new Map((st.resultados || []).map(r => [r.palabra, r.posicion ?? null]));
+    const resultados = cfg.palabras.map(p => ronda.hechos[p]).filter(Boolean)
+        .map(r => ({ ...r, anterior: previos.has(r.palabra) ? previos.get(r.palabra) : undefined }));
+    const g = await gsc().catch(err => ({ error: err.message }));
+
+    const dentro = resultados.filter(r => r.posicion && r.posicion <= cfg.meta).length;
+    const tareas = { ...(st.tareas || {}) };
+    const creadas = [];
+    if (cfg.crearTareas && cfg.maxTareas > 0 && !fatal) {
+        const crear = fuentes.pedirCambio || pedirCambio;
+        for (const r of palabrasParaTarea(resultados, tareas, cfg, ahora)) {
+            const res = await crear(env, { destino: "web", origen: "posicionamiento", firma: "pos-" + slugPalabra(r.palabra), pedido: pedidoParaSara(r, cfg),
+                contexto: JSON.stringify({ palabra: r.palabra, posicion: r.posicion, arriba: r.arriba }).slice(0, 1500) }, fs).catch(err => ({ omitido: err.message }));
+            if (res?.id && !res.omitido) { tareas[slugPalabra(r.palabra)] = ahora.toISOString(); creadas.push(r.palabra); }
+        }
+    }
+
+    const resumen = hayBusqueda ? `${dentro} de ${resultados.length} palabras están entre los ${cfg.meta} primeros` : "Sin clave de búsqueda: solo Search Console";
+    const historial = [...(st.historial || []), { fecha: ahora.toISOString(), dentro, total: resultados.length, posicionMedia: g.posicionMedia ?? null, clics: g.clics ?? null }].slice(-MAX_HISTORIAL);
+    await fs.set("Oficina/posicion", {
+        ultima: ahora.toISOString(), ronda: null, solicitud: null, resultados, gsc: g, tareas, historial,
+        error: fatal || (hayBusqueda ? "" : "Falta el secreto SERPER_API_KEY en el worker: sin él no se puede buscar por palabra clave."),
+        resumen, tareasCreadas: creadas
+    });
+    await estadoAgente(fs, "libre", creadas.length ? `Le pasé ${creadas.length} tarea${creadas.length > 1 ? "s" : ""} a Sara` : resumen);
+    return { terminada: true, dentro, total: resultados.length, creadas, error: fatal || g.error || "" };
+}

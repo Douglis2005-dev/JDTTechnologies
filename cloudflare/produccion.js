@@ -24,6 +24,7 @@ import { firestore } from "./firestore.js";
 import { memoria, cadenaOrdenada, registrarLeccion, anotar } from "./desempeno.js";
 import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias, revisarPruebasWeb } from "./desarrollo.js";
 import { atenderPedidos } from "./conversaciones.js";
+import { revisarPosicion } from "./posicionamiento.js";
 import { avisar } from "./avisos.js";
 import { normalizarInforme, textoInforme } from "./informe.mjs";
 import { reglaVariedad, elegirConcepto, conceptoPorId, directivaConcepto, revisarVariedad, huella } from "./variedad.mjs";
@@ -782,6 +783,8 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         const etapaCorrio = resumen.etapa && !resumen.etapa.nada && !resumen.etapa.ocupado && !resumen.etapa.error;
         const ocupado = etapaCorrio || (resumen.produccion && !resumen.produccion.error) || resumen.horario?.resultado;
         if (!ocupado) {
+            // Nico (posicionamiento): cada 5 minutos mira si toca revisar o hay una ronda a medias.
+            if (ahora.getUTCMinutes() % 5 === 2) resumen.posicion = await revisarPosicion(env, fs).catch(err => ({ error: err.message }));
             resumen.tendencias = await revisarTendencias(env, fs).catch(err => ({ error: err.message }));
             resumen.desarrollo = await avanzarDesarrollo(env, fs).catch(err => ({ error: err.message }));
         }

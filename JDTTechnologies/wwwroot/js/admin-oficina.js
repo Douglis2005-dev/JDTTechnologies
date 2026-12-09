@@ -29,6 +29,7 @@ import { iniciarBandeja, resumenBandeja, api, lineasCambios, pasaFiltroTarea } f
 import { iniciarGrupos } from "./admin-oficina-grupos.js";
 import { iniciarAvisos } from "./admin-oficina-avisos.js";
 import { iniciarRepos } from "./admin-oficina-repos.js";
+import { iniciarPosicion } from "./admin-oficina-posicion.js";
 import { REGLAS_OFICINA, REGLAS_DESARROLLADOR, HORARIO_BASE, AREAS_BASE } from "./admin-oficina-textos.js";
 
 const COL_AGENTES = "Agentes";
@@ -69,6 +70,10 @@ const CADENAS = {
 const AGENTE_SEO = { id: "seo", nombre: "Sara", rol: "Especialista SEO", area: "it", color: "#22d3ee", piel: 3, modelos: CADENAS.seo,
     cuando: "posicionamiento en Google de la página de JDT: títulos, descripciones, textos, páginas de servicios, sitemap",
     prompt: "Eres la especialista SEO del área de IT de JDT TECHNOLOGICS. Tu meta es que la página aparezca lo más arriba posible en Google cuando un negocio de Bogotá o Colombia busca software a medida, desarrollo web, apps móviles o automatizaciones. Hablas claro y sin tecnicismos innecesarios, y propones mejoras concretas." };
+
+const AGENTE_POS = { id: "posicionamiento", nombre: "Nico", rol: "Posicionamiento web (SEO)", area: "it", color: "#4ade80", piel: 1, modelos: CADENAS.seo,
+    cuando: "revisar en qué puesto de Google sale la página y avisar a Sara de lo que hay que mejorar",
+    prompt: "Eres el analista de posicionamiento del área de IT de JDT TECHNOLOGICS. Cada cierto tiempo revisas en qué puesto de Google sale la página para las palabras clave del negocio y, si no está entre los primeros, le pasas a Sara una tarea clara. Trabajas en pareja con ella: tú mides, ella propone los cambios. Hablas claro y con números." };
 
 const EQUIPO_BASE = [
     { id: "jefe", nombre: "Dana", rol: "Jefa de proyecto", esJefe: true, color: "#FACC15", piel: 1,
@@ -136,7 +141,7 @@ async function cargarConfig(ctx) {
         const snap = await ctx.withTimeout(getDoc(doc(ctx.db, ...DOC_CONFIG)));
         if (snap.exists()) {
             const d = snap.data();
-            ctx.config = { endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE, produccion: d.produccion || {}, reglas: d.reglas || {}, flujo: d.flujo || null, areas: Array.isArray(d.areas) && d.areas.length ? d.areas : null, seoCreado: !!d.seoCreado,
+            ctx.config = { ...d, endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE, produccion: d.produccion || {}, reglas: d.reglas || {}, flujo: d.flujo || null, areas: Array.isArray(d.areas) && d.areas.length ? d.areas : null, seoCreado: !!d.seoCreado,
                 repositorios: Array.isArray(d.repositorios) ? d.repositorios : [], desarrollo: d.desarrollo || {} };
         }
     } catch (err) {
@@ -174,6 +179,7 @@ function escucharAgentes(ctx) {
                 : "Aún no hay agentes configurados.");
         } else ctx.setMsg(msg, "");
         asegurarSeo(ctx);
+        asegurarPos(ctx);
         refrescar(ctx);
     }, (err) => {
         // Sin permisos de lectura (reglas de Firestore sin configurar): oficina local de prueba.
@@ -198,6 +204,20 @@ async function asegurarSeo(ctx) {
         ctx.config.seoCreado = true;
     } catch (err) { console.warn("[oficina] agente SEO:", err.code || err.message); }
     finally { ctx._creandoSeo = false; }
+}
+
+/** Igual que Sara: Nico se crea una sola vez (si el dueño lo borra, no vuelve). */
+async function asegurarPos(ctx) {
+    if (ctx.local || !ctx.canEdit || ctx.config.posCreado || ctx._creandoPos || !ctx.agentes.length) return;
+    if (ctx.agentes.some(a => a.id === AGENTE_POS.id)) { ctx.config.posCreado = true; return; }
+    ctx._creandoPos = true;
+    try {
+        const { id, ...datos } = AGENTE_POS;
+        await guardarAgente(ctx, id, { ...datos, orden: ctx.agentes.length, activo: true, estado: "libre", burbuja: "" });
+        await setDoc(doc(ctx.db, ...DOC_CONFIG), { posCreado: true }, { merge: true });
+        ctx.config.posCreado = true;
+    } catch (err) { console.warn("[oficina] agente posicionamiento:", err.code || err.message); }
+    finally { ctx._creandoPos = false; }
 }
 
 async function guardarAgente(ctx, id, datos) {
@@ -1198,6 +1218,7 @@ function wireUI(ctx) {
     $("ofarCerrar").addEventListener("click", () => $("oficinaAreasDialog").close());
     $("ofarCancelar").addEventListener("click", () => $("oficinaAreasDialog").close());
     iniciarRepos(ctx, (config) => guardarConfig(ctx, config));
+    iniciarPosicion(ctx, (config) => guardarConfig(ctx, config), async () => (await getDoc(doc(ctx.db, "Oficina", "posicion"))).data() || {});
 
     const dlgA = $("oficinaAgenteDialog");
     $("ofaForm").addEventListener("submit", (e) => { e.preventDefault(); guardarEditor(ctx); });

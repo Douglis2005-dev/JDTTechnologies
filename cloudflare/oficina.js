@@ -25,6 +25,7 @@ import { firestore } from "./firestore.js";
 import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope } from "./cuotas.js";
 import { liberarPedido, crearPedido, avanzarPedido } from "./conversaciones.js";
 import { avisar } from "./avisos.js";
+import { solicitarPosicion } from "./posicionamiento.js";
 
 const PROVEEDORES = {
     openrouter: { clave: "OPENROUTER_API_KEY", tipo: "openai", url: "https://openrouter.ai/api/v1/chat/completions" },
@@ -61,6 +62,7 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
 
             const usuario = await verificarFirebase(request, env);
 
+            if (ruta === "/posicion/revisar" && request.method === "POST") return responder(await solicitarPosicion(env, usuario.email));
             if (ruta === "/producir" && request.method === "POST") {
                 // No se produce aquí: el navegador no espera. El turno de cada 5 min la atiende (worker.js).
                 return responder(await solicitarProduccion(env, usuario.email));
