@@ -25,6 +25,7 @@ import { memoria, cadenaOrdenada, registrarLeccion, anotar } from "./desempeno.j
 import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias, revisarPruebasWeb } from "./desarrollo.js";
 import { atenderPedidos } from "./conversaciones.js";
 import { avisar } from "./avisos.js";
+import { normalizarInforme, textoInforme } from "./informe.mjs";
 import { reglaVariedad, elegirConcepto, conceptoPorId, directivaConcepto, revisarVariedad, huella } from "./variedad.mjs";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
@@ -566,7 +567,8 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
                 base: resultado.base, commit,
                 video: raw(resultado.video), banner: raw(resultado.banner), guion: raw(resultado.guion),
                 voz: resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local",
-                duracion: resultado.duracion_s || null, estiloBanner: resultado.estilo_banner || ""
+                duracion: resultado.duracion_s || null, estiloBanner: resultado.estilo_banner || "",
+                informe: normalizarInforme(resultado.informe, raw)
             },
             listaEn: new Date()
         });
@@ -868,7 +870,7 @@ const GITHUB = (rol, paso) => ({ rol, agente: "GitHub", paso });
 function resumenPieza(p) {
     const escenas = (p.guion?.escenas || []).map((e, i) => `${i + 1}. ${e.tipo}${e.look ? " · " + e.look : ""}${e.transicion ? " · transición " + e.transicion : ""}${e.fx ? " · fx " + [].concat(e.fx).join("/") : ""}`).join("\n");
     return recortar([`Propuesta «${p.tema?.titulo || "sin tema"}» (${p.tipo || "?"})`, escenas && `Escenas del Reel:\n${escenas}`,
-        p.banner && `Banner: ${JSON.stringify(p.banner)}`, p.previa?.estiloBanner && `Estilo de banner usado: ${p.previa.estiloBanner}`].filter(Boolean).join("\n"), 3500);
+        p.banner && `Banner: ${JSON.stringify(p.banner)}`, p.previa?.estiloBanner && `Estilo de banner usado: ${p.previa.estiloBanner}`, textoInforme(p.previa?.informe)].filter(Boolean).join("\n"), 5200);
 }
 async function reparar(env, fs, p, errores) {
     const equipo = await cargarEquipo(fs);

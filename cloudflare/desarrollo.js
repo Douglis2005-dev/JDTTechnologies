@@ -19,6 +19,7 @@
  * Firestore: los cambios viven en Propuestas/{id} con clase "cambio" y estados "cambio_*" (así usan las
  * mismas reglas de lectura que la bandeja). Oficina/desarrollo guarda el turno en curso.
  */
+import { normalizarInforme, tieneGraves } from "./informe.mjs";
 import { chatConCadena } from "./oficina.js";
 import { registrarLeccion, memoria, lineaDeError, anotar, cadenaOrdenada, puestoDe } from "./desempeno.js";
 import { firestore } from "./firestore.js";
@@ -325,6 +326,13 @@ export async function cambioProbado(env, { id, ok, salida = "", diff = "", rama 
     if (ok && !muestra?.resultado && muestraError && tocaMuestra && destinoDe(c).id === "contenido" && /Traceback|Error\b/.test(String(muestraError))) {
         ok = false;
         salida = `Las pruebas pasaron, pero la muestra con el código nuevo falló (el script real se cae):\n${String(muestraError).slice(-2500)}`;
+    }
+    // El informe de inspección mide la muestra ya renderizada: si hay un fallo objetivo (sin audio, voz cortada, voz que no
+    // dice el guion) el cambio vuelve al desarrollador con las medidas, igual que si hubieran fallado las pruebas.
+    const informe = normalizarInforme(muestra?.resultado?.informe);
+    if (ok && tocaMuestra && tieneGraves(informe) && (await fs.get("Oficina/config").catch(() => null))?.desarrollo?.informeBloquea !== false) {
+        ok = false;
+        salida = `Las pruebas pasaron, pero la muestra generada con el código nuevo tiene fallos medidos:\n${informe.graves.map(g => "- " + g).join("\n")}\n\n${informe.resumen}`;
     }
     const prueba = { ok: !!ok, salida: String(salida).slice(-6000), diff: String(diff).slice(0, 30000), ejecucion };
     await anotarPrueba(fs, c, ok, salida).catch(() => {});
@@ -1080,7 +1088,8 @@ export function urlsMuestra(id, resultado = {}, commit = "", carpeta = "cambio-"
     const raw = (rel) => RUTA_MEDIO.test(String(rel || "")) ? `https://raw.githubusercontent.com/${REPO}/oficina-previas/previas/${carpeta}/${rel}` : "";
     const voz = resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local";
     return { video: raw(resultado.video), banner: raw(resultado.banner), audio: raw(resultado.audio), voz, duracion: Number(resultado.duracion_s) || null,
-        estiloBanner: String(resultado.estilo_banner || "").slice(0, 40), commit: String(commit).slice(0, 40) };
+        estiloBanner: String(resultado.estilo_banner || "").slice(0, 40), commit: String(commit).slice(0, 40),
+        informe: normalizarInforme(resultado.informe, raw) };
 }
 
 async function despachar(env, evento, cambio, muestra = null) {

@@ -413,6 +413,30 @@ function pintarCambios(ctx) {
 }
 
 /** Video y banner generados (vista previa de una propuesta o muestra de un cambio de código). */
+/** Lo mismo que ven y oyen los agentes: medidas de la voz, escenas y alertas, más la hoja de contacto del Reel. */
+function nodoInforme(inf) {
+    const d = document.createElement("details");
+    d.className = "of-informe";
+    const graves = inf.graves?.length || 0, avisos = inf.avisos?.length || 0;
+    const s = document.createElement("summary");
+    s.textContent = "Informe de inspección · " + (graves ? `${graves} fallo${graves > 1 ? "s" : ""} grave${graves > 1 ? "s" : ""}` : avisos ? `${avisos} aviso${avisos > 1 ? "s" : ""}` : "sin alertas");
+    if (graves) s.classList.add("of-informe-grave"); else if (avisos) s.classList.add("of-informe-aviso");
+    d.appendChild(s);
+    d.appendChild(el("p", "of-informe-nota", "Es el mismo informe que reciben Tomás, Sofi y el desarrollador para corregir lo que no pueden ver ni oír."));
+    for (const g of inf.graves || []) d.appendChild(el("p", "of-informe-item of-informe-grave", "⛔ " + g));
+    for (const a of inf.avisos || []) d.appendChild(el("p", "of-informe-item of-informe-aviso", "⚠ " + a));
+    const pre = document.createElement("pre");
+    pre.className = "of-informe-texto";
+    pre.textContent = inf.resumen || "";
+    d.appendChild(pre);
+    if (inf.hoja) {
+        const img = document.createElement("img");
+        img.src = inf.hoja; img.alt = "Hoja de contacto: dos cuadros por escena"; img.loading = "lazy"; img.className = "of-informe-hoja";
+        d.appendChild(img);
+    }
+    return d;
+}
+
 function nodoMuestra(m, titulo = "") {
     const caja = el("div", "of-muestra-caja");
     if (titulo) caja.appendChild(el("p", "of-muestra-titulo", titulo));
@@ -440,6 +464,7 @@ function nodoMuestra(m, titulo = "") {
         audio.addEventListener("error", () => figA.appendChild(enlace("Abrir el audio en otra pestaña", m.audio)));
         caja.appendChild(figA);
     }
+    if (m.informe?.resumen) caja.appendChild(nodoInforme(m.informe));
     return caja;
 }
 

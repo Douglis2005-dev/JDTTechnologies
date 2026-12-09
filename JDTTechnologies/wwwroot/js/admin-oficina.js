@@ -874,6 +874,7 @@ function abrirHorario(ctx) {
     $("ofhNota").value = h.notaMinima ?? HORARIO_BASE.notaMinima;
     $("ofhVueltas").value = h.maxVueltasNota ?? HORARIO_BASE.maxVueltasNota;
     $("ofhVueltasDev").value = ctx.config?.desarrollo?.maxVueltas ?? 0;
+    $("ofhInformeBloquea").checked = ctx.config?.desarrollo?.informeBloquea !== false;
     const vz = ctx.config?.produccion?.variedad || {};
     $("ofhVarActiva").checked = vz.activa !== false;
     $("ofhVarEvitar").value = vz.evitarUltimos ?? 8;
@@ -932,7 +933,7 @@ async function guardarHorario(ctx) {
     }
     try {
         const maxVueltas = Math.max(0, Math.min(40, Math.floor(Number($("ofhVueltasDev").value)) || 0));
-        await guardarConfig(ctx, { ...ctx.config, produccion, desarrollo: { ...(ctx.config?.desarrollo || {}), maxVueltas } });
+        await guardarConfig(ctx, { ...ctx.config, produccion, desarrollo: { ...(ctx.config?.desarrollo || {}), maxVueltas, informeBloquea: $("ofhInformeBloquea").checked } });
         pintarResumenHorario(ctx);
         $("oficinaHorarioDialog").close();
     } catch (err) { ctx.setMsg($("ofhMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
