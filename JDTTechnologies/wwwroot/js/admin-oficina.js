@@ -136,7 +136,8 @@ async function cargarConfig(ctx) {
         const snap = await ctx.withTimeout(getDoc(doc(ctx.db, ...DOC_CONFIG)));
         if (snap.exists()) {
             const d = snap.data();
-            ctx.config = { endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE, produccion: d.produccion || {}, reglas: d.reglas || {}, flujo: d.flujo || null, areas: Array.isArray(d.areas) && d.areas.length ? d.areas : null, seoCreado: !!d.seoCreado };
+            ctx.config = { endpoint: d.endpoint || ENDPOINT_BASE, modelos: d.modelos?.length ? d.modelos : MODELOS_BASE, produccion: d.produccion || {}, reglas: d.reglas || {}, flujo: d.flujo || null, areas: Array.isArray(d.areas) && d.areas.length ? d.areas : null, seoCreado: !!d.seoCreado,
+                repositorios: Array.isArray(d.repositorios) ? d.repositorios : [], desarrollo: d.desarrollo || {} };
         }
     } catch (err) {
         console.warn("[oficina] config:", err.code || err.message);
