@@ -42,7 +42,7 @@ export function iniciarPosicion(ctx, guardarConfig, leerEstado) {
         const ul = el("ul", "of-pos-lista");
         for (const r of st.resultados || []) {
             const li = el("li", "of-pos-fila");
-            const pos = r.error ? "error" : r.posicion ? "#" + r.posicion : "fuera del top 100";
+            const pos = r.error ? "error" : r.posicion ? "#" + r.posicion : r.fuente === "gsc" ? "sin impresiones" : "fuera del top 100";
             const flecha = r.anterior == null || !r.posicion ? "" : r.posicion < r.anterior ? ` ▲${r.anterior - r.posicion}` : r.posicion > r.anterior ? ` ▼${r.posicion - r.anterior}` : " =";
             li.appendChild(el("span", "of-pos-palabra", r.palabra));
             const b = el("b", r.posicion && r.posicion <= meta ? "of-pos-ok" : "of-pos-mal", pos + flecha);

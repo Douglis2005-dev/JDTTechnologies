@@ -98,6 +98,21 @@ export function resumenGsc(filas, meta = 10) {
     return { consultas, oportunidades, impresiones: imp, clics: f.reduce((s, r) => s + r.clics, 0), posicionMedia: media };
 }
 
+/**
+ * Sin clave de búsqueda, Search Console es la fuente: cada palabra clave toma la posición que Google reporta para esa consulta;
+ * si no hay filas, la página todavía no aparece (sin impresiones). Las consultas «casi arriba» (puestos 11–30) se suman solas.
+ * Si Search Console falló no se inventa nada.
+ */
+export function resultadosDeGsc(cfg, g) {
+    if (!g || g.error) return [];
+    const pos = new Map((g.consultas || []).concat(g.oportunidades || []).map(r => [slugPalabra(r.consulta), r.posicion]));
+    const fila = (palabra) => { const x = pos.get(slugPalabra(palabra)); return { palabra, posicion: x ? Math.max(1, Math.round(x)) : null, fuente: "gsc", arriba: [] }; };
+    const propias = cfg.palabras.map(fila);
+    const ya = new Set(propias.map(r => slugPalabra(r.palabra)));
+    const extra = (g.oportunidades || []).filter(r => !ya.has(slugPalabra(r.consulta))).slice(0, 5).map(r => fila(r.consulta));
+    return [...propias, ...extra];
+}
+
 /** ¿Toca revisar? (por tiempo o porque lo pidieron). */
 export function tocaRevisar(st, cfg, ahora = new Date()) {
     if (st?.ronda) return true;
@@ -119,7 +134,8 @@ export function palabrasParaTarea(resultados, tareas, cfg, ahora = new Date()) {
 }
 
 export function pedidoParaSara(r, cfg) {
-    const donde = r.posicion ? `en el puesto ${r.posicion} de Google` : "fuera de los primeros 100 resultados de Google";
+    const donde = r.posicion ? `en el puesto ${r.posicion} de Google`
+        : r.fuente === "gsc" ? "sin aparecer todavía en Google (Search Console no registra impresiones para esa búsqueda)" : "fuera de los primeros 100 resultados de Google";
     const arriba = (r.arriba || []).map((a, i) => `${i + 1}) ${a.titulo} (${a.dominio})`).join("; ");
     return `Posicionamiento: cuando alguien busca «${r.palabra}», la página sale ${donde}. La meta es estar entre los ${cfg.meta} primeros. `
         + `Propón cambios concretos en la página (título, descripción, encabezados, texto o una página de servicio) para esa búsqueda, sin copiar a nadie.`
@@ -226,36 +242,37 @@ export async function revisarPosicion(env, fs = firestore(env), { ahora = new Da
 
     // Ronda completa: Search Console, comparación con la vez anterior y tareas para Sara.
     const previos = new Map((st.resultados || []).map(r => [r.palabra, r.posicion ?? null]));
-    const resultados = cfg.palabras.map(p => ronda.hechos[p]).filter(Boolean)
-        .map(r => ({ ...r, anterior: previos.has(r.palabra) ? previos.get(r.palabra) : undefined }));
     const g = await gsc().catch(err => ({ error: err.message }));
+    const base = hayBusqueda ? cfg.palabras.map(p => ronda.hechos[p]).filter(Boolean) : resultadosDeGsc(cfg, g);
+    const resultados = base.map(r => ({ ...r, anterior: previos.has(r.palabra) ? previos.get(r.palabra) : undefined }));
 
     const dentro = resultados.filter(r => r.posicion && r.posicion <= cfg.meta).length;
     const tareas = { ...(st.tareas || {}) };
-    const creadas = [];
+    const creadas = [], rechazos = [];
     if (cfg.crearTareas && cfg.maxTareas > 0 && !fatal) {
         const crear = fuentes.pedirCambio || pedirCambio;
         for (const r of palabrasParaTarea(resultados, tareas, cfg, ahora)) {
             const res = await crear(env, { destino: "web", origen: "posicionamiento", firma: "pos-" + slugPalabra(r.palabra), pedido: pedidoParaSara(r, cfg),
                 contexto: JSON.stringify({ palabra: r.palabra, posicion: r.posicion, arriba: r.arriba }).slice(0, 1500) }, fs).catch(err => ({ omitido: err.message }));
             if (res?.id && !res.omitido) { tareas[slugPalabra(r.palabra)] = ahora.toISOString(); creadas.push(r.palabra); }
+            else rechazos.push(`${r.palabra}: ${res?.omitido || "no se pudo crear"}`);
         }
     }
 
-    const resumen = hayBusqueda ? `${dentro} de ${resultados.length} palabras están entre los ${cfg.meta} primeros` : "Sin clave de búsqueda: solo Search Console";
+    const resumen = hayBusqueda || !g.error ? `${dentro} de ${resultados.length} palabras están entre los ${cfg.meta} primeros${hayBusqueda ? "" : " (según Search Console)"}` : "Sin clave de búsqueda y Search Console no respondió";
     const historial = [...(st.historial || []), { fecha: ahora.toISOString(), dentro, total: resultados.length, posicionMedia: g.posicionMedia ?? null, clics: g.clics ?? null }].slice(-MAX_HISTORIAL);
     await fs.set("Oficina/posicion", {
         ultima: ahora.toISOString(), ronda: null, solicitud: null, resultados, gsc: g, tareas, historial,
-        error: fatal || (hayBusqueda ? "" : "Falta el secreto SERPER_API_KEY en el worker: sin él no se puede buscar por palabra clave."),
+        error: fatal || (hayBusqueda ? "" : "Sin SERPER_API_KEY se usa solo Search Console (no se mide el puesto exacto de palabras que aún no aparecen)."),
         resumen, tareasCreadas: creadas
     });
     const lineas = resultados.map(r => `• ${r.palabra}: ${r.error ? "error (" + r.error + ")" : r.posicion ? "puesto " + r.posicion : "fuera del top 100"}`).join("\n");
     const falla = fatal || (hayBusqueda ? "" : "Sin clave de búsqueda");
     await guardarTarea(fs, ronda.tareaId, {
         estado: fatal ? "error" : "terminada",
-        plan: planDe(hayBusqueda ? [fatal ? "error" : "hecho", fatal || `${resultados.length} palabras revisadas · ${dentro} dentro del top ${cfg.meta}\n${lineas}`] : ["omitido", "Falta el secreto SERPER_API_KEY"],
-            [g.error ? "error" : "hecho", g.error || `Posición media ${g.posicionMedia ?? "—"} · ${g.clics ?? 0} clics · ${g.impresiones ?? 0} impresiones (28 días)`],
-            [creadas.length ? "hecho" : "omitido", creadas.length ? "Tareas para Sara: " + creadas.join(", ") : (cfg.crearTareas ? "Nada que pasarle (todo en la meta o ya pedido hace poco)" : "Desactivado en la configuración")]),
+        plan: planDe(hayBusqueda ? [fatal ? "error" : "hecho", fatal || `${resultados.length} palabras revisadas · ${dentro} dentro del top ${cfg.meta}\n${lineas}`] : ["omitido", "Sin SERPER_API_KEY: las posiciones salen de Search Console"],
+            [g.error ? "error" : "hecho", g.error || `Posición media ${g.posicionMedia ?? "—"} · ${g.clics ?? 0} clics · ${g.impresiones ?? 0} impresiones (28 días)` + (hayBusqueda ? "" : `\n${lineas}`)],
+            [rechazos.length && !creadas.length ? "error" : creadas.length ? "hecho" : "omitido", (creadas.length ? "Tareas para Sara: " + creadas.join(", ") : "") + (rechazos.length ? (creadas.length ? "\n" : "") + "No se pudo: " + rechazos.join("; ") : "") || (cfg.crearTareas ? "Nada que pasarle (todo en la meta o ya pedido hace poco)" : "Desactivado en la configuración")]),
         resumen: `${resumen}.${creadas.length ? " Le pasé " + creadas.length + " tarea(s) a Sara." : ""}${g.error ? " Search Console: " + g.error : ""}${falla && !fatal ? " " + falla + "." : ""}`
     });
     await estadoAgente(fs, "libre", creadas.length ? `Le pasé ${creadas.length} tarea${creadas.length > 1 ? "s" : ""} a Sara` : resumen);
