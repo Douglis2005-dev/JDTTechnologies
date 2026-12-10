@@ -286,7 +286,7 @@ async function turnoPosicion(env, fs, { ahora = new Date(), fuentes = {} } = {})
         error: fatal || (hayBusqueda ? "" : "Sin SERPER_API_KEY se usa solo Search Console (no se mide el puesto exacto de palabras que aún no aparecen)."),
         resumen, tareasCreadas: creadas
     });
-    const lineas = resultados.map(r => `• ${r.palabra}: ${r.error ? "error (" + r.error + ")" : r.posicion ? "puesto " + r.posicion : "fuera del top 100"}`).join("\n");
+    const lineas = resultados.map(r => `• ${r.palabra}: ${r.error ? "error (" + r.error + ")" : r.posicion ? "puesto " + r.posicion : r.fuente === "gsc" ? "sin impresiones en Google" : "fuera del top 100"}`).join("\n");
     const falla = fatal || (hayBusqueda ? "" : "Sin clave de búsqueda");
     await guardarTarea(fs, ronda.tareaId, {
         estado: fatal ? "error" : "terminada",
