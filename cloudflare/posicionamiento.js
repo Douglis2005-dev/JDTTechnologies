@@ -168,6 +168,14 @@ async function estadoAgente(fs, estado, burbuja) {
     await fs.set(`Agentes/${ID_AGENTE_POS}`, { estado, burbuja, actualizadoEn: new Date() }).catch(() => {});
 }
 
+/* Cada revisión se ve en la oficina como una tarea (OficinaTareas) con sus pasos, igual que las de equipo. */
+const paso = (tarea, estado, resultado = "") => ({ agente: ID_AGENTE_POS, area: "it", tarea, estado, resultado, modelo: "" });
+const planDe = (b, g, c) => [paso("Buscar cada palabra clave en Google", ...b), paso("Consultar Search Console (datos reales de Google)", ...g), paso("Pasarle a Sara las palabras que no llegan a la meta", ...c)];
+async function guardarTarea(fs, id, datos) {
+    if (!id) return;
+    await fs.set(`OficinaTareas/${id}`, { ...datos, actualizadoEn: new Date() }).catch(() => {});
+}
+
 /** Botón «Revisar ahora»: se atiende en el próximo turno del cron (el navegador no espera). */
 export async function solicitarPosicion(env, quien = "", fs = firestore(env)) {
     await fs.set("Oficina/posicion", { solicitud: { en: new Date().toISOString(), por: quien } });
@@ -190,6 +198,14 @@ export async function revisarPosicion(env, fs = firestore(env), { ahora = new Da
     const hayBusqueda = !!(fuentes.buscar || env.SERPER_API_KEY);
     const ronda = st.ronda || { inicio: ahora.toISOString(), hechos: {} };
     await estadoAgente(fs, "trabajando", "Revisando en qué puesto sale la página…");
+    if (!ronda.tareaId) {
+        const manual = !!st.solicitud;
+        ronda.tareaId = await fs.add("OficinaTareas", {
+            objetivo: `Revisión de posicionamiento (${manual ? "pedida por " + (st.solicitud.por || "ti") : "automática"}): ${cfg.palabras.length} palabra${cfg.palabras.length === 1 ? "" : "s"} clave`,
+            estado: "en curso", areas: ["it"], creadoPor: manual ? (st.solicitud.por || "") : "automático", creadoEn: new Date(), actualizadoEn: new Date(),
+            plan: planDe(hayBusqueda ? ["trabajando"] : ["omitido", "Falta SERPER_API_KEY"], ["pendiente"], ["pendiente"])
+        }).catch(() => "");
+    }
 
     let fatal = "";
     if (hayBusqueda) {
@@ -203,6 +219,7 @@ export async function revisarPosicion(env, fs = firestore(env), { ahora = new Da
         }
         if (!fatal && cfg.palabras.some(p => !ronda.hechos[p])) {
             await fs.set("Oficina/posicion", { ronda, solicitud: null });
+            await guardarTarea(fs, ronda.tareaId, { plan: planDe(["trabajando", `${Object.keys(ronda.hechos).length} de ${cfg.palabras.length} palabras revisadas`], ["pendiente"], ["pendiente"]) });
             return { avance: Object.keys(ronda.hechos).length, total: cfg.palabras.length };
         }
     }
@@ -231,6 +248,15 @@ export async function revisarPosicion(env, fs = firestore(env), { ahora = new Da
         ultima: ahora.toISOString(), ronda: null, solicitud: null, resultados, gsc: g, tareas, historial,
         error: fatal || (hayBusqueda ? "" : "Falta el secreto SERPER_API_KEY en el worker: sin él no se puede buscar por palabra clave."),
         resumen, tareasCreadas: creadas
+    });
+    const lineas = resultados.map(r => `• ${r.palabra}: ${r.error ? "error (" + r.error + ")" : r.posicion ? "puesto " + r.posicion : "fuera del top 100"}`).join("\n");
+    const falla = fatal || (hayBusqueda ? "" : "Sin clave de búsqueda");
+    await guardarTarea(fs, ronda.tareaId, {
+        estado: fatal ? "error" : "terminada",
+        plan: planDe(hayBusqueda ? [fatal ? "error" : "hecho", fatal || `${resultados.length} palabras revisadas · ${dentro} dentro del top ${cfg.meta}\n${lineas}`] : ["omitido", "Falta el secreto SERPER_API_KEY"],
+            [g.error ? "error" : "hecho", g.error || `Posición media ${g.posicionMedia ?? "—"} · ${g.clics ?? 0} clics · ${g.impresiones ?? 0} impresiones (28 días)`],
+            [creadas.length ? "hecho" : "omitido", creadas.length ? "Tareas para Sara: " + creadas.join(", ") : (cfg.crearTareas ? "Nada que pasarle (todo en la meta o ya pedido hace poco)" : "Desactivado en la configuración")]),
+        resumen: `${resumen}.${creadas.length ? " Le pasé " + creadas.length + " tarea(s) a Sara." : ""}${g.error ? " Search Console: " + g.error : ""}${falla && !fatal ? " " + falla + "." : ""}`
     });
     await estadoAgente(fs, "libre", creadas.length ? `Le pasé ${creadas.length} tarea${creadas.length > 1 ? "s" : ""} a Sara` : resumen);
     return { terminada: true, dentro, total: resultados.length, creadas, error: fatal || g.error || "" };
