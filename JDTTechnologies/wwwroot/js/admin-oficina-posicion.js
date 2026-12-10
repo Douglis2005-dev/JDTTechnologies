@@ -78,7 +78,7 @@ export function iniciarPosicion(ctx, guardarConfig, leerEstado) {
     async function ahora() {
         if (!(await guardar())) return;
         $("ofpAhora").disabled = true;
-        try { const d = await api(ctx, "/posicion/revisar", {}); ctx.setMsg($("ofpMsg"), d.mensaje || "Listo."); }
+        try { const d = await api(ctx, "/posicion/revisar", {}); ctx.setMsg($("ofpMsg"), d.mensaje || "Listo.", d.error ? "error" : undefined); pintarResultados(await leerEstado().catch(() => null)); }
         catch (err) { ctx.setMsg($("ofpMsg"), err.message, "error"); }
         finally { $("ofpAhora").disabled = false; }
     }

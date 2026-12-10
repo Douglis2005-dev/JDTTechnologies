@@ -202,7 +202,27 @@ export async function solicitarPosicion(env, quien = "", fs = firestore(env)) {
  * Un turno del agente: avanza la ronda de búsquedas y, al terminar, guarda el resultado y le pasa tareas a Sara.
  * "fuentes" permite probarlo sin red.
  */
-export async function revisarPosicion(env, fs = firestore(env), { ahora = new Date(), fuentes = {} } = {}) {
+export async function revisarPosicion(env, fs = firestore(env), opciones = {}) {
+    try { return await turnoPosicion(env, fs, opciones); }
+    catch (err) {
+        // Un fallo no se pierde en los logs: queda escrito donde lo ves (panel Posicionamiento).
+        await fs.set("Oficina/posicion", { error: `Nico falló en su turno: ${err.message}`, solicitud: null }).catch(() => {});
+        await estadoAgente(fs, "libre", "Tuve un error en mi turno").catch(() => {});
+        return { error: err.message };
+    }
+}
+
+/** «Revisar ahora»: deja la petición y hace el primer turno en el momento (el cron sigue con lo que falte). */
+export async function revisarAhora(env, quien = "", fs = firestore(env)) {
+    await solicitarPosicion(env, quien, fs);
+    const r = await revisarPosicion(env, fs);
+    if (!r) return { mensaje: "Nico no tenía nada que revisar (está desactivado en la configuración)." };
+    if (r.error && !r.terminada) return { mensaje: `Nico falló: ${r.error}`, error: true };
+    if (r.avance) return { mensaje: `Nico va por la palabra ${r.avance} de ${r.total}; sigue en los próximos minutos.` };
+    return { mensaje: `Listo: ${r.dentro} de ${r.total} palabras están en la meta` + (r.creadas?.length ? ` y le pasó ${r.creadas.length} tarea(s) a Sara.` : ".") + (r.error ? " Aviso: " + r.error : "") };
+}
+
+async function turnoPosicion(env, fs, { ahora = new Date(), fuentes = {} } = {}) {
     const config = (await fs.get("Oficina/config")) || {};
     const cfg = reglaPos(config);
     if (!cfg.activo) return null;
