@@ -192,6 +192,25 @@ async function guardarTarea(fs, id, datos) {
     await fs.set(`OficinaTareas/${id}`, { ...datos, actualizadoEn: new Date() }).catch(() => {});
 }
 
+/** Lo que Nico le cuenta al grupo de IT (y a Sara) al terminar una revisión. */
+export function mensajeParaGrupo({ resultados, creadas, rechazos = [], g, cfg, hayBusqueda, fatal = "" }) {
+    const pos = (r) => r.posicion ? `puesto ${r.posicion}` : r.fuente === "gsc" ? "sin impresiones" : "fuera del top 100";
+    const dentro = resultados.filter(r => r.posicion && r.posicion <= cfg.meta).length;
+    const partes = [];
+    if (fatal) partes.push(`No pude buscar en Google: ${fatal}`);
+    else if (!resultados.length) partes.push("Revisé Search Console, pero no tengo palabras clave para medir todavía.");
+    else partes.push(`Revisé ${resultados.length} palabras clave${hayBusqueda ? "" : " con Search Console"}: ${dentro} están entre los ${cfg.meta} primeros.`);
+    if (g && !g.error) partes.push(`En Google, la página tiene ${g.impresiones ?? 0} impresiones y ${g.clics ?? 0} clics en 28 días.`);
+    else if (g?.error) partes.push(`Search Console no respondió: ${g.error}`);
+    const mejoras = resultados.filter(r => r.posicion && r.anterior && r.posicion !== r.anterior)
+        .map(r => `«${r.palabra}» pasó del #${r.anterior} al #${r.posicion} ${r.posicion < r.anterior ? "▲" : "▼"}`);
+    if (mejoras.length) partes.push("Cambios desde la última revisión: " + mejoras.join("; ") + ".");
+    if (creadas.length) partes.push(`Sara, te dejé ${creadas.length} tarea${creadas.length > 1 ? "s" : ""}: ` + creadas.map(n => { const r = resultados.find(x => x.palabra === n); return `«${n}» (${r ? pos(r) : "—"})`; }).join(", ") + ". Propón el cambio y yo vuelvo a medir en la próxima revisión.");
+    else if (rechazos.length) partes.push("No pude pasarle tareas a Sara: " + rechazos.join("; "));
+    else if (resultados.length && cfg.crearTareas) partes.push("Por ahora no hay nada nuevo para Sara (todo en la meta o ya pedido hace poco).");
+    return partes.join(" ");
+}
+
 /** Botón «Revisar ahora»: se atiende en el próximo turno del cron (el navegador no espera). */
 export async function solicitarPosicion(env, quien = "", fs = firestore(env)) {
     await fs.set("Oficina/posicion", { solicitud: { en: new Date().toISOString(), por: quien } });
@@ -295,6 +314,9 @@ async function turnoPosicion(env, fs, { ahora = new Date(), fuentes = {} } = {})
             [rechazos.length && !creadas.length ? "error" : creadas.length ? "hecho" : "omitido", (creadas.length ? "Tareas para Sara: " + creadas.join(", ") : "") + (rechazos.length ? (creadas.length ? "\n" : "") + "No se pudo: " + rechazos.join("; ") : "") || (cfg.crearTareas ? "Nada que pasarle (todo en la meta o ya pedido hace poco)" : "Desactivado en la configuración")]),
         resumen: `${resumen}.${creadas.length ? " Le pasé " + creadas.length + " tarea(s) a Sara." : ""}${g.error ? " Search Console: " + g.error : ""}${falla && !fatal ? " " + falla + "." : ""}`
     });
+    // Nico habla en el grupo de IT para que se vea su trabajo y lo que le pasa a Sara.
+    await fs.add("Agentes/grupo-area-it/mensajes", { de: "agente", agente: ID_AGENTE_POS, modelo: "", creadoEn: new Date(),
+        texto: mensajeParaGrupo({ resultados, creadas, rechazos, g, cfg, hayBusqueda, fatal }).slice(0, 1200) }).catch(() => {});
     await estadoAgente(fs, "libre", creadas.length ? `Le pasé ${creadas.length} tarea${creadas.length > 1 ? "s" : ""} a Sara` : resumen);
     return { terminada: true, dentro, total: resultados.length, creadas, error: fatal || g.error || "" };
 }
