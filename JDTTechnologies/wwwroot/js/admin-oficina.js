@@ -30,6 +30,7 @@ import { iniciarGrupos } from "./admin-oficina-grupos.js";
 import { iniciarAvisos } from "./admin-oficina-avisos.js";
 import { iniciarRepos } from "./admin-oficina-repos.js";
 import { iniciarPosicion } from "./admin-oficina-posicion.js";
+import { iniciarModelos } from "./admin-oficina-modelos.js";
 import { REGLAS_OFICINA, REGLAS_DESARROLLADOR, HORARIO_BASE, AREAS_BASE } from "./admin-oficina-textos.js";
 
 const COL_AGENTES = "Agentes";
@@ -1127,6 +1128,7 @@ function abrirConfig(ctx) {
     const $ = ctx.$;
     $("ofcEndpoint").value = ctx.config.endpoint || "";
     $("ofcModelos").value = ctx.config.modelos.map(m => `${m.id} | ${m.nombre} | ${m.limiteDia || 0}`).join("\n");
+    ctx.modelosUI?.pintarAhorro(ctx.config.ahorro);
     ctx.setMsg($("ofcMsg"), "");
     $("oficinaConfigDialog").showModal();
 }
@@ -1140,7 +1142,7 @@ async function guardarConfigUI(ctx) {
         .map(([id, nombre, lim]) => ({ id, nombre: nombre || id, limiteDia: Math.max(0, parseInt(lim, 10) || 0) }));
     if (!modelos.length) { ctx.setMsg($("ofcMsg"), "Agrega al menos un modelo con el formato proveedor:modelo | nombre | límite diario.", "error"); return; }
     try {
-        await guardarConfig(ctx, { ...ctx.config, endpoint: endpoint || ENDPOINT_BASE, modelos });
+        await guardarConfig(ctx, { ...ctx.config, endpoint: endpoint || ENDPOINT_BASE, modelos, ahorro: ctx.modelosUI?.leerAhorro() || ctx.config.ahorro });
         $("oficinaConfigDialog").close();
         comprobarEnrutador(ctx);
     } catch (err) { ctx.setMsg($("ofcMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
@@ -1239,6 +1241,7 @@ function wireUI(ctx) {
     $("ofcCancelar").addEventListener("click", () => dlgC.close());
     $("ofcProbar").addEventListener("click", () => probarEnrutador(ctx));
     $("ofcRecomendados").addEventListener("click", () => aplicarRecomendados(ctx));
+    ctx.modelosUI = iniciarModelos(ctx, { guardarAgente, proveedoresConClave: async () => (await salud(ctx, $("ofcEndpoint").value.trim() || ENDPOINT_BASE)).proveedores || [] });
 }
 
 function refrescar(ctx) {

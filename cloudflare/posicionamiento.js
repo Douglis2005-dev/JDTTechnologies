@@ -336,7 +336,7 @@ async function turnoPosicion(env, fs, { ahora = new Date(), fuentes = {} } = {})
             contexto: JSON.stringify(candidatas.map(r => ({ palabra: r.palabra, posicion: r.posicion, arriba: r.arriba }))).slice(0, 1500) }, fs).catch(err => ({ omitido: err.message }));
         if (res?.id && !res.omitido) {
             for (const r of candidatas) { tareas[slugPalabra(r.palabra)] = ahora.toISOString(); creadas.push(r.palabra); }
-            seg = { tareaId: ronda.tareaId, cambioId: res.id, estado: "trabajando", texto: "Sara está analizando el pedido de Nico." };
+            seg = { tareaId: ronda.tareaId, cambioId: res.id, estado: "trabajando", texto: "Sara está analizando el pedido de Nico.", mensaje: pedidoTxt, palabras: creadas.slice() };
         } else {
             rechazos.push(res?.omitido || "no se pudo crear el pedido");
             if (res?.id && !seg) seg = { tareaId: ronda.tareaId, cambioId: res.id, estado: "trabajando", texto: "Sara ya tenía un cambio de posicionamiento abierto." };
@@ -351,15 +351,22 @@ async function turnoPosicion(env, fs, { ahora = new Date(), fuentes = {} } = {})
         resumen, tareasCreadas: creadas, seguimiento: seg
     });
     const lineas = resultados.map(r => `• ${r.palabra}: ${r.error ? "error (" + r.error + ")" : r.posicion ? "puesto " + r.posicion : r.fuente === "gsc" ? "sin impresiones en Google" : "fuera del top 100"}`).join("\n");
+    const fmt = (iso) => new Date(iso).toLocaleDateString("es-CO", { day: "numeric", month: "short", timeZone: "America/Bogota" });
+    const enEspera = resultados.filter(r => tareas[slugPalabra(r.palabra)] && !creadas.includes(r.palabra))
+        .map(r => `«${r.palabra}» (pedida el ${fmt(tareas[slugPalabra(r.palabra)])}, la vuelvo a pedir el ${fmt(new Date(new Date(tareas[slugPalabra(r.palabra)]).getTime() + cfg.esperaDias * 86400000))})`);
+    let pasoNico;
+    if (creadas.length) pasoNico = ["hecho", `Nico le pidió a Sara UN cambio con estas palabras: ${creadas.join(", ")}.\n\nMensaje de Nico para Sara:\n${pedidoTxt}`];
+    else if (rechazos.length && seg) pasoNico = ["hecho", `Sara ya tenía abierto un cambio de posicionamiento; lo sigo ahí (${rechazos.join("; ")}).\n\nLo que Nico le quería pedir:\n${pedidoTxt}`];
+    else if (rechazos.length) pasoNico = ["error", `No se pudo pedir el cambio: ${rechazos.join("; ")}\n\nLo que Nico le quería pedir a Sara:\n${pedidoTxt}`];
+    else if (seg?.mensaje) pasoNico = ["hecho", `Nico ya le pasó esto a Sara y sigue su avance:\n${seg.mensaje}`];
+    else pasoNico = ["omitido", !cfg.crearTareas ? "Desactivado en la configuración"
+        : enEspera.length ? `Nada nuevo para Sara: ${enEspera.join("; ")}.` : "Nada que pasarle: todo está dentro de la meta."];
     const falla = fatal || (hayBusqueda ? "" : "Sin clave de búsqueda");
     await guardarTarea(fs, ronda.tareaId, {
         estado: fatal ? "error" : seg ? "en curso" : "terminada",
         plan: planDe(hayBusqueda ? [fatal ? "error" : "hecho", fatal || `${resultados.length} palabras revisadas · ${dentro} dentro del top ${cfg.meta}\n${lineas}`] : ["omitido", "Sin SERPER_API_KEY: las posiciones salen de Search Console"],
             [g.error ? "error" : "hecho", g.error || `Posición media ${g.posicionMedia ?? "—"} · ${g.clics ?? 0} clics · ${g.impresiones ?? 0} impresiones (28 días)` + (hayBusqueda ? "" : `\n${lineas}`)],
-            [creadas.length ? "hecho" : rechazos.length && !seg ? "error" : "omitido",
-                creadas.length ? `Nico le pidió a Sara UN cambio con estas palabras: ${creadas.join(", ")}.\n\n${pedidoTxt}`
-                : rechazos.length ? "No se pudo pedir el cambio: " + rechazos.join("; ")
-                : cfg.crearTareas ? "Nada que pasarle (todo en la meta o ya pedido hace poco)" : "Desactivado en la configuración"],
+            pasoNico,
             seg ? [seg.estado, seg.texto] : [creadas.length || rechazos.length ? "omitido" : "omitido", "Sin cambio que hacer en esta revisión"]),
         resumen: `${resumen}.${creadas.length ? " Le pasé un cambio a Sara con " + creadas.length + " palabra(s)." : ""}${g.error ? " Search Console: " + g.error : ""}${falla && !fatal ? " " + falla + "." : ""}`
     });

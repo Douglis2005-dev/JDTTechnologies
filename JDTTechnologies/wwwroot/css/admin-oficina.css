@@ -456,3 +456,19 @@
 .of-pos-fila { display: flex; justify-content: space-between; gap: .8rem; padding: .4rem .7rem; border-radius: 10px; background: rgba(255,255,255,.04); font-size: .88rem; }
 .of-pos-ok { color: #4ade80; }
 .of-pos-mal { color: #fbbf24; }
+
+/* ---- Modelos gratuitos y ahorro de cuotas (⚙ → Modelos) ---- */
+.of-mod-caja { border: 1px solid var(--of-linea); border-radius: 14px; padding: .8rem .9rem; margin: 0; display: grid; gap: .6rem; }
+.of-mod-caja legend { padding: 0 .4rem; font-weight: 600; font-size: .9rem; }
+.of-mod-acciones { display: flex; flex-wrap: wrap; gap: .5rem; }
+.of-mod-numeros { display: flex; flex-wrap: wrap; gap: .8rem 1.4rem; font-size: .88rem; }
+.of-mod-numeros input { width: 4.2rem; margin: 0 .25rem; }
+.of-mod-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; max-height: 17rem; overflow: auto; }
+.of-mod-lista:empty { display: none; }
+.of-mod-titulo, .of-mod-vacio { font-size: .82rem; color: var(--text-muted); }
+.of-mod-fila { display: flex; justify-content: space-between; align-items: center; gap: .8rem; padding: .5rem .7rem; border-radius: 10px; background: rgba(255, 255, 255, .04); }
+.of-mod-info { display: grid; gap: .1rem; min-width: 0; }
+.of-mod-info small { color: var(--text-muted); font-size: .76rem; overflow-wrap: anywhere; }
+.of-mod-tags { color: #4ade80 !important; }
+.of-mod-falta { color: #fbbf24 !important; }
+.of-mod-aplicar { display: flex; justify-content: flex-end; }

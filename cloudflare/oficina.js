@@ -22,7 +22,7 @@
 import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion, reintentarPropuesta } from "./produccion.js";
 import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pedirMuestra, cambioProbado, cambioAplicado, probarRepo } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
-import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope } from "./cuotas.js";
+import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope, decidirAhorro, usoDelDia, sumarUsoDia, usoDeCampo } from "./cuotas.js";
 import { liberarPedido, crearPedido, avanzarPedido } from "./conversaciones.js";
 import { avisar } from "./avisos.js";
 import { revisarAhora } from "./posicionamiento.js";
@@ -32,6 +32,7 @@ const PROVEEDORES = {
     groq: { clave: "GROQ_API_KEY", tipo: "openai", url: "https://api.groq.com/openai/v1/chat/completions" },
     openai: { clave: "OPENAI_API_KEY", tipo: "openai", url: "https://api.openai.com/v1/chat/completions" },
     gemini: { clave: "GEMINI_API_KEY", tipo: "gemini" },
+    cloudflare: { clave: "AI", tipo: "cloudflare" },   // Workers AI: gratis (10 000 neuronas/día), sin clave: es el binding [ai] del worker
     anthropic: { clave: "ANTHROPIC_API_KEY", tipo: "anthropic" }
 };
 const TIMEOUT_MS = 90000;          // los modelos grandes gratis (Nemotron 3 Ultra) pueden tardar
@@ -147,7 +148,8 @@ async function chat(body, env) {
     // y los que ya se sabe que están sin cupo se saltan sin gastar tiempo (Oficina/cuotas).
     let fsCuotas = null;
     try { fsCuotas = env.__fsPruebas || (env.FIREBASE_SERVICE_ACCOUNT ? firestore(env) : null); } catch { fsCuotas = null; }
-    const { cuotas, catalogo } = await leerEstado(fsCuotas).catch(() => ({ cuotas: {}, catalogo: [] }));
+    const { cuotas, catalogo, ahorro } = await leerEstado(fsCuotas).catch(() => ({ cuotas: {}, catalogo: [], ahorro: null }));
+    await frenarPorAhorro(env, body, ahorro, catalogo, fsCuotas);
     if (body.soloEstos !== true) modelos = cadenaCompleta(modelos, catalogo, cuotas);
     let mensajes = (body.mensajes || [])
         .filter(m => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
@@ -176,7 +178,7 @@ async function chat(body, env) {
         const cfg = PROVEEDORES[proveedor];
         if (!cfg) { intentos.push({ modelo: id, error: "proveedor desconocido" }); continue; }
         if (!env[cfg.clave]) { intentos.push({ modelo: id, error: "sin clave configurada" }); continue; }
-        if (limiteDia > 0 && (await usoDe(env, id)) >= limiteDia) { intentos.push({ modelo: id, error: "límite diario alcanzado" }); continue; }
+        if (limiteDia > 0 && (await usoDe(env, id, fsCuotas)) >= limiteDia) { intentos.push({ modelo: id, error: "límite diario alcanzado", cuota: true }); continue; }
         try {
             let texto;
             // Si ya sabemos que este modelo acepta pocos tokens por pedido, se recorta de una vez (sin gastar un intento).
@@ -196,7 +198,8 @@ async function chat(body, env) {
                 texto = await llamar(cfg, env[cfg.clave], modelo, chico.sistema, chico.mensajes, !!body.json, espera());
             }
             validarRespuesta(texto, body);
-            await sumarUso(env, id);
+            await sumarUso(env, id, fsCuotas);
+            if (body.agente && ahorro?.presupuesto?.[body.agente]) await sumarUso(env, "agente:" + body.agente, fsCuotas);
             return { texto, modelo: id, intentos };
         } catch (err) {
             const sinCupo = clasificarError(id, err.message);
@@ -218,7 +221,7 @@ async function chat(body, env) {
             try {
                 const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json, espera());
                 validarRespuesta(texto, body);
-                await sumarUso(env, id);
+                await sumarUso(env, id, fsCuotas);
                 return { texto, modelo: id, intentos };
             } catch (err) {
                 intentos.push({ modelo: id + " (2.º intento)", error: err.message });
@@ -236,6 +239,21 @@ async function chat(body, env) {
         + intentos.map(i => `${i.modelo}: ${i.error}`).join(" · "), sinTiempo ? 504 : 502);
     e.intentos = intentos;
     throw e;
+}
+
+/** Modo ahorro: antes de gastar una llamada se mira cuánto de la cuota gratuita de hoy ya se usó (ver cuotas.js). */
+async function frenarPorAhorro(env, body, ahorro, catalogo, fs) {
+    if (!ahorro?.activo) return;
+    const agente = String(body.agente || "");
+    let usado = 0, capacidad = 0;
+    if (body.prioridad && body.prioridad !== "alta") {
+        const conLimite = (catalogo || []).filter(m => m?.limiteDia > 0 && PROVEEDORES[String(m.id).split(":")[0]] && env[PROVEEDORES[String(m.id).split(":")[0]].clave]);
+        capacidad = conLimite.reduce((n, m) => n + m.limiteDia, 0);
+        usado = (await Promise.all(conLimite.map(async m => Math.min(m.limiteDia, await usoDe(env, m.id, fs))))).reduce((n, x) => n + x, 0);
+    }
+    const usoAgente = agente && ahorro.presupuesto?.[agente] ? await usoDe(env, "agente:" + agente, fs) : 0;
+    const motivo = decidirAhorro(ahorro, { prioridad: body.prioridad || "normal", agente, usado, capacidad, usoAgente });
+    if (motivo) throw Object.assign(conEstado(`Modo ahorro: ${motivo}.`, 429), { ahorro: true });
 }
 
 /** Con json:true, una respuesta que no es un objeto JSON (o que no trae ninguna de las claves esperadas) cuenta como fallo del
@@ -299,6 +317,15 @@ async function llamar(cfg, clave, modelo, sistema, mensajes, json, timeout = TIM
         });
         return texto(data?.candidates?.[0]?.content?.parts?.map(p => p.text).join(""));
     }
+    if (cfg.tipo === "cloudflare") {
+        // Workers AI por binding: sin clave ni URL. Se corta por tiempo igual que los demás.
+        const salida = await Promise.race([
+            clave.run(modelo, { messages: [...(sistema ? [{ role: "system", content: sistema }] : []), ...mensajes], max_tokens: 4096, ...(json ? { response_format: { type: "json_object" } } : {}) }),
+            new Promise((_, no) => setTimeout(() => no(new Error("tiempo de espera agotado")), timeout))
+        ]);
+        const t = typeof salida === "string" ? salida : salida?.response ?? salida?.choices?.[0]?.message?.content;
+        return texto(typeof t === "object" ? JSON.stringify(t) : t);
+    }
     if (cfg.tipo === "anthropic") {
         const data = await pedir(timeout, "https://api.anthropic.com/v1/messages", {
             "x-api-key": clave, "anthropic-version": "2023-06-01"
@@ -356,12 +383,12 @@ const horaBogota = (d) => new Date(new Date(d).getTime() - 5 * 3600 * 1000).toIS
 
 /* ---------- Uso diario (KV opcional "USO") ---------- */
 const hoy = () => new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10); // día de Bogotá
-async function usoDe(env, id) {
-    if (!env.USO) return 0;
+async function usoDe(env, id, fs) {
+    if (!env.USO) return usoDeCampo(await usoDelDia(fs), id);
     return parseInt(await env.USO.get(`uso:${hoy()}:${id}`), 10) || 0;
 }
-async function sumarUso(env, id) {
-    if (!env.USO) return;
+async function sumarUso(env, id, fs) {
+    if (!env.USO) return sumarUsoDia(fs, id);
     const k = `uso:${hoy()}:${id}`;
     await env.USO.put(k, String((parseInt(await env.USO.get(k), 10) || 0) + 1), { expirationTtl: 3 * 86400 });
 }

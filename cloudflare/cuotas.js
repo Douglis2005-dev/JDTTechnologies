@@ -9,7 +9,7 @@
  */
 
 const TTL_CACHE_MS = 30000;
-let cache = { cuotas: null, catalogo: null, leido: 0 };
+let cache = { cuotas: null, catalogo: null, ahorro: null, leido: 0 };
 
 const claveCampo = (id) => String(id).replace(/[^\w]+/g, "_").slice(0, 140);
 const POOL_OPENROUTER_FREE = "pool_openrouter_free";
@@ -39,11 +39,11 @@ export function clasificarError(id, mensaje) {
     const msg = String(mensaje || "");
     if (!/HTTP 429|quota|rate.?limit|RESOURCE_EXHAUSTED/i.test(msg) || /HTTP 413|too large/i.test(msg)) return [];
     const proveedor = id.split(":")[0];
-    const diaria = /per.?day|daily|RPD|TPD|requests per day|tokens per day|free-models-per-day|exceeded your current quota|PerDay/i.test(msg);
+    const diaria = /per.?day|daily|RPD|TPD|requests per day|tokens per day|free-models-per-day|exceeded your current quota|PerDay|neurons|daily free allocation/i.test(msg);
     const espera = esperaIndicada(msg);
     let hasta;
     if (espera > 0) hasta = new Date(Date.now() + espera + 2000);
-    else if (diaria) hasta = proveedor === "openrouter" ? proximaHoraUTC(0) : proveedor === "gemini" ? proximaHoraUTC(8) : new Date(Date.now() + 60 * 60000);
+    else if (diaria) hasta = proveedor === "openrouter" || proveedor === "cloudflare" ? proximaHoraUTC(0) : proveedor === "gemini" ? proximaHoraUTC(8) : new Date(Date.now() + 60 * 60000);
     else hasta = new Date(Date.now() + 60000);   // límite por minuto sin tiempo indicado
     const motivo = diaria ? "cuota del día" : "límite por minuto";
     const out = [{ campo: claveCampo(id), id, hasta: hasta.toISOString(), motivo }];
@@ -60,13 +60,13 @@ export function agotadoHasta(cuotas, id) {
 
 /** Lee cuotas y catálogo (con caché corta por isolate: no cuesta peticiones en cada llamada a un modelo). */
 export async function leerEstado(fs) {
-    if (!fs) return { cuotas: {}, catalogo: [] };
+    if (!fs) return { cuotas: {}, catalogo: [], ahorro: reglaAhorro(null) };
     if (cache.cuotas && Date.now() - cache.leido < TTL_CACHE_MS) return cache;
     const [cuotas, config] = await Promise.all([
         fs.get("Oficina/cuotas").catch(() => null),
         fs.get("Oficina/config").catch(() => null)
     ]);
-    cache = { cuotas: cuotas || {}, catalogo: Array.isArray(config?.modelos) ? config.modelos : [], leido: Date.now() };
+    cache = { cuotas: cuotas || {}, catalogo: Array.isArray(config?.modelos) ? config.modelos : [], ahorro: reglaAhorro(config?.ahorro), leido: Date.now() };
     return cache;
 }
 
@@ -99,4 +99,51 @@ export async function anotarTope(fs, id, limite) {
     if (fs) await fs.set("Oficina/cuotas", { [campo]: dato }).catch(() => {});
 }
 
-export const _reiniciarCache = () => { cache = { cuotas: null, catalogo: null, leido: 0 }; };
+export const _reiniciarCache = () => { cache = { cuotas: null, catalogo: null, ahorro: null, leido: 0 }; usoCache = { dia: "", datos: {}, leido: 0 }; };
+
+/* ---------- Uso del día en Firestore (OficinaUso/{día de Bogotá}) ----------
+ * Sin KV, los «límites diarios» del catálogo no se contaban y nada frenaba el gasto. Ahora se cuentan aquí, sin configurar nada.
+ * Es un conteo aproximado (dos pedidos a la vez pueden contarse como uno), suficiente para frenar a tiempo. */
+const diaBogota = () => new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);
+let usoCache = { dia: "", datos: {}, leido: 0 };
+export async function usoDelDia(fs) {
+    const dia = diaBogota();
+    if (usoCache.dia === dia && Date.now() - usoCache.leido < 20000) return usoCache.datos;
+    const d = fs ? await fs.get(`OficinaUso/${dia}`).catch(() => null) : null;
+    const datos = {};
+    for (const [k, v] of Object.entries(d || {})) if (typeof v === "number") datos[k] = v;
+    usoCache = { dia, datos, leido: Date.now() };
+    return datos;
+}
+export async function sumarUsoDia(fs, id) {
+    const datos = await usoDelDia(fs), k = claveCampo(id);
+    datos[k] = (datos[k] || 0) + 1;
+    if (fs) await fs.set(`OficinaUso/${usoCache.dia}`, { [k]: datos[k] }).catch(() => {});
+}
+export const usoDeCampo = (datos, id) => datos?.[claveCampo(id)] || 0;
+
+/**
+ * Modo ahorro: protege la cuota gratuita del día.
+ * Cada llamada trae una prioridad: «alta» (alguien está esperando en el chat), «normal» (producir y revisar) o «baja»
+ * (reparar y reintentar en bucle). Cuando ya se gastó cierto porcentaje de lo que dan HOY los modelos gratuitos, se
+ * frenan primero las de prioridad baja y después las normales, y se guarda lo que queda para el chat. Además cada
+ * agente puede tener un tope de llamadas al día. Todo se cambia desde ⚙ → Modelos → Ahorro de cuotas.
+ */
+export const AHORRO_BASE = { activo: true, bajaDesde: 60, normalDesde: 90, presupuesto: {} };
+export function reglaAhorro(a) {
+    const n = (v, d) => Number.isFinite(+v) && v !== "" && v !== null && v !== undefined ? Math.max(0, Math.min(100, +v)) : d;
+    const presupuesto = {};
+    for (const [k, v] of Object.entries(a?.presupuesto || {})) if (Number.isFinite(+v) && +v > 0) presupuesto[k] = Math.floor(+v);
+    return { activo: a?.activo !== false, bajaDesde: n(a?.bajaDesde, AHORRO_BASE.bajaDesde), normalDesde: n(a?.normalDesde, AHORRO_BASE.normalDesde), presupuesto };
+}
+/** ¿Se frena esta llamada? usado/capacidad = llamadas de hoy y llamadas que dan hoy los modelos con límite (0 = sin dato). */
+export function decidirAhorro(regla, { prioridad = "normal", agente = "", usado = 0, capacidad = 0, usoAgente = 0 }) {
+    if (!regla?.activo) return null;
+    const tope = agente && regla.presupuesto?.[agente];
+    if (tope && usoAgente >= tope) return `${agente} ya usó sus ${tope} llamadas de hoy (tope diario del agente)`;
+    if (prioridad === "alta" || !capacidad) return null;
+    const pct = Math.round(usado / capacidad * 100);
+    const desde = prioridad === "baja" ? regla.bajaDesde : regla.normalDesde;
+    if (desde < 100 && pct >= desde) return `ya se gastó el ${pct}% de la cuota gratuita de hoy y se guarda lo que queda para el chat (las tareas ${prioridad === "baja" ? "de reparación y reintento" : "normales"} esperan hasta mañana)`;
+    return null;
+}

@@ -248,7 +248,7 @@ async function modelo(env, of, agente, mensajes, { json = false, extra = "" } = 
     const limites = Object.fromEntries(catalogo.map(m => [m.id, m.limiteDia || 0]));
     const sistema = [agente.prompt || "", reglasGenerales(of), instruccionesArea(of.config, agente), await memoria(of.fs, agente), extra, estadoReal(of, agente)].filter(Boolean).join("\n\n");
     const orden = await cadenaOrdenada(of.fs, agente, cadena);
-    return chatConCadena(env, { modelos: orden.map(id => ({ id, limiteDia: limites[id] || 0 })), sistema, mensajes, json, limiteMs: LIMITE_MODELO_MS });
+    return chatConCadena(env, { modelos: orden.map(id => ({ id, limiteDia: limites[id] || 0 })), sistema, mensajes, json, limiteMs: LIMITE_MODELO_MS, agente: agente.id, prioridad: "alta" });
 }
 
 const ponerEstado = (fs, id, estado, burbuja = "") => fs.set(`Agentes/${id}`, { estado, burbuja: textoAgente(burbuja), actualizadoEn: new Date() }).catch(() => {});

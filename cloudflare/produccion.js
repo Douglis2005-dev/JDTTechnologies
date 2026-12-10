@@ -205,7 +205,7 @@ function herramientas(env, p, equipo, config, fs = null) {
                 modelos: (await cadenaOrdenada(fs, ag, cadena(ag))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
                 sistema: [ag?.prompt || "", instruccionesArea(config, ag), await memoria(fs, ag), sistemaExtra, "Solo produces texto/JSON: no subes, publicas ni envías nada, y no tienes acceso a Google Drive ni a otros sistemas."].filter(Boolean).join("\n\n"),
                 mensajes: [{ role: "user", content: pedido }],
-                json, limiteMs: LIMITE_ETAPA_MS
+                json, limiteMs: LIMITE_ETAPA_MS, agente: ag?.id || rol, prioridad: "normal"
             });
             p.agentes[rol] = `${ag?.nombre || rol} · ${r.modelo}`;
             ultimoModelo[rol] = r.modelo + (r.intentos?.length ? ` (tras ${r.intentos.length} fallido${r.intentos.length > 1 ? "s" : ""})` : "");
@@ -894,7 +894,7 @@ async function reparar(env, fs, p, errores) {
         salida._agentes = { ...(salida._agentes || {}), [rol]: ag?.nombre || rol };
         const r = await chatConCadena(env, {
             modelos: (await cadenaOrdenada(fs, ag, cadena(ag))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
-            sistema: [ag?.prompt || "", instruccionesArea(config, ag), await memoria(fs, ag), sistema].filter(Boolean).join("\n\n"), mensajes: [{ role: "user", content: pedido }], json: true
+            sistema: [ag?.prompt || "", instruccionesArea(config, ag), await memoria(fs, ag), sistema].filter(Boolean).join("\n\n"), mensajes: [{ role: "user", content: pedido }], json: true, agente: ag?.id || rol, prioridad: "baja"   // reparar en bucle es lo que más cuota gasta
         });
         salida._modelos[rol] = r.modelo;
         return leerJSON(r.texto);

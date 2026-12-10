@@ -31,3 +31,8 @@ ALLOWED_ORIGINS = "https://jdt.technologicsjdt.workers.dev,https://localhost:726
 # [[kv_namespaces]]
 # binding = "USO"
 # id = "PEGA_AQUI_EL_ID"
+
+# Workers AI: modelos gratuitos de Cloudflare (10 000 neuronas al día) sin clave ni registro extra.
+# En el catálogo se usan como cloudflare:@cf/... (p. ej. cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast).
+[ai]
+binding = "AI"

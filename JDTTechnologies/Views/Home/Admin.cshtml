@@ -411,8 +411,31 @@
                 <label class="adm-field adm-field-full">
                     <span>Catálogo: una línea por modelo · proveedor:modelo | nombre | límite diario (0 = sin límite)</span>
                     <textarea id="ofcModelos" rows="7" spellcheck="false"></textarea>
-                    <small class="adm-hint">Proveedores: openrouter, gemini, groq, anthropic, openai.</small>
+                    <small class="adm-hint">Proveedores: openrouter, gemini, groq, cloudflare (Workers AI, gratis y sin clave), anthropic, openai.</small>
                 </label>
+                <div class="adm-field adm-field-full of-mod-caja">
+                    <span>Modelos gratuitos</span>
+                    <div class="of-mod-acciones">
+                        <button type="button" class="adm-btn adm-btn-ghost" id="ofcBuscarGratis">Buscar gratuitos en OpenRouter</button>
+                        <button type="button" class="adm-btn adm-btn-ghost" id="ofcGratisOtros">Groq, Gemini y Cloudflare</button>
+                        <button type="button" class="adm-btn adm-btn-ghost" id="ofcCadenas">Sugerir modelos por agente</button>
+                    </div>
+                    <ul class="of-mod-lista" id="ofcGratis"></ul>
+                    <p class="adm-msg" id="ofcModelosMsg" role="status"></p>
+                </div>
+                <fieldset class="adm-field adm-field-full of-mod-caja">
+                    <legend>Ahorro de cuotas</legend>
+                    <label class="adm-check"><input type="checkbox" id="ofcAhorroActivo"> Proteger la cuota gratuita del día</label>
+                    <div class="of-mod-numeros">
+                        <label>Frenar reparaciones y reintentos al <input type="number" id="ofcAhorroBaja" min="10" max="100" step="5"> %</label>
+                        <label>Frenar tareas normales al <input type="number" id="ofcAhorroNormal" min="10" max="100" step="5"> %</label>
+                    </div>
+                    <label class="adm-field adm-field-full">
+                        <span>Tope de llamadas por agente al día (una línea: id = número)</span>
+                        <textarea id="ofcAhorroAgentes" rows="3" spellcheck="false" placeholder="victoria = 60"></textarea>
+                        <small class="adm-hint">Ids: <span id="ofcAgentesIds"></span>. Vacío = sin tope. El chat contigo nunca se frena por porcentaje. Lo frenado espera al día siguiente, no se pierde.</small>
+                    </label>
+                </fieldset>
                 <p class="adm-msg" id="ofcMsg" role="alert"></p>
                 <div class="adm-dialog-actions">
                     <button type="button" class="adm-btn adm-btn-ghost" id="ofcRecomendados">Usar modelos recomendados</button>
