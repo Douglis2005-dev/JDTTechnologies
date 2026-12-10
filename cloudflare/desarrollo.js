@@ -189,7 +189,7 @@ export async function pedirCambio(env, { pedido, origen = "manual", contexto = "
     const id = await fs.add("Propuestas", {
         clase: "cambio", destino: dest.id, ...(repoCfg ? { repoId: repoCfg.id, repoCfg, agenteId: dev.id } : {}), estado: "cambio_en_curso", etapa: "analizar", origen, pedido, contexto: String(contexto || "").slice(0, 4000),
         propuestaId, propuestas: propuestaId ? [propuestaId] : [], firma: firma || "", pedidoPor: quien, creadaEn: ahora, actualizadaEn: ahora, vueltas: 0, fallosEtapa: 0,
-        progreso: [{ rol: "dueño", agente: ["manual", "chat"].includes(origen) ? "Tú" : "Oficina", paso: TXT_ORIGEN[origen] || "Pedido", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: pedido.slice(0, 400) }]
+        progreso: [{ rol: "dueño", agente: ["manual", "chat"].includes(origen) ? "Tú" : origen === "posicionamiento" ? "Nico" : "Oficina", paso: TXT_ORIGEN[origen] || "Pedido", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: pedido.slice(0, origen === "posicionamiento" ? 1200 : 400) }]
     });
     await estadoDev(fs, "trabajando", origen === "error" ? "Revisando un script que falló…" : "Revisando un pedido…", dev).catch(() => {});
     return { id, mensaje: `Listo: ${dev.nombre} lo revisa en los próximos minutos.` };
@@ -238,7 +238,7 @@ export async function muestraLista(fs, c, { ok, resultado, commit, error, ejecuc
     return { estado: "cambio_error" };
 }
 
-const TXT_ORIGEN = { chat: "Lo pidió en el chat", manual: "Pidió un cambio", rechazo: "Rechazaste una propuesta", error: "Falló un script", tendencias: "Revisión semanal de tendencias" };
+const TXT_ORIGEN = { chat: "Lo pidió en el chat", manual: "Pidió un cambio", rechazo: "Rechazaste una propuesta", error: "Falló un script", tendencias: "Revisión semanal de tendencias", posicionamiento: "Nico midió el posicionamiento y le pide esto a Sara" };
 
 export async function aprobarCambio(env, id, quien, fs = firestore(env)) {
     const c = await fs.get(`Propuestas/${id}`);
