@@ -152,9 +152,12 @@ async function consultarGsc(env, cfg) {
             body: JSON.stringify({ startDate: d(ini), endDate: d(fin), dimensions: ["query"], rowLimit: 100 })
         });
         if (r.ok) return { sitio: s, ...resumenGsc((await r.json()).rows, cfg.meta) };
-        ultimo = r.status === 403 || r.status === 404
-            ? "Search Console no deja ver este sitio: agrega la cuenta de servicio de Firebase como usuario en Search Console (o verifica el sitio)."
-            : `Search Console respondió ${r.status}`;
+        const det = await r.json().then(j => String(j?.error?.message || "")).catch(() => "");
+        if (/has not been used|is disabled|accessNotConfigured/i.test(det))
+            ultimo = "Falta activar la API «Google Search Console API» en el proyecto de Google Cloud de la cuenta de servicio (APIs y servicios → Biblioteca → Search Console API → Habilitar).";
+        else if (r.status === 403 || r.status === 404)
+            ultimo = `Search Console no deja ver «${s}» con la cuenta de servicio (${r.status}${det ? ": " + det.slice(0, 140) : ""}). Revisa que su correo esté en Usuarios y permisos de ESA propiedad.`;
+        else ultimo = `Search Console respondió ${r.status}${det ? ": " + det.slice(0, 140) : ""}`;
     }
     return { error: ultimo };
 }
