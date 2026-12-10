@@ -1076,10 +1076,21 @@ export function tipoDeHoy(registros) {
     return mejor;
 }
 
+/** GitHub rechaza (422) un client_payload de más de ~65 000 caracteres: el render solo necesita estos campos. */
+export const LIMITE_PAYLOAD = 60000;
+const CAMPOS_RENDER = ["id", "slug", "tipo", "guion", "banner", "caption", "caption_banner", "tema", "banner_tema", "agentes", "sin_elevenlabs", "voz", "clase", "destino"];
+const SOBRA = ["revision", "notas", "errores", "creadaEn", "actualizadaEn", "aprobadaEn", "listaEn", "error", "progreso", "trabajo", "previa", "informe", "investigacion", "historial", "variedad"];
+export function propuestaParaGithub(propuesta) {
+    const limpia = JSON.parse(JSON.stringify(propuesta, (k, v) => (SOBRA.includes(k) ? undefined : v)));
+    if (JSON.stringify({ propuesta: limpia }).length <= LIMITE_PAYLOAD) return limpia;
+    // Aun así pesa demasiado: solo lo que lee el render.
+    return Object.fromEntries(CAMPOS_RENDER.filter(k => limpia[k] !== undefined).map(k => [k, limpia[k]]));
+}
+
 export { despachar as despacharPropuesta };
 async function despachar(env, evento, propuesta) {
     if (!env.GITHUB_TOKEN) throw new Error("Falta el secreto GITHUB_TOKEN en el worker (permiso Contents: read/write en jdt-contenido)");
-    const limpia = JSON.parse(JSON.stringify(propuesta, (k, v) => (["revision", "notas", "errores", "creadaEn", "actualizadaEn", "aprobadaEn", "listaEn", "error"].includes(k) ? undefined : v)));
+    const limpia = propuestaParaGithub(propuesta);
     const enviar = () => fetch(`https://api.github.com/repos/${REPO_CONTENIDO}/dispatches`, {
         method: "POST",
         headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "jdt-oficina", "Content-Type": "application/json" },
