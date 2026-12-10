@@ -771,6 +771,12 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         // Si se avanzó una, la producción espera al siguiente minuto (límite de peticiones por invocación).
         resumen.pedido = await atenderPedidos(env, fs).catch(err => ({ error: err.message }));
         if (resumen.pedido && !resumen.pedido.error && !resumen.pedido.ocupado) return resumen;
+        // Nico (posicionamiento): un turno de cada 5 minutos es suyo si le toca revisar (o hay una ronda a medias).
+        // Va antes de la producción para que no se quede esperando mientras la oficina está ocupada.
+        if (ahora.getUTCMinutes() % 5 === 2) {
+            const pos = await revisarPosicion(env, fs).catch(err => ({ error: err.message }));
+            if (pos) { resumen.posicion = pos; return resumen; }
+        }
         let prod = {};
         try { prod = (await fs.get("Oficina/produccion")) || {}; } catch (err) { resumen.produccion = { error: err.message }; }
         if (prod.enCurso) resumen.etapa = await aislar("etapa", avanzar(env, fs));
@@ -783,8 +789,6 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         const etapaCorrio = resumen.etapa && !resumen.etapa.nada && !resumen.etapa.ocupado && !resumen.etapa.error;
         const ocupado = etapaCorrio || (resumen.produccion && !resumen.produccion.error) || resumen.horario?.resultado;
         if (!ocupado) {
-            // Nico (posicionamiento): cada 5 minutos mira si toca revisar o hay una ronda a medias.
-            if (ahora.getUTCMinutes() % 5 === 2) resumen.posicion = await revisarPosicion(env, fs).catch(err => ({ error: err.message }));
             resumen.tendencias = await revisarTendencias(env, fs).catch(err => ({ error: err.message }));
             resumen.desarrollo = await avanzarDesarrollo(env, fs).catch(err => ({ error: err.message }));
         }
