@@ -185,7 +185,7 @@ async function cargarOficina(fs) {
 }
 
 export const esDev = (a) => !!a && (a.id === "desarrollador" || /desarroll/i.test(a.rol || ""));
-export const esSeo = (a) => !!a && (a.id === "seo" || /\bseo\b/i.test(a.rol || ""));
+export const esSeo = (a) => !!a && a.id !== "posicionamiento" && (a.id === "seo" || /\bseo\b/i.test(a.rol || ""));
 const esTecnico = (a) => esDev(a) || esSeo(a);
 const areasDe = (of) => Array.isArray(of.config.areas) && of.config.areas.length ? of.config.areas : AREAS_BASE;
 function areaDe(of, a) {

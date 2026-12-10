@@ -94,7 +94,7 @@ Respondes SOLO JSON.`;
 /* ---------- Dos destinos con el mismo flujo: los scripts (área de Contenido / Andrés) y la página (área de IT / SEO) ---------- */
 const RAW_WEB = (ref) => `https://raw.githubusercontent.com/${REPO_WEB}/${ref}/`;
 const esDev = (a) => a.id === "desarrollador" || /desarroll/i.test(a.rol || "");
-const esSeo = (a) => a.id === "seo" || /\bseo\b/i.test(a.rol || "");
+const esSeo = (a) => a.id !== "posicionamiento" && (a.id === "seo" || /\bseo\b/i.test(a.rol || ""));
 const DESTINOS = {
     contenido: { id: "contenido", nombre: "jdt-contenido", archivos: ARCHIVOS, permitido, nuevo: (a) => /^tests\/test_[a-z0-9_]+\.py$/.test(a), sis: SIS_DEV, leccion: "codigo", agente: esDev,
         sinAgente: "No hay un agente desarrollador activo (crea uno con el rol «Desarrollador de software»).",

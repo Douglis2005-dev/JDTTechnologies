@@ -133,13 +133,15 @@ export function palabrasParaTarea(resultados, tareas, cfg, ahora = new Date()) {
         .slice(0, cfg.maxTareas);
 }
 
-export function pedidoParaSara(r, cfg) {
-    const donde = r.posicion ? `en el puesto ${r.posicion} de Google`
-        : r.fuente === "gsc" ? "sin aparecer todavía en Google (Search Console no registra impresiones para esa búsqueda)" : "fuera de los primeros 100 resultados de Google";
-    const arriba = (r.arriba || []).map((a, i) => `${i + 1}) ${a.titulo} (${a.dominio})`).join("; ");
-    return `Posicionamiento: cuando alguien busca «${r.palabra}», la página sale ${donde}. La meta es estar entre los ${cfg.meta} primeros. `
-        + `Propón cambios concretos en la página (título, descripción, encabezados, texto o una página de servicio) para esa búsqueda, sin copiar a nadie.`
-        + (arriba ? ` Hoy salen arriba: ${arriba}.` : "");
+/** Un solo pedido para Sara con todas las palabras de la revisión (un cambio, una aprobación). */
+export function pedidoParaSara(rs, cfg) {
+    const lista = (Array.isArray(rs) ? rs : [rs]).map((r, i) => {
+        const donde = r.posicion ? `puesto ${r.posicion}` : r.fuente === "gsc" ? "sin aparecer todavía en Google (Search Console no registra impresiones)" : "fuera de los primeros 100 resultados";
+        const arriba = (r.arriba || []).slice(0, 2).map(a => `${a.titulo} (${a.dominio})`).join("; ");
+        return `${i + 1}) «${r.palabra}»: ${donde}.` + (arriba ? ` Arriba salen: ${arriba}.` : "");
+    }).join(" ");
+    return `Nico midió el posicionamiento. La meta es que la página esté entre los ${cfg.meta} primeros de Google y estas búsquedas todavía no llegan: ${lista} `
+        + `Propón UN solo cambio concreto en la página (título, descripción, encabezados, texto o una página de servicio) que ayude a estas búsquedas, sin copiar a nadie.`;
 }
 
 /* ============================================
@@ -185,8 +187,13 @@ async function estadoAgente(fs, estado, burbuja) {
 }
 
 /* Cada revisión se ve en la oficina como una tarea (OficinaTareas) con sus pasos, igual que las de equipo. */
-const paso = (tarea, estado, resultado = "") => ({ agente: ID_AGENTE_POS, area: "it", tarea, estado, resultado, modelo: "" });
-const planDe = (b, g, c) => [paso("Buscar cada palabra clave en Google", ...b), paso("Consultar Search Console (datos reales de Google)", ...g), paso("Pasarle a Sara las palabras que no llegan a la meta", ...c)];
+const paso = (tarea, estado, resultado = "", agente = ID_AGENTE_POS) => ({ agente, area: "it", tarea, estado, resultado, modelo: "" });
+const planDe = (b, g, c, sara = ["pendiente"]) => [
+    paso("Buscar cada palabra clave en Google", ...b),
+    paso("Consultar Search Console (datos reales de Google)", ...g),
+    paso("Pasarle a Sara los cambios que hay que hacer", ...c),
+    paso("Proponer el cambio, pasar las pruebas y aplicarlo (con tu aprobación)", ...sara, "seo")
+];
 async function guardarTarea(fs, id, datos) {
     if (!id) return;
     await fs.set(`OficinaTareas/${id}`, { ...datos, actualizadoEn: new Date() }).catch(() => {});
@@ -205,7 +212,7 @@ export function mensajeParaGrupo({ resultados, creadas, rechazos = [], g, cfg, h
     const mejoras = resultados.filter(r => r.posicion && r.anterior && r.posicion !== r.anterior)
         .map(r => `«${r.palabra}» pasó del #${r.anterior} al #${r.posicion} ${r.posicion < r.anterior ? "▲" : "▼"}`);
     if (mejoras.length) partes.push("Cambios desde la última revisión: " + mejoras.join("; ") + ".");
-    if (creadas.length) partes.push(`Sara, te dejé ${creadas.length} tarea${creadas.length > 1 ? "s" : ""}: ` + creadas.map(n => { const r = resultados.find(x => x.palabra === n); return `«${n}» (${r ? pos(r) : "—"})`; }).join(", ") + ". Propón el cambio y yo vuelvo a medir en la próxima revisión.");
+    if (creadas.length) partes.push(`Sara, te dejé UNA tarea con ${creadas.length} palabra${creadas.length > 1 ? "s" : ""}: ` + creadas.map(n => { const r = resultados.find(x => x.palabra === n); return `«${n}» (${r ? pos(r) : "—"})`; }).join(", ") + ". Propón un solo cambio; yo sigo tu avance en la tarea y vuelvo a medir en la próxima revisión.");
     else if (rechazos.length) partes.push("No pude pasarle tareas a Sara: " + rechazos.join("; "));
     else if (resultados.length && cfg.crearTareas) partes.push("Por ahora no hay nada nuevo para Sara (todo en la meta o ya pedido hace poco).");
     return partes.join(" ");
@@ -241,18 +248,50 @@ export async function revisarAhora(env, quien = "", fs = firestore(env)) {
     return { mensaje: `Listo: ${r.dentro} de ${r.total} palabras están en la meta` + (r.creadas?.length ? ` y le pasó ${r.creadas.length} tarea(s) a Sara.` : ".") + (r.error ? " Aviso: " + r.error : "") };
 }
 
+/** Mientras Sara trabaja, la tarea de Nico muestra en qué va su cambio y se cierra cuando ella termina. */
+export async function seguirCambio(fs, st) {
+    const seg = st?.seguimiento;
+    if (!seg?.cambioId || !seg.tareaId) return null;
+    const c = await fs.get(`Propuestas/${seg.cambioId}`).catch(() => null);
+    const e = String(c?.estado || "");
+    let estado = "trabajando", texto, cierra = null;
+    if (!c) { estado = "omitido"; texto = "El cambio ya no existe."; cierra = "terminada"; }
+    else if (e === "cambio_aplicado") { estado = "hecho"; texto = `Sara aplicó el cambio${c.commit ? " (commit " + String(c.commit).slice(0, 7) + ")" : ""}: ${String(c.resumen || "").slice(0, 500)}`; cierra = "terminada"; }
+    else if (/descartado|rechazado/.test(e)) { estado = "omitido"; texto = "El cambio se descartó o lo rechazaste."; cierra = "terminada"; }
+    else if (e === "cambio_error") { estado = "error"; texto = `El cambio falló: ${String(c.error || "").slice(0, 400)}`; cierra = "error"; }
+    else if (/listo|mostrado/.test(e)) texto = `Sara terminó la propuesta y las pruebas pasaron: espera tu aprobación en la bandeja de cambios.\n${String(c.resumen || "").slice(0, 500)}`;
+    else if (/probando|aplicando/.test(e)) texto = "Sara está probando el cambio en GitHub.";
+    else texto = "Sara está analizando el pedido de Nico.";
+    if (estado === seg.estado && texto === seg.texto && !cierra) return null;
+    const t = await fs.get(`OficinaTareas/${seg.tareaId}`).catch(() => null);
+    if (t?.plan?.length >= 4) {
+        const plan = t.plan.map((x, i) => i === 3 ? { ...x, estado, resultado: texto } : x);
+        await guardarTarea(fs, seg.tareaId, { plan, ...(cierra ? { estado: cierra, resumen: texto } : {}) });
+    }
+    await fs.set("Oficina/posicion", { seguimiento: cierra ? null : { ...seg, estado, texto } });
+    if (cierra) {
+        await fs.add("Agentes/grupo-area-it/mensajes", { de: "agente", agente: ID_AGENTE_POS, modelo: "", creadoEn: new Date(),
+            texto: `${cierra === "error" ? "Sara no pudo terminar el cambio de posicionamiento." : "Cerré el cambio de posicionamiento con Sara."} ${texto} Vuelvo a medir en la próxima revisión para ver si sirvió.`.slice(0, 1200) }).catch(() => {});
+    }
+    return { cambio: e, cierra };
+}
+
 async function turnoPosicion(env, fs, { ahora = new Date(), fuentes = {} } = {}) {
     const config = (await fs.get("Oficina/config")) || {};
     const cfg = reglaPos(config);
     if (!cfg.activo) return null;
-    const st = (await fs.get("Oficina/posicion")) || {};
+    let st = (await fs.get("Oficina/posicion")) || {};
+    await seguirCambio(fs, st).catch(() => {});
     if (!tocaRevisar(st, cfg, ahora)) return null;
+    if (st.seguimiento) st = (await fs.get("Oficina/posicion")) || st;
 
     const buscar = fuentes.buscar || ((p) => buscarSerper(env, p, cfg));
     const gsc = fuentes.gsc || (() => consultarGsc(env, cfg));
     const hayBusqueda = !!(fuentes.buscar || env.SERPER_API_KEY);
     const ronda = st.ronda || { inicio: ahora.toISOString(), hechos: {} };
     await estadoAgente(fs, "trabajando", "Revisando en qué puesto sale la página…");
+    const saraAhora = st.seguimiento ? [st.seguimiento.estado || "trabajando", st.seguimiento.texto || ""] : ["pendiente"];
+    if (!ronda.tareaId && st.seguimiento?.tareaId) ronda.tareaId = st.seguimiento.tareaId;   // la tarea sigue abierta: se reutiliza
     if (!ronda.tareaId) {
         const manual = !!st.solicitud;
         ronda.tareaId = await fs.add("OficinaTareas", {
@@ -274,7 +313,7 @@ async function turnoPosicion(env, fs, { ahora = new Date(), fuentes = {} } = {})
         }
         if (!fatal && cfg.palabras.some(p => !ronda.hechos[p])) {
             await fs.set("Oficina/posicion", { ronda, solicitud: null });
-            await guardarTarea(fs, ronda.tareaId, { plan: planDe(["trabajando", `${Object.keys(ronda.hechos).length} de ${cfg.palabras.length} palabras revisadas`], ["pendiente"], ["pendiente"]) });
+            await guardarTarea(fs, ronda.tareaId, { plan: planDe(["trabajando", `${Object.keys(ronda.hechos).length} de ${cfg.palabras.length} palabras revisadas`], ["pendiente"], ["pendiente"], saraAhora) });
             return { avance: Object.keys(ronda.hechos).length, total: cfg.palabras.length };
         }
     }
@@ -288,13 +327,19 @@ async function turnoPosicion(env, fs, { ahora = new Date(), fuentes = {} } = {})
     const dentro = resultados.filter(r => r.posicion && r.posicion <= cfg.meta).length;
     const tareas = { ...(st.tareas || {}) };
     const creadas = [], rechazos = [];
-    if (cfg.crearTareas && cfg.maxTareas > 0 && !fatal) {
+    let seg = st.seguimiento || null, pedidoTxt = "";
+    const candidatas = cfg.crearTareas && cfg.maxTareas > 0 && !fatal ? palabrasParaTarea(resultados, tareas, cfg, ahora) : [];
+    if (candidatas.length) {
         const crear = fuentes.pedirCambio || pedirCambio;
-        for (const r of palabrasParaTarea(resultados, tareas, cfg, ahora)) {
-            const res = await crear(env, { destino: "web", origen: "posicionamiento", firma: "pos-" + slugPalabra(r.palabra), pedido: pedidoParaSara(r, cfg),
-                contexto: JSON.stringify({ palabra: r.palabra, posicion: r.posicion, arriba: r.arriba }).slice(0, 1500) }, fs).catch(err => ({ omitido: err.message }));
-            if (res?.id && !res.omitido) { tareas[slugPalabra(r.palabra)] = ahora.toISOString(); creadas.push(r.palabra); }
-            else rechazos.push(`${r.palabra}: ${res?.omitido || "no se pudo crear"}`);
+        pedidoTxt = pedidoParaSara(candidatas, cfg);
+        const res = await crear(env, { destino: "web", origen: "posicionamiento", firma: "posicionamiento", pedido: pedidoTxt,
+            contexto: JSON.stringify(candidatas.map(r => ({ palabra: r.palabra, posicion: r.posicion, arriba: r.arriba }))).slice(0, 1500) }, fs).catch(err => ({ omitido: err.message }));
+        if (res?.id && !res.omitido) {
+            for (const r of candidatas) { tareas[slugPalabra(r.palabra)] = ahora.toISOString(); creadas.push(r.palabra); }
+            seg = { tareaId: ronda.tareaId, cambioId: res.id, estado: "trabajando", texto: "Sara está analizando el pedido de Nico." };
+        } else {
+            rechazos.push(res?.omitido || "no se pudo crear el pedido");
+            if (res?.id && !seg) seg = { tareaId: ronda.tareaId, cambioId: res.id, estado: "trabajando", texto: "Sara ya tenía un cambio de posicionamiento abierto." };
         }
     }
 
@@ -303,20 +348,24 @@ async function turnoPosicion(env, fs, { ahora = new Date(), fuentes = {} } = {})
     await fs.set("Oficina/posicion", {
         ultima: ahora.toISOString(), ronda: null, solicitud: null, resultados, gsc: g, tareas, historial,
         error: fatal || (hayBusqueda ? "" : "Sin SERPER_API_KEY se usa solo Search Console (no se mide el puesto exacto de palabras que aún no aparecen)."),
-        resumen, tareasCreadas: creadas
+        resumen, tareasCreadas: creadas, seguimiento: seg
     });
     const lineas = resultados.map(r => `• ${r.palabra}: ${r.error ? "error (" + r.error + ")" : r.posicion ? "puesto " + r.posicion : r.fuente === "gsc" ? "sin impresiones en Google" : "fuera del top 100"}`).join("\n");
     const falla = fatal || (hayBusqueda ? "" : "Sin clave de búsqueda");
     await guardarTarea(fs, ronda.tareaId, {
-        estado: fatal ? "error" : "terminada",
+        estado: fatal ? "error" : seg ? "en curso" : "terminada",
         plan: planDe(hayBusqueda ? [fatal ? "error" : "hecho", fatal || `${resultados.length} palabras revisadas · ${dentro} dentro del top ${cfg.meta}\n${lineas}`] : ["omitido", "Sin SERPER_API_KEY: las posiciones salen de Search Console"],
             [g.error ? "error" : "hecho", g.error || `Posición media ${g.posicionMedia ?? "—"} · ${g.clics ?? 0} clics · ${g.impresiones ?? 0} impresiones (28 días)` + (hayBusqueda ? "" : `\n${lineas}`)],
-            [rechazos.length && !creadas.length ? "error" : creadas.length ? "hecho" : "omitido", (creadas.length ? "Tareas para Sara: " + creadas.join(", ") : "") + (rechazos.length ? (creadas.length ? "\n" : "") + "No se pudo: " + rechazos.join("; ") : "") || (cfg.crearTareas ? "Nada que pasarle (todo en la meta o ya pedido hace poco)" : "Desactivado en la configuración")]),
-        resumen: `${resumen}.${creadas.length ? " Le pasé " + creadas.length + " tarea(s) a Sara." : ""}${g.error ? " Search Console: " + g.error : ""}${falla && !fatal ? " " + falla + "." : ""}`
+            [creadas.length ? "hecho" : rechazos.length && !seg ? "error" : "omitido",
+                creadas.length ? `Nico le pidió a Sara UN cambio con estas palabras: ${creadas.join(", ")}.\n\n${pedidoTxt}`
+                : rechazos.length ? "No se pudo pedir el cambio: " + rechazos.join("; ")
+                : cfg.crearTareas ? "Nada que pasarle (todo en la meta o ya pedido hace poco)" : "Desactivado en la configuración"],
+            seg ? [seg.estado, seg.texto] : [creadas.length || rechazos.length ? "omitido" : "omitido", "Sin cambio que hacer en esta revisión"]),
+        resumen: `${resumen}.${creadas.length ? " Le pasé un cambio a Sara con " + creadas.length + " palabra(s)." : ""}${g.error ? " Search Console: " + g.error : ""}${falla && !fatal ? " " + falla + "." : ""}`
     });
     // Nico habla en el grupo de IT para que se vea su trabajo y lo que le pasa a Sara.
     await fs.add("Agentes/grupo-area-it/mensajes", { de: "agente", agente: ID_AGENTE_POS, modelo: "", creadoEn: new Date(),
         texto: mensajeParaGrupo({ resultados, creadas, rechazos, g, cfg, hayBusqueda, fatal }).slice(0, 1200) }).catch(() => {});
-    await estadoAgente(fs, "libre", creadas.length ? `Le pasé ${creadas.length} tarea${creadas.length > 1 ? "s" : ""} a Sara` : resumen);
+    await estadoAgente(fs, "libre", creadas.length ? `Le pedí un cambio a Sara (${creadas.length} palabra${creadas.length > 1 ? "s" : ""})` : resumen);
     return { terminada: true, dentro, total: resultados.length, creadas, error: fatal || g.error || "" };
 }
