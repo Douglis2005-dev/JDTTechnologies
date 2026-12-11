@@ -41,6 +41,7 @@ export function reglaVueltasDev(config) {
 }
 const maxVueltasDe = async (fs) => reglaVueltasDev(await fs.get("Oficina/config").catch(() => null));          // propuestas de código que fallan (validación local o pruebas) antes de rendirse
 const MIN_PASO = 10;            // una etapa colgada más de esto se retoma
+const MAX_TOMAS_DEV = 3;        // veces que una etapa se puede tomar sin terminar (el worker se cortó) antes de darla por fallida
 const LIMITE_ETAPA_MS = 8 * 60000;
 const MAX_CODIGO = 180000;      // caracteres de código que se le pasan al modelo (unos 50k tokens)
 const MIN_COLGADO_GITHUB = 45;
@@ -277,14 +278,14 @@ export async function reintentarCambio(env, id, quien, fs = firestore(env)) {
     if (c.estado === "cambio_error" && c.etapa && esErrorDeCuota(c.error)) {
         const t = new Date().toISOString();
         const progreso = [...(c.progreso || []), { rol: "dueño", agente: "Tú", paso: "Seguir desde donde quedó (se agotó la cuota de los modelos)", estado: "hecho", inicio: t, fin: t, detalle: `Sigue en la etapa «${c.etapa}».` }].slice(-40);
-        await fs.set(`Propuestas/${id}`, { estado: "cambio_en_curso", fallosEtapa: 0, error: "", ultimoError: "", pausada: false, reintentadoPor: quien, progreso, actualizadaEn: new Date() });
+        await fs.set(`Propuestas/${id}`, { estado: "cambio_en_curso", fallosEtapa: 0, tomasDev: 0, error: "", ultimoError: "", pausada: false, reintentadoPor: quien, progreso, actualizadaEn: new Date() });
         return { estado: "cambio_en_curso", reanudada: true, etapa: c.etapa };
     }
     if (c.rama) await borrarRama(env, c).catch(() => {});
     const ahora = new Date();
     const progreso = [...(c.progreso || []), { rol: "dueño", agente: "Tú", paso: "Pidió reintentar", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: "Se empieza de nuevo desde el análisis." }];
     await fs.set(`Propuestas/${id}`, {
-        estado: "cambio_en_curso", etapa: "analizar", vueltas: 0, ampliaciones: 0, fallosEtapa: 0, ultimoError: "", error: "", razon: "", cambios: [], archivos: [],
+        estado: "cambio_en_curso", etapa: "analizar", vueltas: 0, ampliaciones: 0, fallosEtapa: 0, tomasDev: 0, ultimoError: "", error: "", razon: "", cambios: [], archivos: [],
         plan: "", mapa: "", rama: "", commitRama: "", prueba: null, ejecucion: "", muestra: null, muestraError: "", reintentadoPor: quien, reintentos: (c.reintentos || 0) + 1, progreso, actualizadaEn: ahora
     });
     return { estado: "cambio_en_curso" };
@@ -438,6 +439,17 @@ export async function avanzarDesarrollo(env, fs = firestore(env), abiertos = nul
         id = c.id;
     }
     const etapa = c.etapa === "proponer" ? "proponer" : "analizar";
+    // Una etapa que se toma una y otra vez sin terminar es una que tumba al worker (CPU, límite de peticiones):
+    // el error nunca alcanza a guardarse y el cambio se queda «en trabajo» para siempre tapando la cola.
+    // Se cierra con aviso, igual que los chats (MAX_TOMAS en conversaciones.js).
+    const tomas = (c.tomasDev || 0) + 1;
+    if (tomas > MAX_TOMAS_DEV) {
+        const msg = `La etapa «${etapa === "analizar" ? "analizar el pedido" : "proponer el cambio"}» se cortó ${MAX_TOMAS_DEV} veces sin terminar (el worker se quedó sin tiempo o sin peticiones). Reinténtalo o pide algo más acotado.`;
+        await fs.set(`Propuestas/${id}`, { estado: "cambio_error", error: msg, tomasDev: 0, progreso: avance(c, { cerrar: { rol: "desarrollador", estado: "error", detalle: msg } }), actualizadaEn: new Date() });
+        await soltar(fs, { paso: null, enCurso: "" });
+        return { id, etapa, error: msg, final: true, cortado: true };
+    }
+    await fs.set(`Propuestas/${id}`, { tomasDev: tomas });
     await fs.set("Oficina/desarrollo", { enCurso: id, paso: { etapa, en: new Date() } });
     if (c.destino === "repo") {
         // El acceso se puede quitar desde la página: se usa la configuración de ahora, no la de cuando se pidió.
@@ -455,6 +467,7 @@ export async function avanzarDesarrollo(env, fs = firestore(env), abiertos = nul
     try {
         if (!dev) throw new Error(dest.sinAgente);
         const r = etapa === "analizar" ? await analizar(env, fs, c, dev) : await proponer(env, fs, c, dev);
+        await fs.set(`Propuestas/${id}`, { tomasDev: 0 }).catch(() => {});
         await soltar(fs, { paso: null, ...(r.libre ? { enCurso: "" } : {}) });
         return { id, etapa, ...r };
     } catch (err) {
@@ -463,8 +476,8 @@ export async function avanzarDesarrollo(env, fs = firestore(env), abiertos = nul
         const final = !dev || fallos >= 2;
         const progreso = avance(c, { cerrar: { rol: "desarrollador", estado: "error", detalle: msg } });
         await fs.set(`Propuestas/${id}`, final
-            ? { estado: "cambio_error", error: msg, progreso, actualizadaEn: new Date() }
-            : { fallosEtapa: fallos, progreso, actualizadaEn: new Date() });
+            ? { estado: "cambio_error", error: msg, tomasDev: 0, progreso, actualizadaEn: new Date() }
+            : { fallosEtapa: fallos, tomasDev: 0, progreso, actualizadaEn: new Date() });
         await soltar(fs, { paso: null, ...(final ? { enCurso: "" } : {}) });
         if (dev) await estadoDev(fs, final ? "error" : "libre", final ? "No pude con un cambio" : "", dev);
         return { id, etapa, error: msg, final };
