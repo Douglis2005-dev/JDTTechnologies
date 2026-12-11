@@ -259,6 +259,16 @@
 }
 .of-modelos label { display: flex; align-items: center; gap: .5rem; cursor: pointer; font-size: .9rem; }
 .of-peligro { margin-right: auto; color: #ff6b6b; }
+/* Botones de solo icono (reintentar, pausar, continuar, eliminar) */
+.of-ico { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border-radius: 10px; border: 1px solid var(--of-linea); background: transparent; color: var(--text-muted, #94A3B8); cursor: pointer; transition: color .15s, border-color .15s, background .15s, transform .1s; }
+.of-ico:hover:not(:disabled) { color: var(--text, #fff); border-color: currentColor; background: rgba(255, 255, 255, .05); }
+.of-ico:active:not(:disabled) { transform: scale(.94); }
+.of-ico:focus-visible { outline: 2px solid #FACC15; outline-offset: 2px; }
+.of-ico:disabled { opacity: .45; cursor: default; }
+.of-ico-primario { color: #FACC15; border-color: rgba(250, 204, 21, .45); }
+.of-ico-primario:hover:not(:disabled) { color: #FDE047; background: rgba(250, 204, 21, .1); }
+.of-ico.of-peligro { margin: 0 0 0 auto; }
+.of-ico.of-peligro:hover:not(:disabled) { color: #ff6b6b; background: rgba(255, 107, 107, .1); }
 
 @media (max-width: 1080px) {
     .of-layout { grid-template-columns: 1fr; }

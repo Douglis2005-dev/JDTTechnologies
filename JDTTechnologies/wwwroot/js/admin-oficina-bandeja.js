@@ -295,7 +295,7 @@ function tarjetaPropuesta(ctx, p) {
         const msg = el("p", "adm-msg");
         const trabada = ESPERA_GITHUB.has(p.estado) && minutosDesdeFecha(p.actualizadaEn) >= 3;
         if (/^error/.test(p.estado || "") && !p.esperaIT || trabada) {
-            const b = boton("Reintentar", "adm-btn adm-btn-primary");
+            const b = botonIcono("reintentar", "Reintentar", "of-ico-primario");
             b.addEventListener("click", async () => {
                 b.disabled = true;
                 ctx.setMsg(msg, p.guion && p.banner ? "Enviando la pieza otra vez a GitHub…" : "Empezando otra pieza…");
@@ -323,7 +323,7 @@ function minutosDesdeFecha(f) {
 /** «Pausar» / «Continuar»: el trabajo se queda quieto (sin gastar modelos) hasta que se retome donde iba. */
 function botonPausa(ctx, base, pausada, acciones, msg) {
     if (!ctx.canEdit) return;
-    const b = boton(pausada ? "Continuar" : "Pausar", "adm-btn adm-btn-ghost");
+    const b = botonIcono(pausada ? "continuar" : "pausar", pausada ? "Continuar" : "Pausar");
     b.addEventListener("click", async () => {
         b.disabled = true; ctx.setMsg(msg, pausada ? "Retomando…" : "Pausando…");
         try { await api(ctx, `${base}/${pausada ? "continuar" : "pausar"}`); ctx.setMsg(msg, ""); }
@@ -334,7 +334,7 @@ function botonPausa(ctx, base, pausada, acciones, msg) {
 
 function botonEliminarPropuesta(ctx, p, acciones, msg) {
     if (!ctx.canEdit) return;
-    const b = boton("Eliminar", "adm-btn adm-btn-ghost of-peligro");
+    const b = botonIcono("eliminar", "Eliminar", "of-peligro");
     b.addEventListener("click", async () => {
         const aviso = p.estado === "publicada" ? "¿Quitar esta pieza de la bandeja? Lo que ya está en el repositorio se queda."
             : ESPERA_GITHUB.has(p.estado) ? "¿Eliminar esta ejecución? El equipo la deja y GitHub puede seguir un rato con ella, pero su resultado se descarta."
@@ -596,12 +596,12 @@ function botonesDueño(ctx, c, acciones, msg) {
     };
     if (c.estado === "cambio_en_curso") botonPausa(ctx, `/cambios/${c.id}`, c.pausada, acciones, msg);
     if (/error|descartado|rechazado|mostrado/.test(c.estado || "")) {
-        const b = boton(c.estado === "cambio_mostrado" ? "Generar otra" : "Reintentar", "adm-btn adm-btn-ghost");
+        const b = botonIcono("reintentar", c.estado === "cambio_mostrado" ? "Generar otra" : "Reintentar");
         b.addEventListener("click", () => llamar(b, "reintentar", c.tipoTarea === "muestra" ? "Pidiendo otra muestra a GitHub…" : c.destino === "web" ? "La especialista SEO lo retoma en los próximos minutos…" : "El desarrollador lo retoma en los próximos minutos…"));
         acciones.appendChild(b);
     }
     if (!/probando|aplicando/.test(c.estado || "")) {
-        const b = boton("Eliminar", "adm-btn adm-btn-ghost of-peligro");
+        const b = botonIcono("eliminar", "Eliminar", "of-peligro");
         b.addEventListener("click", () => {
             if (confirm("¿Eliminar este cambio de código? Se borra su historial" + (c.rama && c.estado !== "cambio_aplicado" ? " y su rama en GitHub" : "") + (c.estado === "cambio_aplicado" ? " (lo que ya está en main se queda)" : "") + ".")) llamar(b, "borrar", "Eliminando…");
         });
@@ -642,6 +642,23 @@ function el(tag, clase, texto) {
     if (clase) n.className = clase;
     if (texto !== undefined) n.textContent = texto;
     return n;
+}
+/** Iconos de acción (trazo fino, hereda el color del texto). */
+const ICONOS_ACCION = {
+    reintentar: '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>',
+    pausar: '<rect x="6.5" y="5" width="3.5" height="14" rx="1"/><rect x="14" y="5" width="3.5" height="14" rx="1"/>',
+    continuar: '<path d="M7 4.8v14.4a.8.8 0 0 0 1.2.7l11.5-7.2a.8.8 0 0 0 0-1.4L8.2 4.1A.8.8 0 0 0 7 4.8Z"/>',
+    eliminar: '<path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l.8 12.2a1 1 0 0 0 1 .8h7.4a1 1 0 0 0 1-.8L17.5 7"/><path d="M10 11v5M14 11v5"/>'
+};
+/** Botón de solo icono: accesible (aria-label) y con la etiqueta como ayuda al pasar el cursor. */
+export function botonIcono(icono, etiqueta, clase = "") {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "of-ico " + clase;
+    b.title = etiqueta;
+    b.setAttribute("aria-label", etiqueta);
+    b.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONOS_ACCION[icono]}</svg>`;
+    return b;
 }
 function boton(texto, clase) { const b = el("button", clase, texto); b.type = "button"; return b; }
 function enlace(texto, url) {

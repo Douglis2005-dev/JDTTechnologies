@@ -25,7 +25,7 @@ import {
     onSnapshot, query, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { crearEscena, dibujarRetrato, VESTUARIO } from "./admin-oficina-escena.js";
-import { iniciarBandeja, resumenBandeja, api, lineasCambios, pasaFiltroTarea } from "./admin-oficina-bandeja.js";
+import { iniciarBandeja, resumenBandeja, api, lineasCambios, pasaFiltroTarea, botonIcono } from "./admin-oficina-bandeja.js";
 import { iniciarGrupos } from "./admin-oficina-grupos.js";
 import { iniciarAvisos } from "./admin-oficina-avisos.js";
 import { iniciarRepos } from "./admin-oficina-repos.js";
@@ -621,7 +621,7 @@ function botonesTarea(ctx, t) {
         });
         pie.append(si, no);
     } else if (t.estado !== "planeando" && t.estado !== "en curso" && t.estado !== "aprobada" && t.estado !== "rechazada") {
-        const r = document.createElement("button"); r.type = "button"; r.className = "adm-btn adm-btn-ghost"; r.textContent = "Reintentar";
+        const r = botonIcono("reintentar", "Reintentar");
         r.addEventListener("click", async (e) => {
             e.preventDefault();
             r.disabled = true;
@@ -637,7 +637,7 @@ function botonesTarea(ctx, t) {
         pie.appendChild(r);
     }
     if (t.estado === "planeando" || t.estado === "en curso") {
-        const pz = document.createElement("button"); pz.type = "button"; pz.className = "adm-btn adm-btn-ghost"; pz.textContent = t.pausada ? "Continuar" : "Pausar";
+        const pz = botonIcono(t.pausada ? "continuar" : "pausar", t.pausada ? "Continuar" : "Pausar");
         pz.addEventListener("click", async (e) => {
             e.preventDefault();
             pz.disabled = true; ctx.setMsg(msg, t.pausada ? "Retomando…" : "Pausando…");
@@ -646,7 +646,7 @@ function botonesTarea(ctx, t) {
         });
         pie.appendChild(pz);
     }
-    const b = document.createElement("button"); b.type = "button"; b.className = "adm-btn adm-btn-ghost of-peligro"; b.textContent = "Eliminar";
+    const b = botonIcono("eliminar", "Eliminar", "of-peligro");
     b.addEventListener("click", async (e) => {
         e.preventDefault();
         if (!confirm("¿Eliminar esta tarea de equipo y su historial?")) return;
