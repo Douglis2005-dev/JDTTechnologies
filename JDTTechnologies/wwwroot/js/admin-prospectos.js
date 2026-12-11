@@ -2,15 +2,17 @@
    JDT TECHNOLOGICS — Prospectos
    ============================================ */
 import {
-    collection, getDocs, doc, updateDoc, serverTimestamp
+    collection, getDocs, doc, updateDoc, serverTimestamp, query, orderBy, limit, startAfter, where, documentId, getCountFromServer
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 const COLLECTION = "Prospectos";
+// Se leen de a 100 y los totales salen de consultas de conteo (casi gratis): abrir la pestaña ya no lee toda la colección.
+const PAGINA = 100;
 
 export async function initProspectosModule({
     db, currentUser, $, setMsg, withTimeout, perms
 }) {
-    const ctx = { db, currentUser, $, setMsg, withTimeout, perms, all: [], current: null };
+    const ctx = { db, currentUser, $, setMsg, withTimeout, perms, all: [], current: null, cursor: null, completo: false, totales: null };
 
     ctx.canEdit = !!perms.prospectos_editar;
 
@@ -18,6 +20,7 @@ export async function initProspectosModule({
 
     wireFilters(ctx);
     wireRefresh(ctx);
+    wirePager(ctx);
     wireCsv(ctx);
     wireDialog(ctx);
 
@@ -25,13 +28,36 @@ export async function initProspectosModule({
 }
 
 /* ---------- Carga ---------- */
-async function loadProspectos(ctx) {
+/** Trae una página (o todas, si todo=true). Sin `mas`, empieza de cero. Orden por id: incluye a todos aunque les falte algún campo. */
+async function traer(ctx, { mas = false, todo = false } = {}) {
+    if (!mas) { ctx.all = []; ctx.cursor = null; ctx.completo = false; }
+    do {
+        const q = query(collection(ctx.db, COLLECTION), orderBy(documentId()), ...(ctx.cursor ? [startAfter(ctx.cursor)] : []), limit(PAGINA));
+        const snap = await ctx.withTimeout(getDocs(q));
+        ctx.all.push(...snap.docs.map(d => ({ id: d.id, ...d.data() })));
+        ctx.cursor = snap.docs[snap.docs.length - 1] || ctx.cursor;
+        ctx.completo = snap.docs.length < PAGINA;
+    } while (todo && !ctx.completo);
+}
+
+/** Totales del encabezado con consultas de conteo (≈1 lectura cada 1000 documentos). Si fallan, se usa lo cargado. */
+async function contarTotales(ctx) {
+    const col = collection(ctx.db, COLLECTION);
+    const n = async (q) => (await ctx.withTimeout(getCountFromServer(q))).data().count;
+    try {
+        const [total, listos, enviados, respondieron] = await Promise.all([n(col), n(query(col, where("estado", "==", "borrador_listo"))),
+            n(query(col, where("estado", "==", "enviado"))), n(query(col, where("estado", "==", "respondio")))]);
+        ctx.totales = { total, borrador_listo: listos, enviado: enviados, respondio: respondieron };
+    } catch (err) { console.warn("[prospectos] conteo:", err.message || err); ctx.totales = null; }
+}
+
+async function loadProspectos(ctx, opciones = {}) {
     const msg = ctx.$("prospectosMsg");
     ctx.setMsg(msg, "Cargando prospectos…");
     ctx.$("refreshProspectosBtn").disabled = true;
     try {
-        const snap = await ctx.withTimeout(getDocs(collection(ctx.db, COLLECTION)));
-        ctx.all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        await traer(ctx, opciones);
+        if (!opciones.mas) await contarTotales(ctx);
         ctx.setMsg(msg, "");
         fillOptions(ctx);
         render(ctx);
@@ -134,17 +160,22 @@ function fillOptions(ctx) {
 
 /* ---------- Render ---------- */
 function render(ctx) {
-    ctx.$("statProspectosTotal").textContent = ctx.all.length;
-    ctx.$("statProspectosListos").textContent = ctx.all.filter(p => p.estado === "borrador_listo").length;
-    ctx.$("statProspectosContactados").textContent = ctx.all.filter(p => p.estado === "enviado").length;
-    ctx.$("statProspectosRespondieron").textContent = ctx.all.filter(p => p.estado === "respondio").length;
+    const t = ctx.totales, cuenta = (e) => ctx.all.filter(p => p.estado === e).length;
+    ctx.$("statProspectosTotal").textContent = t ? t.total : ctx.all.length;
+    ctx.$("statProspectosListos").textContent = t ? t.borrador_listo : cuenta("borrador_listo");
+    ctx.$("statProspectosContactados").textContent = t ? t.enviado : cuenta("enviado");
+    ctx.$("statProspectosRespondieron").textContent = t ? t.respondio : cuenta("respondio");
 
     const rows = filtered(ctx).sort(ORDENES[valor(ctx, "fProspectoOrden")] || ORDENES.score);
     const conteo = ctx.$("prospectosConteo");
     if (conteo) {
         const conPagina = ctx.all.filter(p => paginaPropuesta(p)).length;
-        conteo.textContent = `Mostrando ${rows.length} de ${ctx.all.length} prospectos · ${conPagina} con página propuesta`;
+        const total = ctx.totales?.total ?? ctx.all.length;
+        const hayFiltro = FILTROS.some(id => { const v = valor(ctx, id); return v && !(id === "fProspectoOrden" && v === "score"); });
+        conteo.textContent = `Mostrando ${rows.length} de ${ctx.all.length} prospectos cargados${total > ctx.all.length ? ` (hay ${total})` : ""} · ${conPagina} con página propuesta`
+            + (hayFiltro && !ctx.completo ? " · Los filtros y la búsqueda solo miran lo cargado" : "");
     }
+    pintarPager(ctx);
     const body = ctx.$("prospectosBody");
     body.replaceChildren();
 
@@ -302,6 +333,7 @@ function wireDialog(ctx) {
                 estado: next,
                 actualizadoEn: serverTimestamp()
             }));
+            moverTotal(ctx, ctx.current.estado, next);
             ctx.current.estado = next;
             ctx.setMsg(ctx.$("pMsg"), "Estado actualizado.", "success");
             render(ctx);
@@ -326,6 +358,7 @@ async function markAsSent(ctx, p) {
             estado: "enviado",
             enviadoEn: serverTimestamp()
         });
+        moverTotal(ctx, p.estado, "enviado");
         p.estado = "enviado";
         render(ctx);
     } catch (err) {
@@ -333,10 +366,18 @@ async function markAsSent(ctx, p) {
     }
 }
 
+/** Mantiene los totales del encabezado al cambiar un estado, sin volver a contar. */
+function moverTotal(ctx, de, a) {
+    const t = ctx.totales; if (!t || de === a) return;
+    if (typeof t[de] === "number") t[de] = Math.max(0, t[de] - 1);
+    if (typeof t[a] === "number") t[a] += 1;
+}
+
 /* ---------- Filtros, botones, CSV ---------- */
+const FILTROS = ["fProspectoSearch", "fProspectoFuente", "fProspectoEstado", "fProspectoBarrio", "fProspectoPagina",
+    "fProspectoTelefono", "fProspectoWeb", "fProspectoRating", "fProspectoScore", "fProspectoOrden"];
 function wireFilters(ctx) {
-    const ids = ["fProspectoSearch", "fProspectoFuente", "fProspectoEstado", "fProspectoBarrio", "fProspectoPagina",
-        "fProspectoTelefono", "fProspectoWeb", "fProspectoRating", "fProspectoScore", "fProspectoOrden"];
+    const ids = FILTROS;
     ids.forEach(id => {
         const el = ctx.$(id);
         if (el) { el.addEventListener("input", () => render(ctx)); el.addEventListener("change", () => render(ctx)); }
@@ -349,8 +390,22 @@ function wireFilters(ctx) {
 function wireRefresh(ctx) {
     ctx.$("refreshProspectosBtn").addEventListener("click", () => loadProspectos(ctx));
 }
+function pintarPager(ctx) {
+    const caja = ctx.$("prospectosPager"); if (!caja) return;
+    const total = ctx.totales?.total, faltan = total ? Math.max(0, total - ctx.all.length) : null;
+    caja.hidden = ctx.completo;
+    ctx.$("prospectosMasBtn").textContent = faltan ? `Cargar ${Math.min(PAGINA, faltan)} más (faltan ${faltan})` : `Cargar ${PAGINA} más`;
+}
+function wirePager(ctx) {
+    const con = (btn, opciones) => ctx.$(btn)?.addEventListener("click", async () => {
+        ctx.$("prospectosMasBtn").disabled = ctx.$("prospectosTodoBtn").disabled = true;
+        try { await loadProspectos(ctx, { mas: true, ...opciones }); } finally { ctx.$("prospectosMasBtn").disabled = ctx.$("prospectosTodoBtn").disabled = false; }
+    });
+    con("prospectosMasBtn", {}); con("prospectosTodoBtn", { todo: true });
+}
 function wireCsv(ctx) {
-    ctx.$("exportCsvProspectosBtn").addEventListener("click", () => {
+    ctx.$("exportCsvProspectosBtn").addEventListener("click", async () => {
+        if (!ctx.completo) await loadProspectos(ctx, { mas: true, todo: true });   // el CSV debe traer todos, no solo la primera página
         const esc = v => '"' + String(v ?? "").replace(/"/g, '""') + '"';
         const rows = filtered(ctx);
         const head = ["Nombre", "Teléfono", "Barrio", "Dirección", "Rating", "Reseñas", "Score", "Estado", "Página propuesta", "Mensaje"];

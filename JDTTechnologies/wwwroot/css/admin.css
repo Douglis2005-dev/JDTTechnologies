@@ -1674,3 +1674,7 @@ body.adm-layout::before {
   }
   .adm-nav-link .adm-nav-count { position: absolute; top: -4px; right: -4px; }
 }
+
+/* Paginador de prospectos: cargar de a 100 para cuidar las lecturas de Firestore */
+.adm-pager { display: flex; flex-wrap: wrap; justify-content: center; gap: .6rem; margin: 1rem 0 0; }
+.adm-pager[hidden] { display: none; }
