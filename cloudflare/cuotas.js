@@ -99,21 +99,27 @@ export async function anotarTope(fs, id, limite) {
     if (fs) await fs.set("Oficina/cuotas", { [campo]: dato }).catch(() => {});
 }
 
-export const _reiniciarCache = () => { cache = { cuotas: null, catalogo: null, ahorro: null, leido: 0 }; usoCache = { dia: "", datos: {}, leido: 0 }; };
+export const _reiniciarCache = () => { cache = { cuotas: null, catalogo: null, ahorro: null, leido: 0 }; usoCache = { dia: "", datos: {}, leido: 0 }; usoLeyendo = null; };
 
 /* ---------- Uso del día en Firestore (OficinaUso/{día de Bogotá}) ----------
  * Sin KV, los «límites diarios» del catálogo no se contaban y nada frenaba el gasto. Ahora se cuentan aquí, sin configurar nada.
  * Es un conteo aproximado (dos pedidos a la vez pueden contarse como uno), suficiente para frenar a tiempo. */
 const diaBogota = () => new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);
 let usoCache = { dia: "", datos: {}, leido: 0 };
+let usoLeyendo = null;   // lectura en curso: las consultas simultáneas (el modo ahorro mira todos los modelos a la vez) la comparten
 export async function usoDelDia(fs) {
     const dia = diaBogota();
     if (usoCache.dia === dia && Date.now() - usoCache.leido < 20000) return usoCache.datos;
-    const d = fs ? await fs.get(`OficinaUso/${dia}`).catch(() => null) : null;
-    const datos = {};
-    for (const [k, v] of Object.entries(d || {})) if (typeof v === "number") datos[k] = v;
-    usoCache = { dia, datos, leido: Date.now() };
-    return datos;
+    if (usoLeyendo?.dia === dia) return usoLeyendo.promesa;
+    const promesa = (async () => {
+        const d = fs ? await fs.get(`OficinaUso/${dia}`).catch(() => null) : null;
+        const datos = {};
+        for (const [k, v] of Object.entries(d || {})) if (typeof v === "number") datos[k] = v;
+        usoCache = { dia, datos, leido: Date.now() };
+        return datos;
+    })();
+    usoLeyendo = { dia, promesa };
+    try { return await promesa; } finally { if (usoLeyendo?.promesa === promesa) usoLeyendo = null; }
 }
 export async function sumarUsoDia(fs, id) {
     const datos = await usoDelDia(fs), k = claveCampo(id);

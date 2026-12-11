@@ -178,6 +178,11 @@ async function chat(body, env) {
     const queda = () => fin - Date.now();
     const espera = () => Math.max(5000, Math.min(TIMEOUT_MS, queda() - 1500));
     let proximoCupo = null;
+    // Tope de llamadas reales a modelos (lo usa el turno del cron): cada intento es una petición más y el worker tiene
+    // pocas por ejecución; si se pasa, ni siquiera alcanza a guardar el error y la tarea se queda colgada.
+    const maxLlamadas = body.maxLlamadas > 0 ? body.maxLlamadas : Infinity;
+    let llamadas = 0;
+    const otraLlamada = () => { if (llamadas >= maxLlamadas) return false; llamadas++; return true; };
     for (const { id, limiteDia } of modelos) {
         const agotado = agotadoHasta(cuotas, id);
         if (agotado) {
@@ -192,6 +197,7 @@ async function chat(body, env) {
         if (!cfg) { intentos.push({ modelo: id, error: "proveedor desconocido" }); continue; }
         if (!env[cfg.clave]) { intentos.push({ modelo: id, error: "sin clave configurada" }); continue; }
         if (limiteDia > 0 && (await usoDe(env, id, fsCuotas)) >= limiteDia) { intentos.push({ modelo: id, error: "límite diario alcanzado", cuota: true }); continue; }
+        if (!otraLlamada()) { intentos.push({ modelo: id, error: `no se probó: ya van ${maxLlamadas} intentos en este turno` }); break; }
         try {
             let texto;
             // Si ya sabemos que este modelo acepta pocos tokens por pedido, se recorta de una vez (sin gastar un intento).
@@ -206,7 +212,7 @@ async function chat(body, env) {
                 const f = factorParaCaber(err.message);
                 const lim0 = String(err.message).match(/Limit\s*:?\s*(\d+)/i);
                 if (f && lim0) await anotarTope(fsCuotas, id, +lim0[1]);
-                if (!f || !recortable || queda() < 10000) throw err;
+                if (!f || !recortable || queda() < 10000 || !otraLlamada()) throw err;
                 const chico = achicar(sistema, mensajes, f);
                 texto = await llamar(cfg, env[cfg.clave], modelo, chico.sistema, chico.mensajes, !!body.json, espera());
             }
@@ -230,7 +236,7 @@ async function chat(body, env) {
     if (temporales.length && queda() > PAUSA_REINTENTO_MS + 15000) {
         await new Promise(r => setTimeout(r, PAUSA_REINTENTO_MS));
         for (const { cfg, id, modelo } of temporales) {
-            if (queda() < 10000) break;
+            if (queda() < 10000 || !otraLlamada()) break;
             try {
                 const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json, espera());
                 validarRespuesta(texto, body);

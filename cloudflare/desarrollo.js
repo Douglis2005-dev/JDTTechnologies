@@ -41,7 +41,8 @@ export function reglaVueltasDev(config) {
 }
 const maxVueltasDe = async (fs) => reglaVueltasDev(await fs.get("Oficina/config").catch(() => null));          // propuestas de código que fallan (validación local o pruebas) antes de rendirse
 const MIN_PASO = 10;            // una etapa colgada más de esto se retoma
-const MAX_TOMAS_DEV = 3;        // veces que una etapa se puede tomar sin terminar (el worker se cortó) antes de darla por fallida
+const MAX_TOMAS_DEV = 3;
+const MAX_LLAMADAS_TURNO = 5;   // intentos de modelo por etapa: el turno lee 12 scripts y el worker tiene ~50 peticiones por ejecución        // veces que una etapa se puede tomar sin terminar (el worker se cortó) antes de darla por fallida
 const LIMITE_ETAPA_MS = 8 * 60000;
 const MAX_CODIGO = 180000;      // caracteres de código que se le pasan al modelo (unos 50k tokens)
 const MIN_COLGADO_GITHUB = 45;
@@ -769,7 +770,7 @@ export async function revisionQA(env, fs, c, cambios, resumen, textos) {
 No rechaces por estilo ni por gustos. Si el pedido nombra un valor o un cambio concreto (p. ej. «noise_scale 0.4»), hacerlo NO es un motivo de rechazo: es lo que se pidió. Y si por eso una prueba que esperaba el valor viejo se actualiza al valor nuevo, tampoco: eso no es debilitarla. «Podría fallar si…» sin una razón concreta en el código tampoco es motivo.
 ${aprendido ? aprendido + "\n" : ""} Respondes SOLO JSON: {"aprobado": true|false, "problemas": ["concretos, máx. 4"], "nota": "una línea para el dueño"}`.trim(),
         mensajes: [{ role: "user", content: `Pedido del dueño: ${c.pedido}\n${c.plan ? `Plan acordado: ${c.plan}\n` : ""}Resumen del desarrollador: ${resumen}\n\nCambios propuestos:\n${diff}` }],
-        json: true, claves: ["aprobado", "problemas"], limiteMs: 90000, agente: qa.id, prioridad: "normal"
+        json: true, claves: ["aprobado", "problemas"], limiteMs: 90000, agente: qa.id, prioridad: "normal", maxLlamadas: MAX_LLAMADAS_TURNO
     });
     const d = leerJSON(r.texto);
     const problemas = (Array.isArray(d.problemas) ? d.problemas : []).map(x => recortar(String(x), 300)).filter(Boolean).slice(0, 4);
@@ -1114,7 +1115,7 @@ async function llamar(env, fs, dev, sistema, pedido, claves = []) {
         modelos: (await cadenaOrdenada(fs, dev, cadena(dev))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
         sistema: [dev.prompt || "", instruccionesArea(config, dev), await memoria(fs, dev), sistema].filter(Boolean).join("\n\n"),
         mensajes: [{ role: "user", content: pedido }],
-        json: true, claves, limiteMs: LIMITE_ETAPA_MS, maxCaracteres: MAX_CODIGO + 20000, noRecortar: true, agente: dev.id, prioridad: "normal"
+        json: true, claves, limiteMs: LIMITE_ETAPA_MS, maxCaracteres: MAX_CODIGO + 20000, noRecortar: true, agente: dev.id, prioridad: "normal", maxLlamadas: MAX_LLAMADAS_TURNO
     });
     return { json: leerJSON(r.texto), modeloId: r.modelo, modelo: r.modelo + (r.intentos?.length ? ` (tras ${r.intentos.length} fallido${r.intentos.length > 1 ? "s" : ""})` : "") };
 }
