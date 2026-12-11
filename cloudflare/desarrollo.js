@@ -389,13 +389,22 @@ export async function cambioAplicado(env, { id, ok, commit = "", error = "", eje
 /* ============================================
    Turno del cron (una etapa por vez)
    ============================================ */
-export async function avanzarDesarrollo(env, fs = firestore(env)) {
+/** Varios estados de Propuestas en una sola consulta (si el cliente de Firestore no la tiene, una por estado). */
+export async function propuestasEn(fs, estados, limite = 20) {
+    if (fs.whereIn) return fs.whereIn("Propuestas", "estado", estados, limite);
+    return (await Promise.all(estados.map(e => fs.where("Propuestas", "estado", e, limite).catch(() => [])))).flat();
+}
+
+/** `abiertos`: propuestas en cambio_en_curso / cambio_probando que el reloj ya leyó este minuto (evita repetir la consulta). */
+export async function avanzarDesarrollo(env, fs = firestore(env), abiertos = null) {
+    // Sin ningún cambio en curso no hay nada que tomar: no se lee ni el candado (un minuto sin trabajo cuesta una sola consulta).
+    if (abiertos && !abiertos.some(c => c.estado === "cambio_en_curso")) return null;
     const d = (await fs.get("Oficina/desarrollo")) || {};
     if (d.paso?.en && minutosDesde(d.paso.en) < MIN_PASO) return { ocupado: d.paso.etapa };
     let id = d.enCurso;
     let c = id ? await fs.get(`Propuestas/${id}`) : null;
     if (!c || c.estado !== "cambio_en_curso") {
-        const cola = (await fs.where("Propuestas", "estado", "cambio_en_curso", 10).catch(() => []))
+        const cola = (abiertos ? abiertos.filter(x => x.estado === "cambio_en_curso") : await fs.where("Propuestas", "estado", "cambio_en_curso", 10).catch(() => []))
             .sort((a, b) => new Date(a.creadaEn) - new Date(b.creadaEn));
         c = cola[0];
         if (!c) { if (d.enCurso) await fs.set("Oficina/desarrollo", { enCurso: "", paso: null }); return null; }
@@ -865,8 +874,8 @@ export async function probarRepo(env, { repo, rama = "main" }) {
 /** Vigilante (cada 5 min): cambios que GitHub no devolvió. */
 export async function vigilarDesarrollo(fs) {
     const colgados = [];
-    for (const est of ["cambio_probando", "cambio_aplicando"]) {
-        for (const c of await fs.where("Propuestas", "estado", est, 10).catch(() => [])) {
+    {
+        for (const c of await propuestasEn(fs, ["cambio_probando", "cambio_aplicando"], 20).catch(() => [])) {
             if (minutosDesde(c.actualizadaEn) < MIN_COLGADO_GITHUB) continue;
             const motivo = c.destino === "repo" ? `La revisión del cambio en ${c.repoCfg?.repo || "el repositorio"} no terminó en ${MIN_COLGADO_GITHUB} minutos. Dale «Reintentar».` : `GitHub Actions no respondió en ${MIN_COLGADO_GITHUB} minutos (revisa el flujo ${c.destino === "web" ? "oficina-seo en JDTTechnologies" : (c.tipoTarea === "muestra" ? "oficina-render" : "oficina-cambio") + " en jdt-contenido"}).`;
             await fs.set(`Propuestas/${c.id}`, { estado: "cambio_error", error: motivo, progreso: avance(c, { cerrar: { estado: "error", detalle: motivo } }), actualizadaEn: new Date() }).catch(() => {});
@@ -999,8 +1008,8 @@ async function aplicarWeb(env, fs, c, quien) {
 }
 
 /** Cada 2 minutos: lee el resultado de la prueba SEO en GitHub Actions para las ramas que esperan. */
-export async function revisarPruebasWeb(env, fs = firestore(env)) {
-    const pendientes = (await fs.where("Propuestas", "estado", "cambio_probando", 10).catch(() => [])).filter(c => c.destino === "web" && c.commitRama);
+export async function revisarPruebasWeb(env, fs = firestore(env), abiertos = null) {
+    const pendientes = (abiertos ? abiertos.filter(x => x.estado === "cambio_probando") : await fs.where("Propuestas", "estado", "cambio_probando", 10).catch(() => [])).filter(c => c.destino === "web" && c.commitRama);
     const hechos = [];
     for (const c of pendientes.slice(0, 2)) {
         try {

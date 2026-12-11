@@ -30,7 +30,11 @@ export async function tokenGoogle(env, scope) {
     return d.access_token;
 }
 
-export function firestore(env) {
+// Memoria del reloj: Oficina/config casi nunca cambia y se leía varias veces por minuto. Solo la usa el turno del cron
+// (firestore(env, { memoConfig: ms })): las pantallas y los endpoints siempre leen lo último. Cualquier set en este
+// mismo isolate la invalida; un cambio hecho desde la página se ve en el reloj en menos de `memoConfig` ms.
+const memoCfg = { t: 0, valor: undefined };
+export function firestore(env, { memoConfig = 0 } = {}) {
     const proyecto = env.FIREBASE_PROJECT_ID;
     const db = env.FIRESTORE_DB || "(default)";
     const raiz = `projects/${proyecto}/databases/${db}/documents`;
@@ -69,8 +73,25 @@ export function firestore(env) {
     return {
         /** Lee un documento: devuelve objeto JS o null. ruta: "Agentes/jefe" */
         async get(ruta) {
+            const memo = memoConfig > 0 && ruta === "Oficina/config";
+            if (memo && memoCfg.valor !== undefined && Date.now() - memoCfg.t < memoConfig) return memoCfg.valor ? structuredClone(memoCfg.valor) : null;
             const d = await pedir(`${base}/${ruta}`);
-            return d ? { id: d.name.split("/").pop(), ...desdeCampos(d.fields || {}) } : null;
+            const valor = d ? { id: d.name.split("/").pop(), ...desdeCampos(d.fields || {}) } : null;
+            if (memo) { memoCfg.t = Date.now(); memoCfg.valor = valor; }
+            return valor;
+        },
+        /** Varios valores de un campo en UNA consulta (campo IN [...]); cuenta como una sola lectura si no hay nada. */
+        async whereIn(coleccion, campo, valores, limite = 50, campos = null) {
+            const d = await pedir(`${base}:runQuery`, {
+                method: "POST",
+                body: JSON.stringify({ structuredQuery: {
+                    ...(campos?.length ? { select: { fields: campos.map(fieldPath => ({ fieldPath })) } } : {}),
+                    from: [{ collectionId: coleccion }],
+                    where: { fieldFilter: { field: { fieldPath: campo }, op: "IN", value: aValor(valores) } },
+                    limit: limite
+                } })
+            });
+            return (d || []).filter(x => x.document).map(x => ({ id: x.document.name.split("/").pop(), ...desdeCampos(x.document.fields || {}) }));
         },
         /** Lista una colección (hasta 300 docs). */
         async list(coleccion, { orden, limite = 300, campos = null } = {}) {
@@ -123,6 +144,7 @@ export function firestore(env) {
         },
         /** Actualiza solo los campos dados (merge). */
         async set(ruta, datos) {
+            if (ruta === "Oficina/config") memoCfg.valor = undefined;
             const mask = Object.keys(datos).map(k => "updateMask.fieldPaths=" + encodeURIComponent("`" + k.replace(/`/g, "\\`") + "`")).join("&");
             await pedir(`${base}/${ruta}?${mask}`, { method: "PATCH", body: JSON.stringify({ fields: aCampos(datos) }) });
         },
@@ -134,6 +156,7 @@ export function firestore(env) {
         /** Varias actualizaciones en una sola petición: [{ ruta, datos }] */
         async lote(cambios) {
             if (!cambios.length) return;
+            if (cambios.some(c => c.ruta === "Oficina/config")) memoCfg.valor = undefined;
             await pedir(`https://firestore.googleapis.com/v1/projects/${proyecto}/databases/${db}/documents:commit`, {
                 method: "POST",
                 body: JSON.stringify({ writes: cambios.map(({ ruta, datos }) => ({

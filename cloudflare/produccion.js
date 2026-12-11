@@ -22,7 +22,7 @@
 import { chatConCadena } from "./oficina.js";
 import { firestore } from "./firestore.js";
 import { memoria, cadenaOrdenada, registrarLeccion, anotar } from "./desempeno.js";
-import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias, revisarPruebasWeb } from "./desarrollo.js";
+import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias, revisarPruebasWeb, propuestasEn } from "./desarrollo.js";
 import { atenderPedidos } from "./conversaciones.js";
 import { revisarPosicion } from "./posicionamiento.js";
 import { avisar } from "./avisos.js";
@@ -758,13 +758,15 @@ export async function solicitarProduccion(env, quien) {
 }
 
 /** Turno de cada minuto: avanza una etapa o atiende la solicitud manual. Cada 5 minutos, además, el vigilante libera lo colgado. */
-export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 === 0 } = {}, fs = firestore(env)) {
+export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 === 0 } = {}, fs = firestore(env, { memoConfig: 150000 })) {
     const resumen = { colgadas: [], agentesLiberados: 0 };
     const ahora = new Date();
     // Cada etapa va aislada: si una falla, las demás igual trabajan este minuto.
     const aislar = (nombre, p) => Promise.resolve(p).catch(err => { console.error(`[oficina] ${nombre} falló:`, err.message); return { error: err.message }; });
+    // Los cambios abiertos (en curso o probando) se leen UNA vez por minuto y se reparten entre quien los necesita.
+    const abiertos = vigilar ? null : await propuestasEn(fs, ["cambio_en_curso", "cambio_probando"], 20).catch(() => null);
     // Cada 2 minutos: resultado de las pruebas SEO de la página (GitHub Actions en JDTTechnologies).
-    if (ahora.getUTCMinutes() % 2 === 0) resumen.web = await revisarPruebasWeb(env, fs).catch(err => ({ error: err.message }));
+    if (ahora.getUTCMinutes() % 2 === 0) resumen.web = await revisarPruebasWeb(env, fs, abiertos).catch(err => ({ error: err.message }));
     // Cada minuto solo se lee Oficina/produccion; el vigilante completo corre cada 5 (cuida la cuota de lecturas).
     if (!vigilar) {
         // Chats, grupos y tareas de equipo que quedaron a medias (la página se cerró): una fase por turno.
@@ -790,7 +792,7 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         const ocupado = etapaCorrio || (resumen.produccion && !resumen.produccion.error) || resumen.horario?.resultado;
         if (!ocupado) {
             resumen.tendencias = await revisarTendencias(env, fs).catch(err => ({ error: err.message }));
-            resumen.desarrollo = await avanzarDesarrollo(env, fs).catch(err => ({ error: err.message }));
+            resumen.desarrollo = await avanzarDesarrollo(env, fs, abiertos).catch(err => ({ error: err.message }));
         }
         return resumen;
     }
@@ -800,8 +802,9 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         // 1) Vigilante: propuestas que no avanzan.
         const limites = { produciendo: MIN_COLGADA_PRODUCIENDO, validando: MIN_COLGADA_GITHUB, previsualizando: MIN_COLGADA_GITHUB, publicando: MIN_COLGADA_GITHUB };
         let ocupadoGH = null;
+        const todas = await propuestasEn(fs, Object.keys(limites), 60).catch(() => []);
         for (const [est, min] of Object.entries(limites)) {
-            const lista = await fs.where("Propuestas", "estado", est, 20).catch(() => []);
+            const lista = todas.filter(p => p.estado === est);
             for (const p of lista) {
                 const espera = minutosDesde(p.actualizadaEn || p.creadaEn);
                 // GitHub sin respuesta: si no hay nada en cola ni corriendo, el pedido se perdió y se manda otra vez (una vez).
