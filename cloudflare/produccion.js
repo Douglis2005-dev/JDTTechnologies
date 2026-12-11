@@ -537,19 +537,49 @@ export async function rechazar(env, id, motivo, quien, fs = firestore(env)) {
     return { estado: "rechazada" };
 }
 
-/** Botón «Reintentar» de una pieza que quedó en error con guion y banner: vuelve a validarla en GitHub. */
+/** Estados en los que la pieza espera a GitHub y qué aviso se le vuelve a mandar. */
+const EVENTO_DE = { validando: "oficina-validar", previsualizando: "oficina-previa", publicando: "oficina-aprobada", error_publicar: "oficina-aprobada" };
+const ESTADO_TRAS = { "oficina-validar": "validando", "oficina-previa": "previsualizando", "oficina-aprobada": "publicando" };
+
+/**
+ * Botón «Reintentar»: una pieza en error, o que lleva rato esperando a GitHub, vuelve a intentarlo.
+ * Si no alcanzó a tener guion y banner no hay nada que repetir: se borra y el equipo empieza otra.
+ */
 export async function reintentarPropuesta(env, id, quien, fs = firestore(env)) {
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) throw conEstado("La propuesta no existe", 404);
-    if (!/^error/.test(p.estado || "")) throw conEstado("Solo se reintenta una pieza que quedó en error", 409);
-    if (!p.guion || !p.banner) throw conEstado("Esta pieza no alcanzó a tener guion y banner; usa «Producir ahora»", 409);
-    const evento = p.estado === "error_publicar" ? "oficina-aprobada" : "oficina-validar";
-    const progreso = avance(p, { agregar: [GITHUB(evento === "oficina-aprobada" ? "github" : "scripts", evento === "oficina-aprobada" ? "Subir otra vez al repositorio (lo pediste)" : "Validar otra vez con los scripts (lo pediste)")] });
+    if (p.clase === "cambio") throw conEstado("Eso es un cambio de código; se reintenta desde su tarjeta", 400);
+    const enGitHub = !!EVENTO_DE[p.estado] && p.estado !== "error_publicar";
+    const esperando = enGitHub || p.estado === "produciendo";
+    if (!/^error/.test(p.estado || "") && !esperando) throw conEstado("Solo se reintenta una pieza que quedó en error o que no avanza", 409);
+    if (esperando && minutosDesde(p.actualizadaEn || p.creadaEn) < 3) throw conEstado("Acaba de moverse; dale unos minutos antes de reintentar", 409);
+    if (!p.guion || !p.banner) {
+        await borrarPropuesta(env, id, quien, fs);
+        await solicitarProduccion(env, quien);
+        return { estado: "reiniciada" };
+    }
+    const evento = EVENTO_DE[p.estado] || "oficina-validar";
+    const progreso = avance(p, { agregar: [GITHUB(evento === "oficina-aprobada" ? "github" : evento === "oficina-previa" ? "render" : "scripts",
+        evento === "oficina-aprobada" ? "Subir otra vez al repositorio (lo pediste)" : evento === "oficina-previa" ? "Generar la muestra otra vez (lo pediste)" : "Validar otra vez con los scripts (lo pediste)")] });
     await despachar(env, evento, { ...p, id });
-    await fs.set(`Propuestas/${id}`, { estado: evento === "oficina-aprobada" ? "publicando" : "validando", error: "", reparaciones: 0, renderReparaciones: 0,
+    await fs.set(`Propuestas/${id}`, { estado: ESTADO_TRAS[evento], error: "", reparaciones: 0, renderReparaciones: 0,
         redespachos: 0, despachadoEn: new Date(), reintentadaPor: quien, progreso, actualizadaEn: new Date() });
-    await moverEquipo(fs, "jefe", "esperando", "Validando con los scripts…");
-    return { estado: "validando" };
+    await moverEquipo(fs, "jefe", "esperando", evento === "oficina-aprobada" ? "Subiendo al repositorio…" : "Validando con los scripts…");
+    return { estado: ESTADO_TRAS[evento] };
+}
+
+/**
+ * Botón «Eliminar» de la bandeja: quita la ejecución de la lista. Si el equipo la tenía en curso, se libera.
+ * Lo que ya se publicó en jdt-contenido no se toca.
+ */
+export async function borrarPropuesta(env, id, quien, fs = firestore(env)) {
+    const p = await fs.get(`Propuestas/${id}`);
+    if (!p) return { borrado: true };
+    if (p.clase === "cambio") throw conEstado("Eso es un cambio de código; se elimina desde su tarjeta", 400);
+    const prod = (await fs.get("Oficina/produccion")) || {};
+    if (prod.enCurso === id) await fs.set("Oficina/produccion", { enCurso: "", paso: null });
+    await fs.borrar(`Propuestas/${id}`);
+    return { borrado: true, por: quien || "" };
 }
 
 /** GitHub Actions avisa que la vista previa está lista (o que falló el render). */

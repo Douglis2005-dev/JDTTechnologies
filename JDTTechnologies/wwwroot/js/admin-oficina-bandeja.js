@@ -283,25 +283,53 @@ function tarjetaPropuesta(ctx, p) {
             catch (err) { ctx.setMsg(msg, "No se pudo rechazar: " + err.message, "error"); confirmar.disabled = false; }
         });
         acciones.append(aprobarBtn, rechazarBtn);
+        botonEliminarPropuesta(ctx, p, acciones, msg);
         art.append(acciones, rechazo, msg);
         return art;
     }
-    // Pieza con guion y banner que quedó en error (GitHub no respondió, falló la validación…): se puede repetir.
-    if (ctx.canEdit && (p.estado === "error" || p.estado === "error_previa") && p.guion && p.banner && !p.esperaIT) {
+    // Reintentar: una pieza en error o que lleva rato sin avanzar vuelve a intentarlo (sin guion ni banner, el equipo empieza otra).
+    // Eliminar: la quita de la bandeja (lo ya publicado en el repositorio no se toca).
+    if (ctx.canEdit) {
         const msg = el("p", "adm-msg");
-        const b = boton("Reintentar", "adm-btn adm-btn-primary");
-        b.addEventListener("click", async () => {
-            b.disabled = true;
-            ctx.setMsg(msg, "Enviando la pieza otra vez a GitHub…");
-            try { await api(ctx, `/propuestas/${p.id}/reintentar`); ctx.setMsg(msg, ""); }
-            catch (err) { ctx.setMsg(msg, "No se pudo reintentar: " + err.message, "error"); b.disabled = false; }
-        });
-        acciones.appendChild(b);
+        const trabada = ESPERA_GITHUB.has(p.estado) && minutosDesdeFecha(p.actualizadaEn) >= 3;
+        if (/^error/.test(p.estado || "") && !p.esperaIT || trabada) {
+            const b = boton("Reintentar", "adm-btn adm-btn-primary");
+            b.addEventListener("click", async () => {
+                b.disabled = true;
+                ctx.setMsg(msg, p.guion && p.banner ? "Enviando la pieza otra vez a GitHub…" : "Empezando otra pieza…");
+                try { await api(ctx, `/propuestas/${p.id}/reintentar`); ctx.setMsg(msg, ""); }
+                catch (err) { ctx.setMsg(msg, "No se pudo reintentar: " + err.message, "error"); b.disabled = false; }
+            });
+            acciones.appendChild(b);
+        }
+        botonEliminarPropuesta(ctx, p, acciones, msg);
         art.append(acciones, msg);
         return art;
     }
     if (acciones.children.length) art.appendChild(acciones);
     return art;
+}
+
+const ESPERA_GITHUB = new Set(["produciendo", "validando", "previsualizando", "publicando"]);
+function minutosDesdeFecha(f) {
+    const ms = f?.toMillis ? f.toMillis() : f?.seconds ? f.seconds * 1000 : f ? new Date(f).getTime() : 0;
+    return ms ? (Date.now() - ms) / 60000 : 0;
+}
+
+/** «Eliminar» una ejecución de la bandeja: pide confirmación y la borra (lo ya publicado en el repositorio se queda). */
+function botonEliminarPropuesta(ctx, p, acciones, msg) {
+    if (!ctx.canEdit) return;
+    const b = boton("Eliminar", "adm-btn adm-btn-ghost of-peligro");
+    b.addEventListener("click", async () => {
+        const aviso = p.estado === "publicada" ? "¿Quitar esta pieza de la bandeja? Lo que ya está en el repositorio se queda."
+            : ESPERA_GITHUB.has(p.estado) ? "¿Eliminar esta ejecución? El equipo la deja y GitHub puede seguir un rato con ella, pero su resultado se descarta."
+            : "¿Eliminar esta ejecución de la bandeja? No se puede deshacer.";
+        if (!confirm(aviso)) return;
+        b.disabled = true; ctx.setMsg(msg, "Eliminando…");
+        try { await api(ctx, `/propuestas/${p.id}/borrar`); ctx.setMsg(msg, ""); }
+        catch (err) { ctx.setMsg(msg, "No se pudo eliminar: " + err.message, "error"); b.disabled = false; }
+    });
+    acciones.appendChild(b);
 }
 
 /** Línea de tiempo por agente, igual que en las tareas de equipo: quién, qué paso, con qué modelo, cuánto tardó. */

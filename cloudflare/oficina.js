@@ -19,7 +19,7 @@
  *        body: { modelos: [{ id: "groq:llama-3.3-70b-versatile", limiteDia: 500 }], sistema, mensajes: [{ role, content }], json }
  */
 
-import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion, reintentarPropuesta } from "./produccion.js";
+import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion, reintentarPropuesta, borrarPropuesta } from "./produccion.js";
 import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pedirMuestra, cambioProbado, cambioAplicado, probarRepo } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
 import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope, decidirAhorro, usoDelDia, sumarUsoDia, usoDeCampo } from "./cuotas.js";
@@ -68,11 +68,12 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
                 // No se produce aquí: el navegador no espera. El turno de cada 5 min la atiende (worker.js).
                 return responder(await solicitarProduccion(env, usuario.email));
             }
-            const accion = ruta.match(/^\/propuestas\/([A-Za-z0-9_-]+)\/(aprobar|rechazar|reintentar)$/);
+            const accion = ruta.match(/^\/propuestas\/([A-Za-z0-9_-]+)\/(aprobar|rechazar|reintentar|borrar)$/);
             if (accion && request.method === "POST") {
                 const [, id, que] = accion;
                 if (que === "aprobar") return responder(await aprobar(env, id, usuario.email));
                 if (que === "reintentar") return responder(await reintentarPropuesta(env, id, usuario.email));
+                if (que === "borrar") return responder(await borrarPropuesta(env, id, usuario.email));
                 const body = await request.json().catch(() => ({}));
                 return responder(await rechazar(env, id, String(body.motivo || ""), usuario.email));
             }
