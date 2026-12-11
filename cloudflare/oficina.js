@@ -19,11 +19,11 @@
  *        body: { modelos: [{ id: "groq:llama-3.3-70b-versatile", limiteDia: 500 }], sistema, mensajes: [{ role, content }], json }
  */
 
-import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion, reintentarPropuesta, borrarPropuesta } from "./produccion.js";
-import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pedirMuestra, cambioProbado, cambioAplicado, probarRepo } from "./desarrollo.js";
+import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion, reintentarPropuesta, borrarPropuesta, pausarPropuesta, continuarPropuesta } from "./produccion.js";
+import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pausarCambio, continuarCambio, pedirMuestra, cambioProbado, cambioAplicado, probarRepo } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
 import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope, decidirAhorro, usoDelDia, sumarUsoDia, usoDeCampo } from "./cuotas.js";
-import { liberarPedido, crearPedido, avanzarPedido } from "./conversaciones.js";
+import { liberarPedido, crearPedido, avanzarPedido, pausarTarea, continuarTarea, reanudarTarea } from "./conversaciones.js";
 import { avisar } from "./avisos.js";
 import { revisarAhora } from "./posicionamiento.js";
 
@@ -68,14 +68,24 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
                 // No se produce aquí: el navegador no espera. El turno de cada 5 min la atiende (worker.js).
                 return responder(await solicitarProduccion(env, usuario.email));
             }
-            const accion = ruta.match(/^\/propuestas\/([A-Za-z0-9_-]+)\/(aprobar|rechazar|reintentar|borrar)$/);
+            const accion = ruta.match(/^\/propuestas\/([A-Za-z0-9_-]+)\/(aprobar|rechazar|reintentar|borrar|pausar|continuar)$/);
             if (accion && request.method === "POST") {
                 const [, id, que] = accion;
                 if (que === "aprobar") return responder(await aprobar(env, id, usuario.email));
                 if (que === "reintentar") return responder(await reintentarPropuesta(env, id, usuario.email));
                 if (que === "borrar") return responder(await borrarPropuesta(env, id, usuario.email));
+                if (que === "pausar") return responder(await pausarPropuesta(env, id, usuario.email));
+                if (que === "continuar") return responder(await continuarPropuesta(env, id, usuario.email));
                 const body = await request.json().catch(() => ({}));
                 return responder(await rechazar(env, id, String(body.motivo || ""), usuario.email));
+            }
+
+            const tarea = ruta.match(/^\/tareas\/([A-Za-z0-9_-]+)\/(pausar|continuar|reanudar)$/);
+            if (tarea && request.method === "POST") {
+                const [, id, que] = tarea;
+                if (que === "pausar") return responder(await pausarTarea(env, id));
+                if (que === "continuar") return responder(await continuarTarea(env, id));
+                return responder(await reanudarTarea(env, id));
             }
 
             // Cambios de código: jdt-contenido (desarrollador) o la página (SEO, destino "web"); pedir, aprobar, rechazar…
@@ -87,12 +97,14 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
             if (ruta === "/repos/probar" && request.method === "POST") {
                 return responder(await probarRepo(env, await request.json().catch(() => ({}))));
             }
-            const cambio = ruta.match(/^\/cambios\/([A-Za-z0-9_-]+)\/(aprobar|rechazar|reintentar|borrar)$/);
+            const cambio = ruta.match(/^\/cambios\/([A-Za-z0-9_-]+)\/(aprobar|rechazar|reintentar|borrar|pausar|continuar)$/);
             if (cambio && request.method === "POST") {
                 const [, id, que] = cambio;
                 if (que === "aprobar") return responder(await aprobarCambio(env, id, usuario.email));
                 if (que === "reintentar") return responder(await reintentarCambio(env, id, usuario.email));
                 if (que === "borrar") return responder(await borrarCambio(env, id));
+                if (que === "pausar") return responder(await pausarCambio(env, id, usuario.email));
+                if (que === "continuar") return responder(await continuarCambio(env, id, usuario.email));
                 const body = await request.json().catch(() => ({}));
                 return responder(await rechazarCambio(env, id, String(body.motivo || ""), usuario.email));
             }

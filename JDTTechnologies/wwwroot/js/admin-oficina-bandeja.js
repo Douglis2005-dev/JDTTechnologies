@@ -169,7 +169,8 @@ function tarjeta(ctx, p) {
 }
 
 function tarjetaPropuesta(ctx, p) {
-    const est = ESTADOS[p.estado] || { txt: p.estado, clase: "" };
+    const est = { ...(ESTADOS[p.estado] || { txt: p.estado, clase: "" }) };
+    if (p.pausada && p.estado === "produciendo") { est.txt = "En pausa"; est.clase = "esperando"; }
     const art = document.createElement("article");
     art.className = "of-prop of-prop-" + (p.estado || "");
 
@@ -250,6 +251,7 @@ function tarjetaPropuesta(ctx, p) {
         art.appendChild(detalles("Detalle del error", p.error || p.errores.join("\n"), true));
     }
     if (p.estado === "validando" && p.reparaciones) art.appendChild(el("p", "of-prop-nota", `El equipo ya corrigió ${p.reparaciones} vez(es) lo que marcaron los scripts.`));
+    if (p.pausada) art.appendChild(el("p", "of-prop-nota", "⏸ En pausa: el equipo no avanza hasta que le des «Continuar»."));
     if (p.estado === "rechazada" && p.motivo) art.appendChild(el("p", "of-prop-nota", "Tu motivo: " + p.motivo));
 
     const acciones = el("footer", "of-prop-acciones");
@@ -302,6 +304,7 @@ function tarjetaPropuesta(ctx, p) {
             });
             acciones.appendChild(b);
         }
+        if (p.estado === "produciendo") botonPausa(ctx, `/propuestas/${p.id}`, p.pausada, acciones, msg);
         botonEliminarPropuesta(ctx, p, acciones, msg);
         art.append(acciones, msg);
         return art;
@@ -317,6 +320,18 @@ function minutosDesdeFecha(f) {
 }
 
 /** «Eliminar» una ejecución de la bandeja: pide confirmación y la borra (lo ya publicado en el repositorio se queda). */
+/** «Pausar» / «Continuar»: el trabajo se queda quieto (sin gastar modelos) hasta que se retome donde iba. */
+function botonPausa(ctx, base, pausada, acciones, msg) {
+    if (!ctx.canEdit) return;
+    const b = boton(pausada ? "Continuar" : "Pausar", "adm-btn adm-btn-ghost");
+    b.addEventListener("click", async () => {
+        b.disabled = true; ctx.setMsg(msg, pausada ? "Retomando…" : "Pausando…");
+        try { await api(ctx, `${base}/${pausada ? "continuar" : "pausar"}`); ctx.setMsg(msg, ""); }
+        catch (err) { ctx.setMsg(msg, "No se pudo: " + err.message, "error"); b.disabled = false; }
+    });
+    acciones.appendChild(b);
+}
+
 function botonEliminarPropuesta(ctx, p, acciones, msg) {
     if (!ctx.canEdit) return;
     const b = boton("Eliminar", "adm-btn adm-btn-ghost of-peligro");
@@ -500,7 +515,8 @@ function tarjetaCambio(ctx, c, anidado = false) {
     const est = { ...(ESTADOS_CAMBIO[c.estado] || { txt: c.estado, clase: "" }) };
     if (c.estado === "cambio_en_curso") {
         const ag = c.destino === "repo" ? (ctx.agentes || []).find(a => a.id === c.agenteId) : (ctx.agentes || []).find(a => c.destino === "web" ? (a.id === "seo" || /\bseo\b/i.test(a.rol || "")) : (a.id === "desarrollador" || /desarroll/i.test(a.rol || "")));
-        est.txt = `${ag?.nombre || (c.destino === "web" ? "SEO" : c.destino === "repo" ? "El agente" : "El desarrollador")} está trabajando`;
+        est.txt = c.pausada ? "En pausa" : `${ag?.nombre || (c.destino === "web" ? "SEO" : c.destino === "repo" ? "El agente" : "El desarrollador")} está trabajando`;
+        if (c.pausada) est.clase = "esperando";
     }
     const art = el(anidado ? "section" : "article", (anidado ? "of-cambio of-cambio-anidado " : "of-prop of-cambio ") + "of-prop-" + (c.estado || ""));
     const head = el("header", "of-prop-head");
@@ -578,6 +594,7 @@ function botonesDueño(ctx, c, acciones, msg) {
         try { await api(ctx, `/cambios/${c.id}/${ruta}`); ctx.setMsg(msg, ""); }
         catch (err) { ctx.setMsg(msg, "No se pudo: " + err.message, "error"); b.disabled = false; }
     };
+    if (c.estado === "cambio_en_curso") botonPausa(ctx, `/cambios/${c.id}`, c.pausada, acciones, msg);
     if (/error|descartado|rechazado|mostrado/.test(c.estado || "")) {
         const b = boton(c.estado === "cambio_mostrado" ? "Generar otra" : "Reintentar", "adm-btn adm-btn-ghost");
         b.addEventListener("click", () => llamar(b, "reintentar", c.tipoTarea === "muestra" ? "Pidiendo otra muestra a GitHub…" : c.destino === "web" ? "La especialista SEO lo retoma en los próximos minutos…" : "El desarrollador lo retoma en los próximos minutos…"));

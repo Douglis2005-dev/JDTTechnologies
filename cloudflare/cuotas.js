@@ -147,3 +147,8 @@ export function decidirAhorro(regla, { prioridad = "normal", agente = "", usado 
     if (desde < 100 && pct >= desde) return `ya se gastó el ${pct}% de la cuota gratuita de hoy y se guarda lo que queda para el chat (las tareas ${prioridad === "baja" ? "de reparación y reintento" : "normales"} esperan hasta mañana)`;
     return null;
 }
+
+/** ¿El error vino de que se acabó la cuota de los modelos (y no de algo que repetir no arregla)? */
+export function esErrorDeCuota(texto) {
+    return /cuota|modo ahorro|sin cupo|límite diario|l[ií]mite de uso|\b429\b|rate.?limit|quota|saturad|exhaust|agotad/i.test(String(texto || ""));
+}

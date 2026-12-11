@@ -26,6 +26,7 @@ import { reposDelAgente } from "./repos.mjs";
 import { instruccionesArea } from "./produccion.js";
 import { auditarHtml } from "./seo-reglas.mjs";
 import { avisar } from "./avisos.js";
+import { esErrorDeCuota } from "./cuotas.js";
 import {
     REGLAS_OFICINA, REGLAS_DESARROLLADOR, FORMATO_DESARROLLADOR, REGLAS_SEO, FORMATO_SEO, SCRIPTS, HORARIO_BASE, AREAS_BASE
 } from "../JDTTechnologies/wwwroot/js/admin-oficina-textos.js";
@@ -106,6 +107,7 @@ export async function avanzarPedido(env, id, fs = firestore(env)) {
     const p = await fs.get(`${COL}/${id}`);
     if (!p) throw conEstado("El pedido no existe", 404);
     if (p.estado !== "pendiente") return { id, estado: p.estado };
+    if (p.pausado) return { id, estado: "pendiente", pausado: true };
     if (p.tomadoEn && minutosDesde(p.tomadoEn) < BLOQUEO_MIN) return { id, estado: "pendiente", fase: p.fase, ocupado: true };
     // Un pedido que se tomó varias veces sin terminar es uno que tumba al worker (CPU, límite de peticiones):
     // se cierra con aviso en vez de reintentarlo para siempre y tapar la cola de todos los chats.
@@ -143,6 +145,60 @@ export async function avanzarPedido(env, id, fs = firestore(env)) {
     }
 }
 
+/** El pedido (cola) que lleva una tarea de equipo. */
+async function pedidoDeTarea(fs, id) {
+    const lista = await fs.where(COL, "ref", id, 10).catch(() => []);
+    return lista.filter(x => x.tipo === "equipo").sort((a, b) => new Date(b.creadoEn) - new Date(a.creadoEn))[0] || null;
+}
+
+/** «Pausar» una tarea de equipo: su cola se queda quieta hasta «Continuar». */
+export async function pausarTarea(env, id, fs = firestore(env)) {
+    const t = await fs.get(`OficinaTareas/${id}`);
+    if (!t) throw conEstado("La tarea no existe", 404);
+    const ped = await pedidoDeTarea(fs, id);
+    if (!ped || ped.estado !== "pendiente") throw conEstado("Esta tarea no está avanzando; no hay nada que pausar", 409);
+    await fs.set(`${COL}/${ped.id}`, { pausado: true });
+    await fs.set(`OficinaTareas/${id}`, { pausada: true, actualizadoEn: new Date() });
+    return { pausada: true };
+}
+
+export async function continuarTarea(env, id, fs = firestore(env)) {
+    const t = await fs.get(`OficinaTareas/${id}`);
+    if (!t) throw conEstado("La tarea no existe", 404);
+    const ped = await pedidoDeTarea(fs, id);
+    if (ped) await fs.set(`${COL}/${ped.id}`, { pausado: false, tomadoEn: null });
+    await fs.set(`OficinaTareas/${id}`, { pausada: false, actualizadoEn: new Date() });
+    return { pausada: false };
+}
+
+/**
+ * «Reintentar» una tarea de equipo que se cayó por la cuota de los modelos: sigue desde el paso donde quedó.
+ * Si la falla fue de otra cosa devuelve { reanudada: false } y la página sigue con su comportamiento de siempre (tarea nueva).
+ */
+export async function reanudarTarea(env, id, fs = firestore(env)) {
+    const t = await fs.get(`OficinaTareas/${id}`);
+    if (!t) throw conEstado("La tarea no existe", 404);
+    const ped = await pedidoDeTarea(fs, id);
+    if (!ped) return { reanudada: false, motivo: "No se encontró el pedido de esta tarea" };
+    const plan = Array.isArray(t.plan) ? t.plan : [];
+    const reinicio = { intentos: 0, tomas: 0, tomadoEn: null, ultimoError: "", pausado: false, actualizadoEn: new Date() };
+    // Caso 1: el pedido entero se cortó por la cuota en una fase; se retoma en esa misma fase.
+    if (ped.estado === "error" && esErrorDeCuota(ped.ultimoError)) {
+        await fs.set(`${COL}/${ped.id}`, { ...reinicio, estado: "pendiente" });
+        await fs.set(`OficinaTareas/${id}`, { estado: plan.length ? "en curso" : "planeando", pausada: false, actualizadoEn: new Date() });
+        return { reanudada: true, desde: ped.fase };
+    }
+    // Caso 2: la tarea terminó, pero algunos pasos fallaron por la cuota; se rehacen solo esos.
+    const caidos = plan.map((x, i) => ({ x, i })).filter(({ x }) => x.estado === "error" && esErrorDeCuota(x.resultado));
+    if (caidos.length && ped.estado !== "pendiente") {
+        for (const { x } of caidos) Object.assign(x, { estado: "pendiente", resultado: "", modelo: "" });
+        await fs.set(`OficinaTareas/${id}`, { plan, estado: "en curso", pausada: false, actualizadoEn: new Date() });
+        await fs.set(`${COL}/${ped.id}`, { ...reinicio, estado: "pendiente", fase: `paso:${caidos[0].i}` });
+        return { reanudada: true, desde: `paso:${caidos[0].i}`, pasos: caidos.length };
+    }
+    return { reanudada: false, motivo: "La falla no fue por la cuota de los modelos" };
+}
+
 /**
  * La página se cerró a mitad de una fase: Cloudflare solo deja seguir ~30 s después de que se va el navegador y una respuesta
  * de modelo puede tardar más. Se suelta el bloqueo para que el cron retome el pedido en el siguiente minuto (sin esperar a que venza).
@@ -155,7 +211,7 @@ export async function liberarPedido(env, id, fs = firestore(env)) {
 /** Cron: una fase de un pedido pendiente por turno (el más viejo que no esté tomado). */
 export async function atenderPedidos(env, fs = firestore(env)) {
     const pendientes = (await fs.where(COL, "estado", "pendiente", 20).catch(() => []))
-        .filter(p => !p.tomadoEn || minutosDesde(p.tomadoEn) >= BLOQUEO_MIN)
+        .filter(p => !p.pausado && (!p.tomadoEn || minutosDesde(p.tomadoEn) >= BLOQUEO_MIN))
         .sort((a, b) => new Date(a.creadoEn) - new Date(b.creadoEn));
     if (!pendientes.length) return null;
     return avanzarPedido(env, pendientes[0].id, fs);
@@ -575,6 +631,7 @@ const FASES = {
             const i = Number(p.fase.slice(5));
             const paso = plan[i];
             if (!paso) return { siguiente: "resumen" };
+            if (paso.estado === "hecho") return { siguiente: i + 1 < plan.length ? `paso:${i + 1}` : "resumen" };   // al seguir tras un corte de cuota no se rehace lo que ya está
             const a = of.agentes.find(x => x.id === paso.agente);
             if (!a) paso.estado = "omitido";
             else {

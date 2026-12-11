@@ -26,6 +26,7 @@ import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisa
 import { atenderPedidos } from "./conversaciones.js";
 import { revisarPosicion } from "./posicionamiento.js";
 import { avisar } from "./avisos.js";
+import { esErrorDeCuota } from "./cuotas.js";
 import { normalizarInforme, textoInforme } from "./informe.mjs";
 import { reglaVariedad, elegirConcepto, conceptoPorId, directivaConcepto, revisarVariedad, huella } from "./variedad.mjs";
 
@@ -130,6 +131,7 @@ const MAX_FALLOS_ETAPA = 2;       // reintentos de una etapa cuando ningún mode
 export async function avanzar(env, fs = firestore(env)) {
     const prod = (await fs.get("Oficina/produccion")) || {};
     if (!prod.enCurso) return { nada: true };
+    if (prod.pausada) return { pausada: true };   // el dueño la pausó: no se gasta ni una petición
     if (prod.paso?.en && minutosDesde(prod.paso.en) < MIN_PASO) return { ocupado: prod.paso.etapa };
     const p = await fs.get(`Propuestas/${prod.enCurso}`);
     if (!p || p.estado !== "produciendo") { await fs.set("Oficina/produccion", { enCurso: "", paso: null }); return { nada: true }; }
@@ -549,13 +551,24 @@ export async function reintentarPropuesta(env, id, quien, fs = firestore(env)) {
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) throw conEstado("La propuesta no existe", 404);
     if (p.clase === "cambio") throw conEstado("Eso es un cambio de código; se reintenta desde su tarjeta", 400);
+    // Se cayó por la cuota de los modelos: sigue desde la etapa en la que quedó, sin rehacer lo que ya está hecho.
+    if (p.estado === "error" && p.etapa && esErrorDeCuota(p.error)) {
+        const prod = (await fs.get("Oficina/produccion")) || {};
+        if (prod.enCurso && prod.enCurso !== id) throw conEstado("El equipo está produciendo otra pieza; reintenta cuando termine", 409);
+        const progreso = avance(p, { agregar: [{ rol: "dueño", agente: "Tú", paso: "Seguir desde donde quedó (se agotó la cuota de los modelos)", estado: "hecho", detalle: `Sigue en la etapa «${p.etapa}».` }] });
+        await fs.lote([
+            { ruta: `Propuestas/${id}`, datos: { estado: "produciendo", error: "", fallosEtapa: 0, pausada: false, reintentadaPor: quien, progreso, actualizadaEn: new Date() } },
+            { ruta: "Oficina/produccion", datos: { enCurso: id, enCursoDesde: new Date(), paso: null, pausada: false } }
+        ]);
+        return { estado: "produciendo", reanudada: true, etapa: p.etapa };
+    }
     const enGitHub = !!EVENTO_DE[p.estado] && p.estado !== "error_publicar";
     const esperando = enGitHub || p.estado === "produciendo";
     if (!/^error/.test(p.estado || "") && !esperando) throw conEstado("Solo se reintenta una pieza que quedó en error o que no avanza", 409);
     if (esperando && minutosDesde(p.actualizadaEn || p.creadaEn) < 3) throw conEstado("Acaba de moverse; dale unos minutos antes de reintentar", 409);
     if (!p.guion || !p.banner) {
         await borrarPropuesta(env, id, quien, fs);
-        await solicitarProduccion(env, quien);
+        await solicitarProduccion(env, quien, fs);
         return { estado: "reiniciada" };
     }
     const evento = EVENTO_DE[p.estado] || "oficina-validar";
@@ -566,6 +579,35 @@ export async function reintentarPropuesta(env, id, quien, fs = firestore(env)) {
         redespachos: 0, despachadoEn: new Date(), reintentadaPor: quien, progreso, actualizadaEn: new Date() });
     await moverEquipo(fs, "jefe", "esperando", evento === "oficina-aprobada" ? "Subiendo al repositorio…" : "Validando con los scripts…");
     return { estado: ESTADO_TRAS[evento] };
+}
+
+/** «Pausar»: la producción en curso se queda quieta (sin gastar modelos) hasta que se le dé «Continuar». */
+export async function pausarPropuesta(env, id, quien, fs = firestore(env)) {
+    const p = await fs.get(`Propuestas/${id}`);
+    if (!p) throw conEstado("La propuesta no existe", 404);
+    if (p.clase === "cambio") throw conEstado("Eso es un cambio de código; se pausa desde su tarjeta", 400);
+    if (p.estado !== "produciendo") throw conEstado("Solo se puede pausar una pieza que el equipo está armando", 409);
+    if (p.pausada) return { estado: "produciendo", pausada: true };
+    const lote = [{ ruta: `Propuestas/${id}`, datos: { pausada: true, pausadaPor: quien, pausadaEn: new Date(), actualizadaEn: new Date() } }];
+    const prod = (await fs.get("Oficina/produccion")) || {};
+    if (prod.enCurso === id) lote.push({ ruta: "Oficina/produccion", datos: { pausada: true } });
+    await fs.lote(lote);
+    return { estado: "produciendo", pausada: true };
+}
+
+/** «Continuar»: retoma la etapa en la que se quedó. */
+export async function continuarPropuesta(env, id, quien, fs = firestore(env)) {
+    const p = await fs.get(`Propuestas/${id}`);
+    if (!p) throw conEstado("La propuesta no existe", 404);
+    if (p.clase === "cambio") throw conEstado("Eso es un cambio de código; se continúa desde su tarjeta", 400);
+    if (!p.pausada) return { estado: p.estado, pausada: false };
+    const prod = (await fs.get("Oficina/produccion")) || {};
+    if (prod.enCurso && prod.enCurso !== id) throw conEstado("El equipo está produciendo otra pieza; continúa cuando termine", 409);
+    await fs.lote([
+        { ruta: `Propuestas/${id}`, datos: { pausada: false, actualizadaEn: new Date() } },
+        { ruta: "Oficina/produccion", datos: { enCurso: id, enCursoDesde: new Date(), pausada: false } }
+    ]);
+    return { estado: "produciendo", pausada: false };
 }
 
 /**
@@ -778,11 +820,10 @@ async function tocaHorario(env, fs, prod) {
 }
 
 /** "Producir ahora": solo deja la solicitud; el turno de cada minuto la atiende en segundo plano. */
-export async function solicitarProduccion(env, quien) {
-    const fs = firestore(env);
+export async function solicitarProduccion(env, quien, fs = firestore(env)) {
     const actual = (await fs.get("Oficina/produccion")) || {};
-    if (actual.enCurso && minutosDesde(actual.enCursoDesde) < MIN_COLGADA_PRODUCIENDO)
-        return { encolado: false, enCurso: actual.enCurso, mensaje: "El equipo ya está trabajando en una propuesta. Mira su progreso en la bandeja." };
+    if (actual.enCurso && (actual.pausada || minutosDesde(actual.enCursoDesde) < MIN_COLGADA_PRODUCIENDO))
+        return { encolado: false, enCurso: actual.enCurso, mensaje: actual.pausada ? "Hay una pieza pausada: dale «Continuar» o elimínala para producir otra." : "El equipo ya está trabajando en una propuesta. Mira su progreso en la bandeja." };
     await fs.set("Oficina/produccion", { solicitud: { por: quien || "", en: new Date() } });
     return { encolado: true, mensaje: "Listo: el equipo empieza en menos de un minuto. Verás el progreso de cada agente en la bandeja." };
 }
@@ -836,6 +877,7 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         for (const [est, min] of Object.entries(limites)) {
             const lista = todas.filter(p => p.estado === est);
             for (const p of lista) {
+                if (p.pausada) continue;
                 const espera = minutosDesde(p.actualizadaEn || p.creadaEn);
                 // GitHub sin respuesta: si no hay nada en cola ni corriendo, el pedido se perdió y se manda otra vez (una vez).
                 if (est !== "produciendo" && espera >= MIN_REDESPACHO && (p.redespachos || 0) < 1 && p.clase !== "cambio") {
@@ -869,7 +911,7 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
 
         // 2) Agentes que se quedaron "trabajando" sin una producción viva, o con un error de hace más de 30 minutos.
         prod = (await fs.get("Oficina/produccion")) || {};
-        viva = !!prod.enCurso && minutosDesde(prod.enCursoDesde) < MIN_COLGADA_PRODUCIENDO;
+        viva = !!prod.enCurso && (!!prod.pausada || minutosDesde(prod.enCursoDesde) < MIN_COLGADA_PRODUCIENDO);
         if (prod.enCurso && !viva) await fs.set("Oficina/produccion", { enCurso: "" }).catch(() => {});
         if (!viva) {
             const agentes = await fs.list("Agentes").catch(() => []);

@@ -25,6 +25,7 @@ import { registrarLeccion, memoria, lineaDeError, anotar, cadenaOrdenada, puesto
 import { firestore } from "./firestore.js";
 import { leerJSON, cadena, limiteDe, despacharPropuesta, instruccionesArea, reintentarPrevias } from "./produccion.js";
 import { avisar } from "./avisos.js";
+import { esErrorDeCuota } from "./cuotas.js";
 import { repoPorId, rutaPermitida, REPO_VALIDO, RAMA_VALIDA } from "./repos.mjs";
 import { REPO_WEB, ARCHIVOS_WEB, archivoSeoPermitido, esAterrizajeNueva, revisarLineasSeo, diferencias } from "./seo-reglas.mjs";
 
@@ -259,8 +260,7 @@ export async function aprobarCambio(env, id, quien, fs = firestore(env)) {
 }
 
 /** El dueño pide reintentar: el mismo pedido vuelve a empezar desde el análisis (se descarta lo anterior). */
-export async function reintentarCambio(env, id, quien) {
-    const fs = firestore(env);
+export async function reintentarCambio(env, id, quien, fs = firestore(env)) {
     const c = await fs.get(`Propuestas/${id}`);
     if (!c || c.clase !== "cambio") throw conEstado("El cambio no existe", 404);
     if (/en_curso|probando|aplicando/.test(c.estado)) throw conEstado("El desarrollador ya está trabajando en este cambio", 409);
@@ -273,6 +273,13 @@ export async function reintentarCambio(env, id, quien) {
         await fs.set(`Propuestas/${id}`, { estado: "cambio_probando", error: "", muestra: null, progreso: [...(c.progreso || []), ...pasosMuestra(ahora, "Generar otra muestra", conEleven, pieza)].slice(-40), reintentos: (c.reintentos || 0) + 1, actualizadaEn: ahora });
         return { estado: "cambio_probando" };
     }
+    // Se cayó por la cuota de los modelos: sigue en la etapa en la que quedó (análisis hecho, rama y archivos intactos).
+    if (c.estado === "cambio_error" && c.etapa && esErrorDeCuota(c.error)) {
+        const t = new Date().toISOString();
+        const progreso = [...(c.progreso || []), { rol: "dueño", agente: "Tú", paso: "Seguir desde donde quedó (se agotó la cuota de los modelos)", estado: "hecho", inicio: t, fin: t, detalle: `Sigue en la etapa «${c.etapa}».` }].slice(-40);
+        await fs.set(`Propuestas/${id}`, { estado: "cambio_en_curso", fallosEtapa: 0, error: "", ultimoError: "", pausada: false, reintentadoPor: quien, progreso, actualizadaEn: new Date() });
+        return { estado: "cambio_en_curso", reanudada: true, etapa: c.etapa };
+    }
     if (c.rama) await borrarRama(env, c).catch(() => {});
     const ahora = new Date();
     const progreso = [...(c.progreso || []), { rol: "dueño", agente: "Tú", paso: "Pidió reintentar", estado: "hecho", inicio: ahora.toISOString(), fin: ahora.toISOString(), detalle: "Se empieza de nuevo desde el análisis." }];
@@ -281,6 +288,25 @@ export async function reintentarCambio(env, id, quien) {
         plan: "", mapa: "", rama: "", commitRama: "", prueba: null, ejecucion: "", muestra: null, muestraError: "", reintentadoPor: quien, reintentos: (c.reintentos || 0) + 1, progreso, actualizadaEn: ahora
     });
     return { estado: "cambio_en_curso" };
+}
+
+/** «Pausar» un cambio que el desarrollador todavía no termina de armar: no se toma hasta darle «Continuar». */
+export async function pausarCambio(env, id, quien, fs = firestore(env)) {
+    const c = await fs.get(`Propuestas/${id}`);
+    if (!c || c.clase !== "cambio") throw conEstado("El cambio no existe", 404);
+    if (c.estado !== "cambio_en_curso") throw conEstado("Solo se puede pausar un cambio que el desarrollador está armando", 409);
+    await fs.set(`Propuestas/${id}`, { pausada: true, pausadaPor: quien, pausadaEn: new Date(), actualizadaEn: new Date() });
+    const d = (await fs.get("Oficina/desarrollo")) || {};
+    if (d.enCurso === id && !(d.paso?.en && minutosDesde(d.paso.en) < MIN_PASO)) await fs.set("Oficina/desarrollo", { enCurso: "", paso: null });
+    return { estado: c.estado, pausada: true };
+}
+
+export async function continuarCambio(env, id, quien, fs = firestore(env)) {
+    const c = await fs.get(`Propuestas/${id}`);
+    if (!c || c.clase !== "cambio") throw conEstado("El cambio no existe", 404);
+    if (!c.pausada) return { estado: c.estado, pausada: false };
+    await fs.set(`Propuestas/${id}`, { pausada: false, actualizadaEn: new Date() });
+    return { estado: c.estado, pausada: false };
 }
 
 /** El dueño borra un cambio (y su rama, si la tiene). No se puede mientras GitHub trabaja en él. */
@@ -398,13 +424,14 @@ export async function propuestasEn(fs, estados, limite = 20) {
 /** `abiertos`: propuestas en cambio_en_curso / cambio_probando que el reloj ya leyó este minuto (evita repetir la consulta). */
 export async function avanzarDesarrollo(env, fs = firestore(env), abiertos = null) {
     // Sin ningún cambio en curso no hay nada que tomar: no se lee ni el candado (un minuto sin trabajo cuesta una sola consulta).
-    if (abiertos && !abiertos.some(c => c.estado === "cambio_en_curso")) return null;
+    if (abiertos && !abiertos.some(c => c.estado === "cambio_en_curso" && !c.pausada)) return null;
     const d = (await fs.get("Oficina/desarrollo")) || {};
     if (d.paso?.en && minutosDesde(d.paso.en) < MIN_PASO) return { ocupado: d.paso.etapa };
     let id = d.enCurso;
     let c = id ? await fs.get(`Propuestas/${id}`) : null;
-    if (!c || c.estado !== "cambio_en_curso") {
-        const cola = (abiertos ? abiertos.filter(x => x.estado === "cambio_en_curso") : await fs.where("Propuestas", "estado", "cambio_en_curso", 10).catch(() => []))
+    if (!c || c.estado !== "cambio_en_curso" || c.pausada) {
+        const cola = (abiertos ? abiertos.filter(x => x.estado === "cambio_en_curso" && !x.pausada) : await fs.where("Propuestas", "estado", "cambio_en_curso", 10).catch(() => []))
+            .filter(x => !x.pausada)
             .sort((a, b) => new Date(a.creadaEn) - new Date(b.creadaEn));
         c = cola[0];
         if (!c) { if (d.enCurso) await fs.set("Oficina/desarrollo", { enCurso: "", paso: null }); return null; }

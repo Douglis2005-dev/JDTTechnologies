@@ -622,11 +622,29 @@ function botonesTarea(ctx, t) {
         pie.append(si, no);
     } else if (t.estado !== "planeando" && t.estado !== "en curso" && t.estado !== "aprobada" && t.estado !== "rechazada") {
         const r = document.createElement("button"); r.type = "button"; r.className = "adm-btn adm-btn-ghost"; r.textContent = "Reintentar";
-        r.addEventListener("click", (e) => {
+        r.addEventListener("click", async (e) => {
             e.preventDefault();
+            r.disabled = true;
+            ctx.setMsg(msg, "Revisando si falló por la cuota de los modelos…");
+            // Si se cayó por la cuota, sigue desde el paso donde quedó; si no, vuelve a empezar como siempre.
+            try {
+                const d = await api(ctx, `/tareas/${t.id}/reanudar`);
+                if (d.reanudada) { ctx.setMsg(msg, "Sigue desde donde quedó."); return; }
+            } catch { /* sin respuesta del servidor: se hace lo de siempre */ }
+            r.disabled = false; ctx.setMsg(msg, "");
             asignarAlEquipo(ctx, t.objetivo, t.areas?.length ? { areas: t.areas } : {});
         });
         pie.appendChild(r);
+    }
+    if (t.estado === "planeando" || t.estado === "en curso") {
+        const pz = document.createElement("button"); pz.type = "button"; pz.className = "adm-btn adm-btn-ghost"; pz.textContent = t.pausada ? "Continuar" : "Pausar";
+        pz.addEventListener("click", async (e) => {
+            e.preventDefault();
+            pz.disabled = true; ctx.setMsg(msg, t.pausada ? "Retomando…" : "Pausando…");
+            try { await api(ctx, `/tareas/${t.id}/${t.pausada ? "continuar" : "pausar"}`); ctx.setMsg(msg, ""); }
+            catch (err) { ctx.setMsg(msg, "No se pudo: " + err.message, "error"); pz.disabled = false; }
+        });
+        pie.appendChild(pz);
     }
     const b = document.createElement("button"); b.type = "button"; b.className = "adm-btn adm-btn-ghost of-peligro"; b.textContent = "Eliminar";
     b.addEventListener("click", async (e) => {
@@ -670,7 +688,7 @@ function nodoTarea(ctx, t, abierta) {
         dibujarRetrato(c, a); caras.appendChild(c);
     });
     const est = document.createElement("span");
-    est.className = "of-pill"; est.textContent = { por_aprobar: "por aprobar" }[t.estado] || t.estado;
+    est.className = "of-pill"; est.textContent = t.pausada ? "⏸ pausada" : ({ por_aprobar: "por aprobar" }[t.estado] || t.estado);
     sum.append(izq, caras, est);
     det.appendChild(sum);
 
