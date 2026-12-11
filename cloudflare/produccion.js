@@ -852,7 +852,11 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         }
         let prod = {};
         try { prod = (await fs.get("Oficina/produccion")) || {}; } catch (err) { resumen.produccion = { error: err.message }; }
-        if (prod.enCurso) resumen.etapa = await aislar("etapa", avanzar(env, fs));
+        // Con trabajo en las dos colas (producción y desarrollador) los minutos se reparten: nadie se queda esperando detrás del otro.
+        // Una pieza pausada no gasta turno: el esfuerzo va a lo que sí está avanzando.
+        const devEspera = !!abiertos?.some(c => c.estado === "cambio_en_curso" && !c.pausada);
+        const turnoDev = devEspera && ahora.getUTCMinutes() % 2 === 1;
+        if (prod.enCurso) { if (!prod.pausada && !turnoDev) resumen.etapa = await aislar("etapa", avanzar(env, fs)); }
         else if (prod.solicitud?.en) {
             await fs.set("Oficina/produccion", { solicitud: null }).catch(() => {});
             resumen.produccion = await aislar("producción manual", producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` }));
