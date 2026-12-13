@@ -50,6 +50,34 @@ const MEZCLA = {
 
 const ICONOS = ["alerta", "bolsa", "bombilla", "caja", "calendario", "camion", "campana", "candado", "carpeta", "carrito", "casa", "chat", "check", "chispa", "ciclo", "codigo", "cohete", "corazon", "correo", "crecimiento", "datos", "documento", "engranaje", "enlace", "equipo", "equis", "escudo", "estrella", "flecha", "grafica", "lupa", "megafono", "moneda", "nube", "objetivo", "ojo", "pantalla", "papeles", "persona-feliz", "persona-pensando", "persona-sorpresa", "persona-triste", "pin", "pregunta", "rayo", "red", "reloj", "robot", "tabla", "tarjeta", "telefono", "tienda", "usuario", "wifi"];
 
+/** Tipos de escena que render_video.py sabe dibujar (espejo de TIPOS ahí). Si cambian allá, cambian aquí. */
+const TIPOS_ESCENA = ["terminal", "notificaciones", "contador", "dividida", "marquesina", "titular", "caos", "flujo", "panel", "lista", "telefono", "chat", "comparar", "conexion", "reloj", "web", "documento", "pasos", "palabras", "libre", "cierre"];
+/** Lee la respuesta del animador: cada escena debe ser un tipo del catálogo o una escena nueva con nombre y código de función esc_<nombre>. */
+export function normalizarAnimacion(r, guion) {
+    const entradas = Array.isArray(r?.escenas) ? r.escenas : null;
+    const originales = Array.isArray(guion?.escenas) ? guion.escenas : [];
+    if (!entradas) return { error: "el animador no devolvió la lista de escenas" };
+    if (entradas.length !== originales.length) return { error: `el animador devolvió ${entradas.length} escenas y el guion tiene ${originales.length}` };
+    const nuevas = [], escenas = [];
+    for (let i = 0; i < entradas.length; i++) {
+        const e = entradas[i] || {};
+        if (e.tipo === "nuevo") {
+            const nombre = String(e.nombre || "").trim();
+            if (!/^[a-z][a-z0-9_]{1,40}$/.test(nombre)) return { error: `escena ${i + 1}: el nombre «${nombre}» no es válido (snake_case)` };
+            if (!new RegExp(`^def esc_${nombre}\\(capa, d, esc, t, dur\\):`, "m").test(String(e.codigo || ""))) return { error: `escena ${i + 1}: el código no define esc_${nombre}(capa, d, esc, t, dur)` };
+            nuevas.push({ indice: i, nombre, codigo: String(e.codigo) });
+            escenas.push({ ...originales[i], tipo: nombre });
+        } else if (TIPOS_ESCENA.includes(e.tipo)) {
+            escenas.push({ ...originales[i], ...e, tipo: e.tipo });
+        } else return { error: `escena ${i + 1}: el tipo «${e.tipo}» no existe y no es una escena nueva` };
+    }
+    return { escenas, nuevas };
+}
+/** Errores de tipo en el guion, antes de gastar una ida y vuelta con GitHub. */
+export function tiposInvalidos(guion) {
+    const escenas = Array.isArray(guion?.escenas) ? guion.escenas : [];
+    return escenas.map((e, i) => (TIPOS_ESCENA.includes(e?.tipo) ? null : `escena ${i + 1}: el tipo «${e?.tipo}» no existe (usa uno de: ${TIPOS_ESCENA.join(", ")})`)).filter(Boolean);
+}
 const FORMATO_GUION = `FORMATO DEL GUION (JSON que lee render_video.py; cualquier campo inventado da error):
 {"formato": "nombre del formato narrativo", "concepto": "la idea en una frase", "produccion": "decisión de look en una línea",
  "escenas": [ ... de 4 a 6 escenas, la última SIEMPRE {"tipo":"cierre","texto":"Hablemos de tu proyecto","subtexto":"@technologicsjdt","voz":"..."} ]}
@@ -217,6 +245,12 @@ function herramientas(env, p, equipo, config, fs = null) {
 }
 
 const SIS_GUION = () => `${FORMATO_GUION}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`;
+const SIS_ANIMADOR = () => `Eres el animador del Reel de JDT. Recibes el guion de la guionista y decides cómo se dibuja cada escena.
+Para cada escena:
+- Si uno de los tipos del catálogo la cubre, devuelve {"tipo":"<tipo>", ...los mismos campos que el guion}.
+- Si ninguno la cubre, devuelve {"tipo":"nuevo","nombre":"snake_case corto","codigo":"def esc_<nombre>(capa, d, esc, t, dur): ..."}. El código sigue el estilo de render_video.py y no usa red ni archivos.
+Tipos del catálogo: ${TIPOS_ESCENA.join(", ")}.
+Respondes SOLO JSON.`;
 const SIS_BANNER = () => `${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`;
 
 /** Cada etapa hace una sola llamada de modelo, deja su resultado en p.trabajo y devuelve la siguiente. */
@@ -273,10 +307,49 @@ Lecciones del dueño: ${t.ctx.lecciones || "ninguna aún"}${notasTxt(t)}${aprend
 ${directivaConcepto(concepto, regla)}${extra}
 Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
         t.guion = await pedir();
+        for (let i = 0; i < 2; i++) {
+            const malos = tiposInvalidos(t.guion.guion || t.guion);
+            if (!malos.length) break;
+            t.guion = await pedir(`\nTU GUION ANTERIOR TIENE TIPOS QUE NO EXISTEN: ${malos.join(" | ")}\nGuion anterior: ${JSON.stringify(t.guion.guion || t.guion)}\nEntrega el guion completo usando solo los tipos del formato.`);
+        }
         await verificarVariedad(h, fs, p, t, (errores) => pedir(`\nTU GUION ANTERIOR NO CUMPLE LA VARIEDAD: ${errores.join(" | ")}\nGuion anterior: ${JSON.stringify(t.guion.guion || t.guion)}\nEntrega el guion completo corregido.`));
         const g = t.guion.guion || t.guion;
         h.termina("guionista", `${(g.escenas || []).length} escenas · ${g.concepto || g.formato || ""}`, "Guion entregado");
         return h.siguiente("guion");
+    },
+    // 3b) Animador: lee el guion de Victoria y arma cada escena. Usa un tipo existente si lo cubre; si no, escribe la función nueva.
+    async animar(h, p) {
+        const t = p.trabajo;
+        const g = t.guion.guion || t.guion;
+        const r = await h.llamar("animador", SIS_ANIMADOR(), `Guion de la guionista:
+${JSON.stringify(g)}
+Devuelve {"escenas": [una entrada por escena, en el mismo orden]}.`);
+        const { escenas, nuevas, error } = normalizarAnimacion(r, g);
+        if (error) throw new Error(error);
+        g.escenas = escenas;
+        t.nuevas = nuevas;
+        const nombres = nuevas.map(n => n.nombre).join(", ");
+        if (!nuevas.length) {
+            h.termina("animador", `${escenas.length} escenas`, "Escenas armadas");
+            return h.siguiente("animar");
+        }
+        // Escenas nuevas: el código del animador va como cambio a jdt-contenido (pruebas + merge de siempre) y la pieza espera.
+        const idCambio = `cambio-${p.id}`;
+        const pedido = `Agregar a render_video.py las escenas que armó el animador para la pieza ${p.id}, tal cual, y su prueba en tests/. Son: ${nombres}.\n` +
+            nuevas.map(n => `--- ${n.nombre} ---\n${n.codigo}`).join("\n\n");
+        h.cambios.push({ ruta: `Propuestas/${idCambio}`, datos: { clase: "cambio", estado: "cambio_en_curso", destino: "contenido", origen: "animador", pieza: p.id, pedido, creadaEn: new Date(), progreso: [], fallosEtapa: 0, tomasDev: 0, pausada: false, error: "", ultimoError: "" } });
+        t.esperaCambio = idCambio;
+        h.termina("animador", `Escenas nuevas: ${nombres}. Esperando que se publique el cambio`, "Código entregado");
+        return "esperar_cambio";
+    },
+    // La pieza espera a que el cambio de escenas nuevas se aplique en main. Si se cae, la pieza termina con el motivo.
+    async esperar_cambio(h, p, env, fs) {
+        const t = p.trabajo;
+        const c = await fs.get(`Propuestas/${t.esperaCambio}`);
+        if (!c) throw new Error("No encuentro el cambio de las escenas nuevas");
+        if (c.estado === "cambio_aplicado") { h.empieza(ETAPA_INFO.banner.rol, ETAPA_INFO.banner.paso); return "banner"; }
+        if (["cambio_error", "cambio_rechazado", "cambio_descartado"].includes(c.estado)) throw new Error(`El cambio de las escenas nuevas no se aplicó (${c.estado}${c.error ? ": " + c.error : ""})`);
+        return "esperar_cambio";
     },
     // 4) Mateo: banner + caption
     async banner(h, p) {
@@ -367,6 +440,7 @@ export const ETAPA_INFO = {
     investigar: { rol: "investigador", paso: "Buscar tendencias y temas" },
     planear: { rol: "jefe", paso: "Elegir tema, tipo y brief" },
     guion: { rol: "guionista", paso: "Escribir guion y caption" },
+    animar: { rol: "animador", paso: "Armar las escenas del guion" },
     banner: { rol: "disenador", paso: "Diseñar banner y caption" },
     revisar: { rol: "revisor", paso: "Calificar la pieza" }
 };
@@ -1037,6 +1111,7 @@ async function cargarEquipo(fs) {
         guionista: por("guionista", "guion"),
         disenador: por("disenador", "diseñ"),
         revisor: por("revisor", "revis"),
+        animador: por("animador", "anim"),
         ...Object.fromEntries(agentes.map(a => ["agente:" + a.id, a]))   // los que se agregan al flujo
     };
 }
