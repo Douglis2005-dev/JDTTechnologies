@@ -62,7 +62,7 @@ export function normalizarAnimacion(r, guion) {
     for (let i = 0; i < entradas.length; i++) {
         const e = entradas[i] || {};
         if (e.tipo === "nuevo") {
-            const nombre = String(e.nombre || "").trim();
+            const nombre = String(e.nombre || "").trim().replace(/^esc_/, "");
             if (!/^[a-z][a-z0-9_]{1,40}$/.test(nombre)) return { error: `escena ${i + 1}: el nombre «${nombre}» no es válido (snake_case)` };
             if (!new RegExp(`^def esc_${nombre}\\(capa, d, esc, t, dur\\):`, "m").test(String(e.codigo || ""))) return { error: `escena ${i + 1}: el código no define esc_${nombre}(capa, d, esc, t, dur)` };
             if (vistos.has(nombre) || TIPOS_ESCENA.includes(nombre)) return { error: `escena ${i + 1}: el nombre «${nombre}» ya se usa en este Reel o en el catálogo` };
@@ -324,11 +324,17 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
     async animar(h, p) {
         const t = p.trabajo;
         const g = t.guion.guion || t.guion;
-        const r = await h.llamar("animador", SIS_ANIMADOR(), `Guion de la guionista:
+        const pedidoAnimador = (extra = "") => `Guion de la guionista (${(g.escenas || []).length} escenas):
 ${JSON.stringify(g)}
-Devuelve {"escenas": [una entrada por escena, en el mismo orden]}.`);
-        const { escenas, nuevas, error } = normalizarAnimacion(r, g);
-        if (error) throw new Error(error);
+Devuelve {"escenas": [exactamente ${(g.escenas || []).length} entradas, una por escena y en el mismo orden]}. Cada una tipo "nuevo" con su función en código.${extra}`;
+        let r = await h.llamar("animador", SIS_ANIMADOR(), pedidoAnimador());
+        let res = normalizarAnimacion(r, g);
+        for (let i = 0; i < 2 && res.error; i++) {
+            r = await h.llamar("animador", SIS_ANIMADOR(), pedidoAnimador(`\nTu respuesta anterior tenía este error: ${res.error}. Corrígelo y devuelve la lista completa.`));
+            res = normalizarAnimacion(r, g);
+        }
+        if (res.error) throw new Error(res.error);
+        const { escenas, nuevas } = res;
         g.escenas = escenas;
         t.nuevas = nuevas;
         const nombres = nuevas.map(n => n.nombre).join(", ");
