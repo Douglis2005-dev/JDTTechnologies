@@ -70,8 +70,9 @@ export function normalizarAnimacion(r, guion) {
             nuevas.push({ indice: i, nombre, codigo: String(e.codigo) });
             escenas.push({ ...originales[i], tipo: nombre });
         } else if (TIPOS_ESCENA.includes(e.tipo)) {
-            escenas.push({ ...originales[i], ...e, tipo: e.tipo });
-        } else return { error: `escena ${i + 1}: el tipo «${e.tipo}» no existe y no es una escena nueva` };
+            // Una plantilla del catálogo no es construir la escena: se rechaza para que el animador la vuelva a escribir en código.
+            return { error: `escena ${i + 1}: el animador devolvió la plantilla «${e.tipo}»; cada escena tiene que venir en código (tipo "nuevo")` };
+        } else return { error: `escena ${i + 1}: el tipo «${e.tipo}» no es válido; cada escena tiene que venir en código (tipo "nuevo")` };
     }
     return { escenas, nuevas };
 }
