@@ -36,6 +36,8 @@ const MAX_REPARACIONES = 4;   // vueltas de corrección cuando los scripts de Gi
 const MAX_MISMO_ERROR = 2;    // si la corrección devuelve exactamente los mismos errores, se corta el bucle
 const VOZ_MIN = 220, VOZ_MAX = 340;   // mismo rango que oficina_render.revisar_propuesta
 
+// Lía (animador) escribe código de escenas: va primero un modelo grande (gratis) solo para ese rol; el resto de agentes no cambia.
+const MODELOS_ANIMADOR = ["openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.8-flash"];
 const MODELOS_RESPALDO = [
     "gemini:gemini-3.8-flash",
     "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -235,7 +237,7 @@ function herramientas(env, p, equipo, config, fs = null) {
         async llamar(rol, sistemaExtra, pedido, json = true) {
             const ag = equipo[rol];
             const r = await chatConCadena(env, {
-                modelos: (await cadenaOrdenada(fs, ag, cadena(ag))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
+                modelos: (await cadenaOrdenada(fs, ag, cadenaDeRol(rol, ag))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
                 sistema: [ag?.prompt || "", instruccionesArea(config, ag), await memoria(fs, ag), sistemaExtra, "Solo produces texto/JSON: no subes, publicas ni envías nada, y no tienes acceso a Google Drive ni a otros sistemas."].filter(Boolean).join("\n\n"),
                 mensajes: [{ role: "user", content: pedido }],
                 json, limiteMs: LIMITE_ETAPA_MS, agente: ag?.id || rol, prioridad: "normal"
@@ -248,14 +250,43 @@ function herramientas(env, p, equipo, config, fs = null) {
 }
 
 const SIS_GUION = () => `${FORMATO_GUION}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`;
-const SIS_ANIMADOR = () => `Eres el animador del Reel de JDT. Recibes el guion de la guionista y construyes cada escena del Reel en código, a partir de su contenido.
+const SIS_ANIMADOR = (recientes = []) => `Eres el animador del Reel de JDT. Recibes el guion de la guionista y construyes cada escena del Reel en código, a partir de su contenido.
 Para CADA escena escribe una función nueva: {"tipo":"nuevo","nombre":"snake_case corto y único para este Reel","codigo":"def esc_<nombre>(capa, d, esc, t, dur): ..."}.
 - No reutilices las plantillas del catálogo: la escena sale del texto y los datos de esa escena del guion.
+- Usa el sistema visual de JDT: colores solo por nombre de la paleta (amarillo, dorado, blanco, gris, azul, superficie, borde, fondo); looks oscuro, amarillo o azul; fondos rejilla, puntos, diagonales, anillos, circuito, ondas o hexagonos; transiciones fundido, barrido, desliza-izq, zoom, desliza-arriba, persiana, circulo, destello, glitch o giro.
+- Dale a cada escena un recurso visual propio (movimiento, forma o ritmo) que no sea el de una escena anterior del mismo Reel.
+- ${recientes.length ? "Evita repetir estas escenas de los últimos Reels (nombre y recurso): " + recientes.slice(0, 12).join(" | ") : "No hay escenas recientes que evitar."}
 - El código sigue el estilo de render_video.py y no usa red, archivos ni variables globales.
 - Los nombres no pueden repetirse entre escenas del mismo Reel.
 Respondes SOLO JSON con {"escenas": [...]}.`;
 const SIS_BANNER = () => `${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`;
 
+/** Lía arma las escenas del guion: hasta 2 reintentos con el error exacto. `nota` es la corrección del dueño, si la hay. */
+async function escenasDeLia(h, p, t, fs, nota = "") {
+    const g = t.guion.guion || t.guion;
+    const doc = await fs.get("Oficina/variedad").catch(() => null);
+    const recientes = (doc?.recientes || []).filter(x => x.pieza !== p.id).map(x => [x.concepto && `concepto ${x.concepto}`, (x.tipos || []).length && `escenas ${x.tipos.join(", ")}`].filter(Boolean).join(" · ")).filter(Boolean);
+    const pedidoAnimador = (extra = "") => `Guion de la guionista (${(g.escenas || []).length} escenas):
+${JSON.stringify(g)}${nota ? `\nCorrección del dueño (aplícala a las escenas): ${nota}` : ""}
+Devuelve {"escenas": [exactamente ${(g.escenas || []).length} entradas, una por escena y en el mismo orden]}. Cada una tipo "nuevo" con su función en código.${extra}`;
+    let r = await h.llamar("animador", SIS_ANIMADOR(recientes), pedidoAnimador());
+    let res = normalizarAnimacion(r, g);
+    for (let i = 0; i < 2 && res.error; i++) {
+        r = await h.llamar("animador", SIS_ANIMADOR(recientes), pedidoAnimador(`\nTu respuesta anterior tenía este error: ${res.error}. Corrígelo y devuelve la lista completa.`));
+        res = normalizarAnimacion(r, g);
+    }
+    if (res.error) throw new Error(res.error);
+    return res;
+}
+
+/** Lía reescribe las escenas nuevas con la corrección del dueño. */
+const pedidoDeEscenas = (p, nuevas) => {
+    const nombres = nuevas.map(n => n.nombre).join(", ");
+    return `Agregar a render_video.py las escenas que armó el animador para la pieza ${p.id}, tal cual, y su prueba en tests/. Son: ${nombres}.\n` +
+        nuevas.map(n => `--- ${n.nombre} ---\n${n.codigo}`).join("\n\n");
+};
+
+/** Etapas de la pieza
 /** Cada etapa hace una sola llamada de modelo, deja su resultado en p.trabajo y devuelve la siguiente. */
 const ETAPAS = {
     // 1) Leo: contexto (temas, historial, mezcla, lecciones, tendencias) y 3 candidatos
@@ -321,19 +352,10 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
         return h.siguiente("guion");
     },
     // 3b) Animador: lee el guion de Victoria y arma cada escena. Usa un tipo existente si lo cubre; si no, escribe la función nueva.
-    async animar(h, p) {
+    async animar(h, p, env, fs) {
         const t = p.trabajo;
         const g = t.guion.guion || t.guion;
-        const pedidoAnimador = (extra = "") => `Guion de la guionista (${(g.escenas || []).length} escenas):
-${JSON.stringify(g)}
-Devuelve {"escenas": [exactamente ${(g.escenas || []).length} entradas, una por escena y en el mismo orden]}. Cada una tipo "nuevo" con su función en código.${extra}`;
-        let r = await h.llamar("animador", SIS_ANIMADOR(), pedidoAnimador());
-        let res = normalizarAnimacion(r, g);
-        for (let i = 0; i < 2 && res.error; i++) {
-            r = await h.llamar("animador", SIS_ANIMADOR(), pedidoAnimador(`\nTu respuesta anterior tenía este error: ${res.error}. Corrígelo y devuelve la lista completa.`));
-            res = normalizarAnimacion(r, g);
-        }
-        if (res.error) throw new Error(res.error);
+        const res = await escenasDeLia(h, p, t, fs);
         const { escenas, nuevas } = res;
         g.escenas = escenas;
         t.nuevas = nuevas;
@@ -344,8 +366,7 @@ Devuelve {"escenas": [exactamente ${(g.escenas || []).length} entradas, una por 
         }
         // Escenas nuevas: el código del animador va como cambio a jdt-contenido (pruebas + merge de siempre) y la pieza espera.
         const idCambio = `cambio-${p.id}`;
-        const pedido = `Agregar a render_video.py las escenas que armó el animador para la pieza ${p.id}, tal cual, y su prueba en tests/. Son: ${nombres}.\n` +
-            nuevas.map(n => `--- ${n.nombre} ---\n${n.codigo}`).join("\n\n");
+        const pedido = pedidoDeEscenas(p, nuevas);
         h.cambios.push({ ruta: `Propuestas/${idCambio}`, datos: { clase: "cambio", estado: "cambio_en_curso", destino: "contenido", origen: "animador", pieza: p.id, pedido, creadaEn: new Date(), progreso: [], fallosEtapa: 0, tomasDev: 0, pausada: false, error: "", ultimoError: "" } });
         t.esperaCambio = idCambio;
         h.termina("animador", `Escenas nuevas: ${nombres}. Esperando que se publique el cambio`, "Código entregado");
@@ -356,6 +377,13 @@ Devuelve {"escenas": [exactamente ${(g.escenas || []).length} entradas, una por 
         const t = p.trabajo;
         const c = await fs.get(`Propuestas/${t.esperaCambio}`);
         if (!c) throw new Error("No encuentro el cambio de las escenas nuevas");
+        if (c.estado === "cambio_corregir") {
+            // El dueño pidió un cambio: Lía reescribe las escenas nuevas con su nota y el cambio vuelve a trabajo.
+            const res = await escenasDeLia(h, p, t, fs, c.correccion || "");
+            (t.guion.guion || t.guion).escenas = res.escenas;
+            await fs.set(`Propuestas/${t.esperaCambio}`, { estado: "cambio_en_curso", pedido: pedidoDeEscenas(p, res.nuevas), correccion: "", error: "", actualizadaEn: new Date() });
+            return "esperar_cambio";
+        }
         if (c.estado === "cambio_aplicado") { h.empieza(ETAPA_INFO.banner.rol, ETAPA_INFO.banner.paso); return "banner"; }
         if (["cambio_error", "cambio_rechazado", "cambio_descartado"].includes(c.estado)) throw new Error(`El cambio de las escenas nuevas no se aplicó (${c.estado}${c.error ? ": " + c.error : ""})`);
         return "esperar_cambio";
@@ -1055,7 +1083,7 @@ async function reparar(env, fs, p, errores) {
         const ag = equipo[rol];
         salida._agentes = { ...(salida._agentes || {}), [rol]: ag?.nombre || rol };
         const r = await chatConCadena(env, {
-            modelos: (await cadenaOrdenada(fs, ag, cadena(ag))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
+            modelos: (await cadenaOrdenada(fs, ag, cadenaDeRol(rol, ag))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
             sistema: [ag?.prompt || "", instruccionesArea(config, ag), await memoria(fs, ag), sistema].filter(Boolean).join("\n\n"), mensajes: [{ role: "user", content: pedido }], json: true, agente: ag?.id || rol, prioridad: "baja"   // reparar en bucle es lo que más cuota gasta
         });
         salida._modelos[rol] = r.modelo;
@@ -1291,6 +1319,11 @@ export function leerJSON(texto) {
 }
 
 /** La cadena del agente y, al final, los respaldos de otros proveedores que no tenga (máx. 6). */
+/** Cadena de modelos de un rol: Lía primero con MODELOS_ANIMADOR; los demás, la cadena de su agente. */
+export function cadenaDeRol(rol, ag) {
+    return rol === "animador" ? [...new Set([...MODELOS_ANIMADOR, ...cadena(ag)])] : cadena(ag);
+}
+
 export function cadena(ag) {
     const propia = ag?.modelos?.length ? ag.modelos : [];
     return [...new Set([...propia, ...MODELOS_RESPALDO])].slice(0, 6);

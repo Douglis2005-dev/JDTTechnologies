@@ -326,6 +326,24 @@ export async function borrarCambio(env, id) {
     return { borrado: true };
 }
 
+/** El dueño pide cambios a las escenas nuevas de Lía: la nota vuelve a Lía (máximo 2 rondas; después la pieza termina con error). */
+export async function corregirEscenas(env, id, nota, quien, fs = firestore(env)) {
+    const c = await fs.get(`Propuestas/${id}`);
+    if (!c || c.clase !== "cambio" || c.origen !== "animador") throw conEstado("No es un cambio de escenas", 404);
+    if (c.estado !== "cambio_listo") throw conEstado("Solo puedes corregir las escenas cuando ya están listas para revisar", 409);
+    nota = String(nota || "").trim().slice(0, 500);
+    if (!nota) throw conEstado("Escribe qué quieres cambiar", 400);
+    const rondas = (c.rondas || 0) + 1;
+    const ahora = new Date();
+    if (rondas > 2) {
+        const motivo = "Corregiste las escenas dos veces y todavía no quedaron. Revisa la pieza y crea una nueva.";
+        await fs.set(`Propuestas/${id}`, { estado: "cambio_error", error: motivo, rondas, actualizadaEn: ahora });
+        return { ok: false, estado: "cambio_error", error: motivo };
+    }
+    await fs.set(`Propuestas/${id}`, { estado: "cambio_corregir", correccion: nota, rondas, actualizadaEn: ahora });
+    return { ok: true, estado: "cambio_corregir", ronda: rondas };
+}
+
 export async function rechazarCambio(env, id, motivo, quien, fs = firestore(env)) {
     const c = await fs.get(`Propuestas/${id}`);
     if (!c || c.clase !== "cambio") throw conEstado("El cambio no existe", 404);
