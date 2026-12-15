@@ -605,7 +605,10 @@ ${codigo || "(ninguno: solo pruebas nuevas)"}
 ${dest.id === "web" ? "\nLas líneas marcadas ⟪…⟫ son dibujos SVG o datos largos: no son SEO, no las toques ni las incluyas en \"buscar\".\n" : ""}
 Devuelve {"resumen": "qué cambia y por qué, para el dueño, máx. 5 líneas", "cambios": [{"archivo": "${dest.ejemplo}", "buscar": "texto EXACTO que hoy está en el archivo y aparece UNA sola vez (incluye líneas vecinas si hace falta)", "reemplazar": "el texto nuevo"}], "pruebas": "${dest.id === "web" ? "qué debería mejorar en Google y cómo comprobarlo" : "qué valida la prueba que agregaste"}"}.
 ${dest.crear}`;
-    const r = await llamar(env, fs, dev, dest.sis, pedido, ["cambios", "resumen"]);
+    // Escenas de Lía: el código ya viene escrito por el animador; Juan no lo reescribe.
+    const r = c.origen === "animador" && Array.isArray(c.operacionesLia) && c.operacionesLia.length
+        ? { json: { resumen: `Escenas nuevas escritas por Lía: ${(c.nombresLia || []).join(", ")}`, pruebas: "La muestra renderiza el reel con las escenas nuevas", cambios: c.operacionesLia } }
+        : await llamar(env, fs, dev, dest.sis, pedido, ["cambios", "resumen"]);
     const cambios = ajustarBuscar(escaparRazor(agregarAlFinal((Array.isArray(r.json.cambios) ? r.json.cambios : []).slice(0, 12)
         .map(x => ({ archivo: String(x.archivo || ""), buscar: String(x.buscar ?? ""), reemplazar: String(x.reemplazar ?? "") })), textos, dest), textos), textos);
     const problemas = revisarCambios(cambios, textos, dest);

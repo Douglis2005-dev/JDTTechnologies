@@ -291,12 +291,19 @@ Regístralas en el diccionario TIPOS con la clave EXACTA del nombre de la escena
 };
 
 /** Etapas de la pieza
+/** Las escenas de Lía entran tal cual a render_video.py: sus funciones antes de validar() y el registro en TIPOS. Juan no reescribe el código. */
+export function operacionesDeLia(codigos) {
+    const defs = codigos.map(c => c.codigo.trim()).join("\n\n\n");
+    const registro = codigos.map(c => `"${c.nombre}": esc_${c.nombre}`).join(", ");
+    return [{ archivo: "render_video.py", buscar: "def validar(guion: dict) -> None:", reemplazar: `${defs}\n\n\nTIPOS.update({${registro}})\n\n\ndef validar(guion: dict) -> None:` }];
+}
+
 /** Crea el cambio de escenas nuevas con la copia de la pieza (guion y banner), para que la muestra use esta pieza y no otra. */
 function crearCambioEscenas(h, p, t) {
     const g = t.guion.guion || t.guion, b = t.banner.banner || t.banner;
     const idCambio = `cambio-${p.id}`;
     const copia = { id: p.id, slug: t.plan.slug || slug(t.plan.tema?.titulo || "contenido"), tipo: t.ctx.tipo, tema: t.plan.tema || {}, banner_tema: t.plan.banner_tema || {}, guion: g, caption: t.guion.caption || "", banner: b, caption_banner: t.banner.caption_banner || "" };
-    h.cambios.push({ ruta: `Propuestas/${idCambio}`, datos: { clase: "cambio", estado: "cambio_en_curso", destino: "contenido", origen: "animador", pieza: p.id, propuestaId: p.id, pedido: t.nuevasPendientes.pedido, muestraPieza: copia, creadaEn: new Date(), progreso: [], fallosEtapa: 0, tomasDev: 0, pausada: false, error: "", ultimoError: "" } });
+    h.cambios.push({ ruta: `Propuestas/${idCambio}`, datos: { clase: "cambio", estado: "cambio_en_curso", destino: "contenido", origen: "animador", pieza: p.id, propuestaId: p.id, pedido: t.nuevasPendientes.pedido, operacionesLia: operacionesDeLia(t.nuevasPendientes.codigo), nombresLia: t.nuevasPendientes.nuevas, etapa: "proponer", archivos: ["render_video.py"], muestraPieza: copia, creadaEn: new Date(), progreso: [], fallosEtapa: 0, tomasDev: 0, pausada: false, error: "", ultimoError: "" } });
     t.esperaCambio = idCambio;
     h.termina("disenador", `Banner listo. Escenas nuevas en prueba: ${t.nuevasPendientes.nuevas.join(", ")}`, "Esperando las escenas");
     return "esperar_cambio";
@@ -380,7 +387,7 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
             return h.siguiente("animar");
         }
         // Escenas nuevas: el cambio a jdt-contenido se crea después del banner (ver banner), para que la muestra tenga guion y banner.
-        t.nuevasPendientes = { pedido: pedidoDeEscenas(p, nuevas), nuevas: nuevas.map(n => n.nombre) };
+        t.nuevasPendientes = { pedido: pedidoDeEscenas(p, nuevas), nuevas: nuevas.map(n => n.nombre), codigo: nuevas.map(n => ({ nombre: n.nombre, codigo: n.codigo })) };
         h.termina("animador", `Escenas nuevas: ${nombres}. Se prueban con el banner listo`, "Código listo");
         return h.siguiente("animar");
     },
