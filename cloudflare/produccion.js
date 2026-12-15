@@ -287,6 +287,17 @@ const pedidoDeEscenas = (p, nuevas) => {
 };
 
 /** Etapas de la pieza
+/** Crea el cambio de escenas nuevas con la copia de la pieza (guion y banner), para que la muestra use esta pieza y no otra. */
+function crearCambioEscenas(h, p, t) {
+    const g = t.guion.guion || t.guion, b = t.banner.banner || t.banner;
+    const idCambio = `cambio-${p.id}`;
+    const copia = { id: p.id, slug: t.plan.slug || slug(t.plan.tema?.titulo || "contenido"), tipo: t.ctx.tipo, tema: t.plan.tema || {}, banner_tema: t.plan.banner_tema || {}, guion: g, caption: t.guion.caption || "", banner: b, caption_banner: t.banner.caption_banner || "" };
+    h.cambios.push({ ruta: `Propuestas/${idCambio}`, datos: { clase: "cambio", estado: "cambio_en_curso", destino: "contenido", origen: "animador", pieza: p.id, propuestaId: p.id, pedido: t.nuevasPendientes.pedido, muestraPieza: copia, creadaEn: new Date(), progreso: [], fallosEtapa: 0, tomasDev: 0, pausada: false, error: "", ultimoError: "" } });
+    t.esperaCambio = idCambio;
+    h.termina("disenador", `Banner listo. Escenas nuevas en prueba: ${t.nuevasPendientes.nuevas.join(", ")}`, "Esperando las escenas");
+    return "esperar_cambio";
+}
+
 /** Cada etapa hace una sola llamada de modelo, deja su resultado en p.trabajo y devuelve la siguiente. */
 const ETAPAS = {
     // 1) Leo: contexto (temas, historial, mezcla, lecciones, tendencias) y 3 candidatos
@@ -364,13 +375,10 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
             h.termina("animador", `${escenas.length} escenas`, "Escenas armadas");
             return h.siguiente("animar");
         }
-        // Escenas nuevas: el código del animador va como cambio a jdt-contenido (pruebas + merge de siempre) y la pieza espera.
-        const idCambio = `cambio-${p.id}`;
-        const pedido = pedidoDeEscenas(p, nuevas);
-        h.cambios.push({ ruta: `Propuestas/${idCambio}`, datos: { clase: "cambio", estado: "cambio_en_curso", destino: "contenido", origen: "animador", pieza: p.id, pedido, creadaEn: new Date(), progreso: [], fallosEtapa: 0, tomasDev: 0, pausada: false, error: "", ultimoError: "" } });
-        t.esperaCambio = idCambio;
-        h.termina("animador", `Escenas nuevas: ${nombres}. Esperando que se publique el cambio`, "Código entregado");
-        return "esperar_cambio";
+        // Escenas nuevas: el cambio a jdt-contenido se crea después del banner (ver banner), para que la muestra tenga guion y banner.
+        t.nuevasPendientes = { pedido: pedidoDeEscenas(p, nuevas), nuevas: nuevas.map(n => n.nombre) };
+        h.termina("animador", `Escenas nuevas: ${nombres}. Se prueban con el banner listo`, "Código listo");
+        return h.siguiente("animar");
     },
     // La pieza espera a que el cambio de escenas nuevas se aplique en main. Si se cae, la pieza termina con el motivo.
     async esperar_cambio(h, p, env, fs) {
@@ -381,10 +389,10 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
             // El dueño pidió un cambio: Lía reescribe las escenas nuevas con su nota y el cambio vuelve a trabajo.
             const res = await escenasDeLia(h, p, t, fs, c.correccion || "");
             (t.guion.guion || t.guion).escenas = res.escenas;
-            await fs.set(`Propuestas/${t.esperaCambio}`, { estado: "cambio_en_curso", pedido: pedidoDeEscenas(p, res.nuevas), correccion: "", error: "", actualizadaEn: new Date() });
+            await fs.set(`Propuestas/${t.esperaCambio}`, { estado: "cambio_en_curso", pedido: pedidoDeEscenas(p, res.nuevas), muestraPieza: { ...(c.muestraPieza || {}), guion: t.guion.guion || t.guion }, correccion: "", error: "", actualizadaEn: new Date() });
             return "esperar_cambio";
         }
-        if (c.estado === "cambio_aplicado") { h.empieza(ETAPA_INFO.banner.rol, ETAPA_INFO.banner.paso); return "banner"; }
+        if (c.estado === "cambio_aplicado") { h.empieza(ETAPA_INFO.revisar.rol, ETAPA_INFO.revisar.paso); return "revisar"; }
         if (["cambio_error", "cambio_rechazado", "cambio_descartado"].includes(c.estado)) throw new Error(`El cambio de las escenas nuevas no se aplicó (${c.estado}${c.error ? ": " + c.error : ""})`);
         return "esperar_cambio";
     },
@@ -395,6 +403,7 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
 Brief de Dana: ${t.plan.brief_banner}${notasTxt(t)}${aprende(t, "disenador")}
 Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
         h.termina("disenador", `Banner: ${(t.banner.banner || t.banner).titulo || "?"}`, "Banner entregado");
+        if (t.nuevasPendientes) return crearCambioEscenas(h, p, t);
         return h.siguiente("banner");
     },
     // 5) Tomás califica; con nota menor a la mínima corrigen Sofi y/o Mateo y se vuelve a calificar

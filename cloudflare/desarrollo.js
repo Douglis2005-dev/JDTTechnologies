@@ -1141,7 +1141,8 @@ async function llamar(env, fs, dev, sistema, pedido, claves = []) {
 /** La pieza con la que se renderiza la muestra: la propuesta que originó el cambio o la más reciente que tenga guion y banner. */
 export async function piezaDeMuestra(fs, c) {
     const sirve = (p) => p && p.clase !== "cambio" && Array.isArray(p.guion?.escenas) && p.guion.escenas.length >= 3 && p.banner?.titulo;
-    let p = c.propuestaId ? await fs.get(`Propuestas/${c.propuestaId}`) : null;
+    // Escenas nuevas: el cambio trae su copia de la pieza (guion y banner) porque la pieza todavía no está guardada.
+    let p = c.muestraPieza && sirve(c.muestraPieza) ? c.muestraPieza : (c.propuestaId ? await fs.get(`Propuestas/${c.propuestaId}`) : null);
     if (!sirve(p)) p = (await fs.list("Propuestas", { orden: "creadaEn desc", limite: 40 })).find(sirve) || null;
     if (!p) return null;
     const m = { slug: "muestra-cambio" };
