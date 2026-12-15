@@ -285,7 +285,8 @@ Devuelve {"escenas": [exactamente ${(g.escenas || []).length} entradas, una por 
 /** Lía reescribe las escenas nuevas con la corrección del dueño. */
 const pedidoDeEscenas = (p, nuevas) => {
     const nombres = nuevas.map(n => n.nombre).join(", ");
-    return `Agregar a render_video.py las escenas que armó el animador para la pieza ${p.id}, tal cual, y su prueba en tests/. Son: ${nombres}.\n` +
+    return `Agregar a render_video.py las escenas que armó el animador para la pieza ${p.id}, tal cual, y su prueba en tests/. Son: ${nombres}.
+Regístralas en el diccionario TIPOS con la clave EXACTA del nombre de la escena (incluido el prefijo escena_ si lo tiene), apuntando a esc_<nombre>. Ejemplo: "escena_manual_informe": esc_escena_manual_informe. No cambies el nombre ni le quites el prefijo.\n` +
         nuevas.map(n => `--- ${n.nombre} ---\n${n.codigo}`).join("\n\n");
 };
 

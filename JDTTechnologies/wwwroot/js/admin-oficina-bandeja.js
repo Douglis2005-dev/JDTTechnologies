@@ -194,9 +194,9 @@ function bloqueEscenasNuevas(ctx, c) {
     if (c.estado === "cambio_listo") {
         // Corregir: la nota vuelve a Lía (máximo 2 rondas en el worker).
         const nota = el("textarea", "of-corregir-nota");
-        nota.placeholder = "¿Qué quieres cambiar en las escenas?";
+        nota.placeholder = "¿Qué quieres cambiar? Lía rehace las escenas y el video de prueba.";
         nota.rows = 3;
-        const corregir = boton("Corregir", "adm-btn");
+        const corregir = boton("Rechazar y rehacer", "adm-btn");
         corregir.addEventListener("click", async () => {
             corregir.disabled = aprobar.disabled = true;
             try {
