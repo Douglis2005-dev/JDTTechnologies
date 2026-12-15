@@ -174,14 +174,14 @@ function tarjeta(ctx, p) {
 function bloqueEscenasNuevas(ctx, c) {
     const box = el("div", "of-escenas-nuevas");
     box.append(el("h4", "", "Escenas nuevas de Lía"), el("p", "of-prop-concepto", (ESTADOS_CAMBIO[c.estado]?.txt || c.estado) + " · el video se publica cuando apruebes"));
-    // Muestra con el código nuevo: el video de la pieza, para verlo antes de aprobar.
+    // Lo que se revisa es el video de prueba con las escenas nuevas (no el código).
     if (c.muestra?.video) {
         const v = el("video", "of-muestra-video");
         v.src = c.muestra.video; v.controls = true; v.playsInline = true; v.preload = "metadata";
         box.appendChild(v);
+    } else {
+        box.appendChild(el("p", "of-prop-concepto", c.muestraError ? "No se pudo generar el video de prueba: " + String(c.muestraError).slice(0, 200) : "Generando el video de prueba con las escenas nuevas…"));
     }
-    const code = el("pre", "of-codigo", String(c.pedido || "").slice(0, 3000));
-    box.appendChild(code);
     const msg = el("p", "adm-msg");
     const acc = el("div", "of-acciones");
     const aprobar = boton("Aprobar escenas", "adm-btn adm-btn-primary");
