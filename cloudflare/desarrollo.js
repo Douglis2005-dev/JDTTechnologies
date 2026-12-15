@@ -482,7 +482,10 @@ export async function avanzarDesarrollo(env, fs = firestore(env), abiertos = nul
         c = { ...c, repoCfg: vigente };
     }
     const dest = destinoDe(c);
-    const dev = await cargarAgente(fs, dest, c.agenteId);
+    // Las escenas nuevas son de Lía: su estado (trabajando, burbuja) es el de ella, no el de Juan.
+    const dev = c.origen === "animador"
+        ? ((await fs.list("Agentes").catch(() => [])).find(a => a.activo !== false && (a.id === "animador" || /anim/i.test(a.rol || ""))) || await cargarAgente(fs, dest, c.agenteId))
+        : await cargarAgente(fs, dest, c.agenteId);
     try {
         if (!dev) throw new Error(dest.sinAgente);
         const r = etapa === "analizar" ? await analizar(env, fs, c, dev) : await proponer(env, fs, c, dev);
