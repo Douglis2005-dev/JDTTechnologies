@@ -326,6 +326,24 @@ export async function borrarCambio(env, id) {
     return { borrado: true };
 }
 
+/** El dueño pide cambios a las escenas nuevas de Lía: la nota vuelve a Lía (máximo 2 rondas; después la pieza termina con error). */
+export async function corregirEscenas(env, id, nota, quien, fs = firestore(env)) {
+    const c = await fs.get(`Propuestas/${id}`);
+    if (!c || c.clase !== "cambio" || c.origen !== "animador") throw conEstado("No es un cambio de escenas", 404);
+    if (c.estado !== "cambio_listo") throw conEstado("Solo puedes corregir las escenas cuando ya están listas para revisar", 409);
+    nota = String(nota || "").trim().slice(0, 500);
+    if (!nota) throw conEstado("Escribe qué quieres cambiar", 400);
+    const rondas = (c.rondas || 0) + 1;
+    const ahora = new Date();
+    if (rondas > 2) {
+        const motivo = "Corregiste las escenas dos veces y todavía no quedaron. Revisa la pieza y crea una nueva.";
+        await fs.set(`Propuestas/${id}`, { estado: "cambio_error", error: motivo, rondas, actualizadaEn: ahora });
+        return { ok: false, estado: "cambio_error", error: motivo };
+    }
+    await fs.set(`Propuestas/${id}`, { estado: "cambio_corregir", correccion: nota, rondas, actualizadaEn: ahora });
+    return { ok: true, estado: "cambio_corregir", ronda: rondas };
+}
+
 export async function rechazarCambio(env, id, motivo, quien, fs = firestore(env)) {
     const c = await fs.get(`Propuestas/${id}`);
     if (!c || c.clase !== "cambio") throw conEstado("El cambio no existe", 404);
@@ -464,7 +482,10 @@ export async function avanzarDesarrollo(env, fs = firestore(env), abiertos = nul
         c = { ...c, repoCfg: vigente };
     }
     const dest = destinoDe(c);
-    const dev = await cargarAgente(fs, dest, c.agenteId);
+    // Las escenas nuevas son de Lía: su estado (trabajando, burbuja) es el de ella, no el de Juan.
+    const dev = c.origen === "animador"
+        ? ((await fs.list("Agentes").catch(() => [])).find(a => a.activo !== false && (a.id === "animador" || /anim/i.test(a.rol || ""))) || await cargarAgente(fs, dest, c.agenteId))
+        : await cargarAgente(fs, dest, c.agenteId);
     try {
         if (!dev) throw new Error(dest.sinAgente);
         const r = etapa === "analizar" ? await analizar(env, fs, c, dev) : await proponer(env, fs, c, dev);
@@ -587,7 +608,10 @@ ${codigo || "(ninguno: solo pruebas nuevas)"}
 ${dest.id === "web" ? "\nLas líneas marcadas ⟪…⟫ son dibujos SVG o datos largos: no son SEO, no las toques ni las incluyas en \"buscar\".\n" : ""}
 Devuelve {"resumen": "qué cambia y por qué, para el dueño, máx. 5 líneas", "cambios": [{"archivo": "${dest.ejemplo}", "buscar": "texto EXACTO que hoy está en el archivo y aparece UNA sola vez (incluye líneas vecinas si hace falta)", "reemplazar": "el texto nuevo"}], "pruebas": "${dest.id === "web" ? "qué debería mejorar en Google y cómo comprobarlo" : "qué valida la prueba que agregaste"}"}.
 ${dest.crear}`;
-    const r = await llamar(env, fs, dev, dest.sis, pedido, ["cambios", "resumen"]);
+    // Escenas de Lía: el código ya viene escrito por el animador; Juan no lo reescribe.
+    const r = c.origen === "animador" && Array.isArray(c.operacionesLia) && c.operacionesLia.length
+        ? { json: { resumen: `Escenas nuevas escritas por Lía: ${(c.nombresLia || []).join(", ")}`, pruebas: "La muestra renderiza el video con las escenas nuevas", cambios: c.operacionesLia } }
+        : await llamar(env, fs, dev, dest.sis, pedido, ["cambios", "resumen"]);
     const cambios = ajustarBuscar(escaparRazor(agregarAlFinal((Array.isArray(r.json.cambios) ? r.json.cambios : []).slice(0, 12)
         .map(x => ({ archivo: String(x.archivo || ""), buscar: String(x.buscar ?? ""), reemplazar: String(x.reemplazar ?? "") })), textos, dest), textos), textos);
     const problemas = revisarCambios(cambios, textos, dest);
@@ -1122,6 +1146,14 @@ async function llamar(env, fs, dev, sistema, pedido, claves = []) {
 
 /** La pieza con la que se renderiza la muestra: la propuesta que originó el cambio o la más reciente que tenga guion y banner. */
 export async function piezaDeMuestra(fs, c) {
+    // Escenas nuevas de Lía: la muestra es sólo el video (sin banner), con la copia de la pieza que trae el cambio.
+    if (c.muestraPieza?.solo_video) {
+        const m = { slug: "muestra-cambio", solo_video: true };
+        for (const k of CAMPOS_MUESTRA) if (c.muestraPieza[k] !== undefined) m[k] = c.muestraPieza[k];
+        m.id = "cambio-" + c.id;
+        m.origen = c.propuestaId || c.pieza || "";
+        return m;
+    }
     const sirve = (p) => p && p.clase !== "cambio" && Array.isArray(p.guion?.escenas) && p.guion.escenas.length >= 3 && p.banner?.titulo;
     let p = c.propuestaId ? await fs.get(`Propuestas/${c.propuestaId}`) : null;
     if (!sirve(p)) p = (await fs.list("Propuestas", { orden: "creadaEn desc", limite: 40 })).find(sirve) || null;
