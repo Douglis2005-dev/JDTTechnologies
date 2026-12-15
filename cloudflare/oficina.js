@@ -20,7 +20,7 @@
  */
 
 import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion, reintentarPropuesta, borrarPropuesta, pausarPropuesta, continuarPropuesta } from "./produccion.js";
-import { pedirCambio, aprobarCambio, corregirEscenas, restablecerTodo, rechazarCambio, reintentarCambio, borrarCambio, pausarCambio, continuarCambio, pedirMuestra, cambioProbado, cambioAplicado, probarRepo } from "./desarrollo.js";
+import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pausarCambio, continuarCambio, pedirMuestra, cambioProbado, cambioAplicado, probarRepo } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
 import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope, decidirAhorro, usoDelDia, sumarUsoDia, usoDeCampo } from "./cuotas.js";
 import { liberarPedido, crearPedido, avanzarPedido, pausarTarea, continuarTarea, reanudarTarea } from "./conversaciones.js";
@@ -64,7 +64,6 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
             const usuario = await verificarFirebase(request, env);
 
             if (ruta === "/posicion/revisar" && request.method === "POST") return responder(await revisarAhora(env, usuario.email));
-            if (ruta === "/restablecer" && request.method === "POST") return responder(await restablecerTodo(env, usuario.email));
             if (ruta === "/producir" && request.method === "POST") {
                 // No se produce aquí: el navegador no espera. El turno de cada 5 min la atiende (worker.js).
                 return responder(await solicitarProduccion(env, usuario.email));
@@ -97,11 +96,6 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
             }
             if (ruta === "/repos/probar" && request.method === "POST") {
                 return responder(await probarRepo(env, await request.json().catch(() => ({}))));
-            }
-            const corregir = ruta.match(/^\/cambios\/([A-Za-z0-9_-]+)\/corregir$/);
-            if (corregir && request.method === "POST") {
-                const body = await request.json().catch(() => ({}));
-                return responder(await corregirEscenas(env, corregir[1], body.nota, usuario.email));
             }
             const cambio = ruta.match(/^\/cambios\/([A-Za-z0-9_-]+)\/(aprobar|rechazar|reintentar|borrar|pausar|continuar)$/);
             if (cambio && request.method === "POST") {

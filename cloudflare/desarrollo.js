@@ -326,24 +326,6 @@ export async function borrarCambio(env, id) {
     return { borrado: true };
 }
 
-/** El dueño pide cambios a las escenas nuevas de Lía: la nota vuelve a Lía (máximo 2 rondas; después la pieza termina con error). */
-export async function corregirEscenas(env, id, nota, quien, fs = firestore(env)) {
-    const c = await fs.get(`Propuestas/${id}`);
-    if (!c || c.clase !== "cambio" || c.origen !== "animador") throw conEstado("No es un cambio de escenas", 404);
-    if (c.estado !== "cambio_listo") throw conEstado("Solo puedes corregir las escenas cuando ya están listas para revisar", 409);
-    nota = String(nota || "").trim().slice(0, 500);
-    if (!nota) throw conEstado("Escribe qué quieres cambiar", 400);
-    const rondas = (c.rondas || 0) + 1;
-    const ahora = new Date();
-    if (rondas > 2) {
-        const motivo = "Corregiste las escenas dos veces y todavía no quedaron. Revisa la pieza y crea una nueva.";
-        await fs.set(`Propuestas/${id}`, { estado: "cambio_error", error: motivo, rondas, actualizadaEn: ahora });
-        return { ok: false, estado: "cambio_error", error: motivo };
-    }
-    await fs.set(`Propuestas/${id}`, { estado: "cambio_corregir", correccion: nota, rondas, actualizadaEn: ahora });
-    return { ok: true, estado: "cambio_corregir", ronda: rondas };
-}
-
 export async function rechazarCambio(env, id, motivo, quien, fs = firestore(env)) {
     const c = await fs.get(`Propuestas/${id}`);
     if (!c || c.clase !== "cambio") throw conEstado("El cambio no existe", 404);
@@ -436,19 +418,6 @@ export async function cambioAplicado(env, { id, ok, commit = "", error = "", eje
    Turno del cron (una etapa por vez)
    ============================================ */
 /** Varios estados de Propuestas en una sola consulta (si el cliente de Firestore no la tiene, una por estado). */
-/** Botón «Restablecer»: cancela lo que están haciendo los agentes (cambios en curso y piezas en producción) y los deja libres. */
-export async function restablecerTodo(env, quien, fs = firestore(env)) {
-    const ahora = new Date(), motivo = `Cancelado por ${quien || "el dueño"} con «Restablecer»`;
-    const cambios = await propuestasEn(fs, ["cambio_en_curso", "cambio_probando", "cambio_aplicando", "cambio_corregir", "cambio_rehaciendo"], 100).catch(() => []);
-    const piezas = await propuestasEn(fs, ["produciendo", "validando"], 100).catch(() => []);
-    for (const c of cambios) await fs.set(`Propuestas/${c.id}`, { estado: "cambio_descartado", error: motivo, actualizadaEn: ahora }).catch(() => {});
-    for (const p of piezas) await fs.set(`Propuestas/${p.id}`, { estado: "cancelada", error: motivo, actualizadaEn: ahora }).catch(() => {});
-    await fs.set("Oficina/desarrollo", { enCurso: "", paso: null }).catch(() => {});
-    const agentes = (await fs.list("Agentes").catch(() => [])).filter(a => a.activo !== false);
-    for (const a of agentes) await fs.set(`Agentes/${a.id}`, { estado: "libre", burbuja: "", actualizadoEn: ahora }).catch(() => {});
-    return { cambiosCancelados: cambios.length, piezasCanceladas: piezas.length, agentesLibres: agentes.length };
-}
-
 export async function propuestasEn(fs, estados, limite = 20) {
     if (fs.whereIn) return fs.whereIn("Propuestas", "estado", estados, limite);
     return (await Promise.all(estados.map(e => fs.where("Propuestas", "estado", e, limite).catch(() => [])))).flat();
@@ -618,10 +587,7 @@ ${codigo || "(ninguno: solo pruebas nuevas)"}
 ${dest.id === "web" ? "\nLas líneas marcadas ⟪…⟫ son dibujos SVG o datos largos: no son SEO, no las toques ni las incluyas en \"buscar\".\n" : ""}
 Devuelve {"resumen": "qué cambia y por qué, para el dueño, máx. 5 líneas", "cambios": [{"archivo": "${dest.ejemplo}", "buscar": "texto EXACTO que hoy está en el archivo y aparece UNA sola vez (incluye líneas vecinas si hace falta)", "reemplazar": "el texto nuevo"}], "pruebas": "${dest.id === "web" ? "qué debería mejorar en Google y cómo comprobarlo" : "qué valida la prueba que agregaste"}"}.
 ${dest.crear}`;
-    // Escenas de Lía: el código ya viene escrito por el animador; Juan no lo reescribe.
-    const r = c.origen === "animador" && Array.isArray(c.operacionesLia) && c.operacionesLia.length
-        ? { json: { resumen: `Escenas nuevas escritas por Lía: ${(c.nombresLia || []).join(", ")}`, pruebas: "La muestra renderiza el reel con las escenas nuevas", cambios: c.operacionesLia } }
-        : await llamar(env, fs, dev, dest.sis, pedido, ["cambios", "resumen"]);
+    const r = await llamar(env, fs, dev, dest.sis, pedido, ["cambios", "resumen"]);
     const cambios = ajustarBuscar(escaparRazor(agregarAlFinal((Array.isArray(r.json.cambios) ? r.json.cambios : []).slice(0, 12)
         .map(x => ({ archivo: String(x.archivo || ""), buscar: String(x.buscar ?? ""), reemplazar: String(x.reemplazar ?? "") })), textos, dest), textos), textos);
     const problemas = revisarCambios(cambios, textos, dest);
@@ -1157,8 +1123,7 @@ async function llamar(env, fs, dev, sistema, pedido, claves = []) {
 /** La pieza con la que se renderiza la muestra: la propuesta que originó el cambio o la más reciente que tenga guion y banner. */
 export async function piezaDeMuestra(fs, c) {
     const sirve = (p) => p && p.clase !== "cambio" && Array.isArray(p.guion?.escenas) && p.guion.escenas.length >= 3 && p.banner?.titulo;
-    // Escenas nuevas: el cambio trae su copia de la pieza (guion y banner) porque la pieza todavía no está guardada.
-    let p = c.muestraPieza && sirve(c.muestraPieza) ? c.muestraPieza : (c.propuestaId ? await fs.get(`Propuestas/${c.propuestaId}`) : null);
+    let p = c.propuestaId ? await fs.get(`Propuestas/${c.propuestaId}`) : null;
     if (!sirve(p)) p = (await fs.list("Propuestas", { orden: "creadaEn desc", limite: 40 })).find(sirve) || null;
     if (!p) return null;
     const m = { slug: "muestra-cambio" };
