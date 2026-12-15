@@ -63,6 +63,8 @@ export function normalizarAnimacion(r, guion) {
     const nuevas = [], escenas = [], vistos = new Set();
     for (let i = 0; i < entradas.length; i++) {
         const e = entradas[i] || {};
+        // El cierre de marca es la última escena por contrato de render_video.py: se conserva tal cual y no lo escribe Lía.
+        if (i === originales.length - 1 && originales[i]?.tipo === "cierre") { escenas.push({ ...originales[i] }); continue; }
         if (e.tipo === "nuevo") {
             const nombre = String(e.nombre || "").trim().replace(/^esc_/, "");
             if (!/^[a-z][a-z0-9_]{1,40}$/.test(nombre)) return { error: `escena ${i + 1}: el nombre «${nombre}» no es válido (snake_case)` };
@@ -258,6 +260,7 @@ Para CADA escena escribe una función nueva: {"tipo":"nuevo","nombre":"snake_cas
 - ${recientes.length ? "Evita repetir estas escenas de los últimos Reels (nombre y recurso): " + recientes.slice(0, 12).join(" | ") : "No hay escenas recientes que evitar."}
 - El código sigue el estilo de render_video.py y no usa red, archivos ni variables globales.
 - Los nombres no pueden repetirse entre escenas del mismo Reel.
+- Si la última escena del guion es de cierre, devuélvela como {"tipo":"cierre"} sin código: es la firma de marca.
 Respondes SOLO JSON con {"escenas": [...]}.`;
 const SIS_BANNER = () => `${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`;
 
