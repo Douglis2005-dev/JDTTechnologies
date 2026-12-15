@@ -66,6 +66,7 @@ export function iniciarBandeja(ctx) {
 
     $("ofProducirBtn").hidden = !ctx.canEdit;
     $("ofProducirBtn").addEventListener("click", () => producirAhora(ctx));
+    $("ofRestablecerBtn").addEventListener("click", () => restablecerTodo(ctx));
     document.querySelectorAll("[data-of-filtro]").forEach(b => b.addEventListener("click", () => {
         filtro = b.dataset.ofFiltro;
         document.querySelectorAll("[data-of-filtro]").forEach(x => x.classList.toggle("is-on", x === b));
@@ -143,6 +144,16 @@ export async function api(ctx, ruta, body) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
     return d;
+}
+
+/** Cancela lo que están haciendo los agentes (cambios y piezas en curso) y los deja libres. */
+async function restablecerTodo(ctx) {
+    if (!confirm("¿Cancelar lo que están haciendo todos los agentes y dejarlos libres?")) return;
+    const msg = $("ofProducirMsg") || null;
+    try {
+        const r = await api(ctx, "/restablecer");
+        if (msg) ctx.setMsg(msg, `Restablecido: ${r.cambiosCancelados} cambios y ${r.piezasCanceladas} piezas cancelados; ${r.agentesLibres} agentes libres.`);
+    } catch (err) { if (msg) ctx.setMsg(msg, "No se pudo restablecer: " + err.message, "error"); }
 }
 
 async function producirAhora(ctx) {
