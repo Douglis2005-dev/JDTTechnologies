@@ -58,21 +58,18 @@ export function normalizarAnimacion(r, guion) {
     const originales = Array.isArray(guion?.escenas) ? guion.escenas : [];
     if (!entradas) return { error: "el animador no devolvió la lista de escenas" };
     if (entradas.length !== originales.length) return { error: `el animador devolvió ${entradas.length} escenas y el guion tiene ${originales.length}` };
-    const nuevas = [], escenas = [], vistos = new Set();
+    const nuevas = [], escenas = [];
     for (let i = 0; i < entradas.length; i++) {
         const e = entradas[i] || {};
         if (e.tipo === "nuevo") {
-            const nombre = String(e.nombre || "").trim().replace(/^esc_/, "");
+            const nombre = String(e.nombre || "").trim();
             if (!/^[a-z][a-z0-9_]{1,40}$/.test(nombre)) return { error: `escena ${i + 1}: el nombre «${nombre}» no es válido (snake_case)` };
             if (!new RegExp(`^def esc_${nombre}\\(capa, d, esc, t, dur\\):`, "m").test(String(e.codigo || ""))) return { error: `escena ${i + 1}: el código no define esc_${nombre}(capa, d, esc, t, dur)` };
-            if (vistos.has(nombre) || TIPOS_ESCENA.includes(nombre)) return { error: `escena ${i + 1}: el nombre «${nombre}» ya se usa en este Reel o en el catálogo` };
-            vistos.add(nombre);
             nuevas.push({ indice: i, nombre, codigo: String(e.codigo) });
             escenas.push({ ...originales[i], tipo: nombre });
         } else if (TIPOS_ESCENA.includes(e.tipo)) {
-            // Una plantilla del catálogo no es construir la escena: se rechaza para que el animador la vuelva a escribir en código.
-            return { error: `escena ${i + 1}: el animador devolvió la plantilla «${e.tipo}»; cada escena tiene que venir en código (tipo "nuevo")` };
-        } else return { error: `escena ${i + 1}: el tipo «${e.tipo}» no es válido; cada escena tiene que venir en código (tipo "nuevo")` };
+            escenas.push({ ...originales[i], ...e, tipo: e.tipo });
+        } else return { error: `escena ${i + 1}: el tipo «${e.tipo}» no existe y no es una escena nueva` };
     }
     return { escenas, nuevas };
 }
@@ -248,12 +245,12 @@ function herramientas(env, p, equipo, config, fs = null) {
 }
 
 const SIS_GUION = () => `${FORMATO_GUION}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`;
-const SIS_ANIMADOR = () => `Eres el animador del Reel de JDT. Recibes el guion de la guionista y construyes cada escena del Reel en código, a partir de su contenido.
-Para CADA escena escribe una función nueva: {"tipo":"nuevo","nombre":"snake_case corto y único para este Reel","codigo":"def esc_<nombre>(capa, d, esc, t, dur): ..."}.
-- No reutilices las plantillas del catálogo: la escena sale del texto y los datos de esa escena del guion.
-- El código sigue el estilo de render_video.py y no usa red, archivos ni variables globales.
-- Los nombres no pueden repetirse entre escenas del mismo Reel.
-Respondes SOLO JSON con {"escenas": [...]}.`;
+const SIS_ANIMADOR = () => `Eres el animador del Reel de JDT. Recibes el guion de la guionista y decides cómo se dibuja cada escena.
+Para cada escena:
+- Si uno de los tipos del catálogo la cubre, devuelve {"tipo":"<tipo>", ...los mismos campos que el guion}.
+- Si ninguno la cubre, devuelve {"tipo":"nuevo","nombre":"snake_case corto","codigo":"def esc_<nombre>(capa, d, esc, t, dur): ..."}. El código sigue el estilo de render_video.py y no usa red ni archivos.
+Tipos del catálogo: ${TIPOS_ESCENA.join(", ")}.
+Respondes SOLO JSON.`;
 const SIS_BANNER = () => `${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`;
 
 /** Cada etapa hace una sola llamada de modelo, deja su resultado en p.trabajo y devuelve la siguiente. */
@@ -324,17 +321,11 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
     async animar(h, p) {
         const t = p.trabajo;
         const g = t.guion.guion || t.guion;
-        const pedidoAnimador = (extra = "") => `Guion de la guionista (${(g.escenas || []).length} escenas):
+        const r = await h.llamar("animador", SIS_ANIMADOR(), `Guion de la guionista:
 ${JSON.stringify(g)}
-Devuelve {"escenas": [exactamente ${(g.escenas || []).length} entradas, una por escena y en el mismo orden]}. Cada una tipo "nuevo" con su función en código.${extra}`;
-        let r = await h.llamar("animador", SIS_ANIMADOR(), pedidoAnimador());
-        let res = normalizarAnimacion(r, g);
-        for (let i = 0; i < 2 && res.error; i++) {
-            r = await h.llamar("animador", SIS_ANIMADOR(), pedidoAnimador(`\nTu respuesta anterior tenía este error: ${res.error}. Corrígelo y devuelve la lista completa.`));
-            res = normalizarAnimacion(r, g);
-        }
-        if (res.error) throw new Error(res.error);
-        const { escenas, nuevas } = res;
+Devuelve {"escenas": [una entrada por escena, en el mismo orden]}.`);
+        const { escenas, nuevas, error } = normalizarAnimacion(r, g);
+        if (error) throw new Error(error);
         g.escenas = escenas;
         t.nuevas = nuevas;
         const nombres = nuevas.map(n => n.nombre).join(", ");
