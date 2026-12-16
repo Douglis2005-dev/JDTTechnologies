@@ -81,9 +81,10 @@ export function normalizarAnimacion(r, guion) {
 export function tiposInvalidos(guion) {
     const escenas = Array.isArray(guion?.escenas) ? guion.escenas : [];
     const problemas = escenas.map((e, i) => {
-        if (i === escenas.length - 1) return e?.tipo === "cierre" ? null : `la última escena debe ser {"tipo":"cierre",...}`;
+        if (i === escenas.length - 1) return e?.tipo !== "cierre" ? `la última escena debe ser {"tipo":"cierre",...}` : String(e?.voz || "").trim().length < 8 ? `el cierre también lleva «voz»` : null;
         if (e?.tipo) return `escena ${i + 1}: no lleva «tipo» (solo el cierre); describe lo que se ve en «escena»`;
         if (String(e?.escena || "").trim().length < 30) return `escena ${i + 1}: falta «escena» (qué se ve y cómo se mueve, mínimo 30 caracteres)`;
+        if (String(e?.voz || "").trim().length < 8) return `escena ${i + 1}: falta «voz» (lo que dice la locución en esa escena)`;
         return null;
     }).filter(Boolean);
     if (escenas.length < 4 || escenas.length > 6) problemas.push(`el guion tiene ${escenas.length} escenas; deben ser de 4 a 6`);
@@ -91,10 +92,12 @@ export function tiposInvalidos(guion) {
 }
 /** Quita el código de las escenas para no gastar el prompt de quien solo lee el guion. */
 export const sinCodigo = (obj) => JSON.stringify(obj, (k, v) => (k === "escenas_codigo" ? undefined : v));
-/** La guionista corrigió solo la locución (largo de voz, marcas…): las escenas conservan su código y su descripción. */
+/** La guionista corrigió solo la locución (largo de voz, marcas…): la estructura y el código de las escenas se conservan SIEMPRE;
+ *  de lo que devolvió solo se toma «voz» (y «texto» si lo trae), escena por escena, aunque haya devuelto otro número de escenas. */
 export function conservarCodigo(nuevo, viejo) {
-    if (!viejo?.escenas_codigo || !Array.isArray(nuevo?.escenas) || nuevo.escenas.length !== viejo.escenas.length) return nuevo;
-    return { ...nuevo, escenas_codigo: viejo.escenas_codigo, escenas: viejo.escenas.map((v, i) => ({ ...v, voz: nuevo.escenas[i]?.voz ?? v.voz, ...(nuevo.escenas[i]?.texto !== undefined ? { texto: nuevo.escenas[i].texto } : {}) })) };
+    if (!viejo?.escenas_codigo || !Array.isArray(viejo.escenas)) return nuevo;
+    const nuevas = Array.isArray(nuevo?.escenas) ? nuevo.escenas : [];
+    return { ...viejo, escenas: viejo.escenas.map((v, i) => ({ ...v, voz: String(nuevas[i]?.voz ?? v.voz ?? ""), ...(nuevas[i]?.texto !== undefined ? { texto: nuevas[i].texto } : {}) })) };
 }
 
 const FORMATO_GUION = `FORMATO DEL GUION (JSON; el animador convierte cada escena en código, así que NO hay plantillas ni tipos de escena):
@@ -1076,18 +1079,35 @@ async function reparar(env, fs, p, errores) {
         salida._modelos[rol] = r.modelo;
         return leerJSON(r.texto);
     };
-    if (delGuion) {
+    if (delGuion && p.guion?.escenas_codigo) {
+        // Pieza con escenas de código: la guionista NO toca la estructura (el código ya está escrito para esas escenas);
+        // solo devuelve la locución, una por escena, y se coloca escena por escena.
+        await moverEquipo(fs, "guionista", "trabajando", "Corrigiendo la locución…");
+        const escs = p.guion.escenas || [];
+        const vista = (g) => JSON.stringify(g.escenas.map((e, i) => ({ n: i + 1, escena: e.escena || (e.tipo === "cierre" ? "cierre de marca" : ""), texto: e.texto || "", voz: e.voz || "" })));
+        const pedirVoces = (motivo, g, cap) => llamar("guionista", `${REGLAS_CAPTION}\nRespondes SOLO JSON.`,
+            `${motivo}\nDevuelve {"voces": [EXACTAMENTE ${escs.length} textos, uno por escena y en el mismo orden (la última es el cierre)], "textos": [${escs.length} textos en pantalla de máx. 8 palabras, o "" para quitarlo; deja igual el actual si no hay error], "caption": "..."}. No agregues ni quites escenas.\nEscenas y voz actual: ${vista(g)}\nCaption actual: ${cap || ""}`);
+        const aplicar = (g, r) => ({ ...g, escenas: g.escenas.map((e, i) => ({ ...e, voz: String(r.voces?.[i] ?? e.voz ?? ""), ...(typeof r.textos?.[i] === "string" && e.tipo !== "cierre" ? (r.textos[i].trim() ? { texto: r.textos[i] } : { texto: "" }) : {}) })) });
+        const r = await pedirVoces(`Los scripts rechazaron esta pieza. Corrige TODOS estos errores.\nErrores:\n${lista}`, p.guion, p.caption);
+        salida.guion = aplicar(p.guion, r); if (r.caption) salida.caption = r.caption;
+        const largo = largoVoz(salida.guion);
+        if (largo && (largo < VOZ_MIN || largo > VOZ_MAX)) {
+            const r2 = await pedirVoces(pedidoVoz(salida.guion), salida.guion, salida.caption || p.caption).catch(() => null);
+            const g2 = r2 && aplicar(salida.guion, r2);
+            if (g2 && Math.abs(largoVoz(g2) - 280) < Math.abs(largo - 280)) { salida.guion = g2; if (r2.caption) salida.caption = r2.caption; }
+        }
+        await moverEquipo(fs, "guionista", "libre", "Locución corregida");
+    } else if (delGuion) {
         await moverEquipo(fs, "guionista", "trabajando", "Corrigiendo errores del render…");
         const r = await llamar("guionista", `${FORMATO_GUION}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`,
-            `Los scripts de render rechazaron esta pieza. Corrige TODOS estos errores (cambia solo lo necesario: las escenas ya tienen su código de animación, así que no cambies de qué trata cada escena) y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nErrores:\n${lista}\n\nPieza actual: ${sinCodigo({ guion: p.guion, caption: p.caption })}`);
-        salida.guion = conservarCodigo(r.guion || r, p.guion); if (r.caption) salida.caption = r.caption;
-        // La voz se mide aquí mismo: si quedó fuera del rango, se corrige antes de gastar otra vuelta de GitHub.
+            `Los scripts de render rechazaron esta pieza. Corrige TODOS estos errores y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nErrores:\n${lista}\n\nPieza actual: ${JSON.stringify({ guion: p.guion, caption: p.caption })}`);
+        salida.guion = r.guion || r; if (r.caption) salida.caption = r.caption;
         const largo = largoVoz(salida.guion);
         if (largo && (largo < VOZ_MIN || largo > VOZ_MAX)) {
             const r2 = await llamar("guionista", `${FORMATO_GUION}\nRespondes SOLO JSON.`,
-                `${pedidoVoz(salida.guion)}\nDevuelve el JSON completo {"guion": {...}, "caption": "..."}.\nPieza actual: ${sinCodigo({ guion: salida.guion, caption: salida.caption || p.caption })}`).catch(() => null);
+                `${pedidoVoz(salida.guion)}\nDevuelve el JSON completo {"guion": {...}, "caption": "..."}.\nPieza actual: ${JSON.stringify({ guion: salida.guion, caption: salida.caption || p.caption })}`).catch(() => null);
             const g2 = r2 && (r2.guion || r2);
-            if (g2?.escenas && Math.abs(largoVoz(g2) - 280) < Math.abs(largo - 280)) { salida.guion = conservarCodigo(g2, salida.guion); if (r2.caption) salida.caption = r2.caption; }
+            if (g2?.escenas && Math.abs(largoVoz(g2) - 280) < Math.abs(largo - 280)) { salida.guion = g2; if (r2.caption) salida.caption = r2.caption; }
         }
         await moverEquipo(fs, "guionista", "libre", "Errores corregidos");
     }
