@@ -66,7 +66,6 @@ export function iniciarBandeja(ctx) {
 
     $("ofProducirBtn").hidden = !ctx.canEdit;
     $("ofProducirBtn").addEventListener("click", () => producirAhora(ctx));
-    $("ofRestablecerBtn").addEventListener("click", () => restablecerTodo(ctx));
     document.querySelectorAll("[data-of-filtro]").forEach(b => b.addEventListener("click", () => {
         filtro = b.dataset.ofFiltro;
         document.querySelectorAll("[data-of-filtro]").forEach(x => x.classList.toggle("is-on", x === b));
@@ -101,9 +100,7 @@ export function iniciarBandeja(ctx) {
         const todos = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         propuestas = todos.filter(p => p.clase !== "cambio");
         ctx.propuestas = propuestas;   // el chat la usa para contar el estado real (resumenBandeja)
-        // Las escenas nuevas de Lía no son tareas: viven dentro de su pieza (origen "animador").
-        ctx.cambiosLia = todos.filter(p => p.clase === "cambio" && p.origen === "animador");
-        ctx.cambios = todos.filter(p => p.clase === "cambio" && p.origen !== "animador");
+        ctx.cambios = todos.filter(p => p.clase === "cambio");
         pintar();
         pintarCambios(ctx);
     }, (err) => {
@@ -146,16 +143,6 @@ export async function api(ctx, ruta, body) {
     return d;
 }
 
-/** Cancela lo que están haciendo los agentes (cambios y piezas en curso) y los deja libres. */
-async function restablecerTodo(ctx) {
-    if (!confirm("¿Cancelar lo que están haciendo todos los agentes y dejarlos libres?")) return;
-    const msg = $("ofProducirMsg") || null;
-    try {
-        const r = await api(ctx, "/restablecer");
-        if (msg) ctx.setMsg(msg, `Limpiado: ${r.cambiosCancelados} cambios y ${r.piezasCanceladas} piezas cancelados; ${r.agentesLibres} agentes libres.`);
-    } catch (err) { if (msg) ctx.setMsg(msg, "No se pudo limpiar: " + err.message, "error"); }
-}
-
 async function producirAhora(ctx) {
     const btn = ctx.$("ofProducirBtn"), msg = ctx.$("ofBandejaMsg");
     btn.disabled = true;
@@ -179,46 +166,6 @@ function tarjeta(ctx, p) {
         art.appendChild(caja);
     }
     return art;
-}
-
-/** Escenas nuevas de Lía dentro de su pieza: código a revisar y Aprobar (mismo endpoint que los cambios). */
-function bloqueEscenasNuevas(ctx, c) {
-    const box = el("div", "of-escenas-nuevas");
-    box.append(el("h4", "", "Escenas nuevas de Lía"), el("p", "of-prop-concepto", (ESTADOS_CAMBIO[c.estado]?.txt || c.estado) + " · el video se publica cuando apruebes"));
-    // Lo que se revisa es el video de prueba con las escenas nuevas (no el código).
-    if (c.muestra?.video) {
-        const v = el("video", "of-muestra-video");
-        v.src = c.muestra.video; v.controls = true; v.playsInline = true; v.preload = "metadata";
-        box.appendChild(v);
-    } else {
-        box.appendChild(el("p", "of-prop-concepto", c.muestraError ? "No se pudo generar el video de prueba: " + String(c.muestraError).slice(0, 200) : "Generando el video de prueba con las escenas nuevas…"));
-    }
-    const msg = el("p", "adm-msg");
-    const acc = el("div", "of-acciones");
-    const aprobar = boton("Aprobar escenas", "adm-btn adm-btn-primary");
-    aprobar.addEventListener("click", async () => {
-        aprobar.disabled = true;
-        try { await api(ctx, `/cambios/${c.id}/aprobar`); ctx.setMsg(msg, ""); }
-        catch (err) { ctx.setMsg(msg, "No se pudo aprobar: " + err.message, "error"); aprobar.disabled = false; }
-    });
-    acc.append(aprobar);
-    if (c.estado === "cambio_listo") {
-        // Corregir: la nota vuelve a Lía (máximo 2 rondas en el worker).
-        const nota = el("textarea", "of-corregir-nota");
-        nota.placeholder = "¿Qué quieres cambiar? Lía rehace las escenas y el video de prueba.";
-        nota.rows = 3;
-        const corregir = boton("Rechazar y rehacer", "adm-btn");
-        corregir.addEventListener("click", async () => {
-            corregir.disabled = aprobar.disabled = true;
-            try {
-                const r = await api(ctx, `/cambios/${c.id}/corregir`, { nota: nota.value });
-                ctx.setMsg(msg, r?.ok === false ? r.error : "Lía rehace las escenas con tu nota.", r?.ok === false ? "error" : "");
-            } catch (err) { ctx.setMsg(msg, "No se pudo corregir: " + err.message, "error"); corregir.disabled = aprobar.disabled = false; }
-        });
-        box.append(nota, corregir);
-    }
-    box.append(acc, msg);
-    return box;
 }
 
 function tarjetaPropuesta(ctx, p) {
@@ -245,8 +192,6 @@ function tarjetaPropuesta(ctx, p) {
     if (p.guion?.concepto) art.appendChild(el("p", "of-prop-concepto", p.guion.concepto));
     if (Array.isArray(p.progreso) && p.progreso.length) art.appendChild(lineaProgreso(ctx, p));
     else if (p.estado === "produciendo") art.appendChild(el("p", "of-prop-concepto", "El equipo está arrancando…"));
-    const escenasNuevas = (ctx.cambiosLia || []).find(c => c.pieza === p.id && !["cambio_aplicado", "cambio_rechazado", "cambio_descartado"].includes(c.estado));
-    if (escenasNuevas) art.appendChild(bloqueEscenasNuevas(ctx, escenasNuevas));
 
 
     // Vista previa real: el video y el banner ya generados, para verlos antes de aprobar
@@ -470,7 +415,6 @@ const ESTADOS_CAMBIO = {
     cambio_listo: { txt: "Listo para que lo revises", clase: "esperando" },
     cambio_mostrado: { txt: "Muestra lista", clase: "esperando" },
     cambio_aplicando: { txt: "Pasando a main", clase: "trabajando" },
-    cambio_corregir: { txt: "Lía está corrigiendo las escenas", clase: "trabajando" },
     cambio_aplicado: { txt: "Aplicado en main", clase: "libre" },
     cambio_rechazado: { txt: "Rechazado", clase: "rechazada" },
     cambio_descartado: { txt: "No hacía falta tocar código", clase: "libre" },
