@@ -50,61 +50,63 @@ const MEZCLA = {
 
 const ICONOS = ["alerta", "bolsa", "bombilla", "caja", "calendario", "camion", "campana", "candado", "carpeta", "carrito", "casa", "chat", "check", "chispa", "ciclo", "codigo", "cohete", "corazon", "correo", "crecimiento", "datos", "documento", "engranaje", "enlace", "equipo", "equis", "escudo", "estrella", "flecha", "grafica", "lupa", "megafono", "moneda", "nube", "objetivo", "ojo", "pantalla", "papeles", "persona-feliz", "persona-pensando", "persona-sorpresa", "persona-triste", "pin", "pregunta", "rayo", "red", "reloj", "robot", "tabla", "tarjeta", "telefono", "tienda", "usuario", "wifi"];
 
-/** Tipos de escena que render_video.py sabe dibujar (espejo de TIPOS ahí). Si cambian allá, cambian aquí. */
+/** Nombres de escena que ya tiene el motor (render_video.py): reservados, el animador no puede reutilizarlos. Ya no son plantillas disponibles. */
 const TIPOS_ESCENA = ["terminal", "notificaciones", "contador", "dividida", "marquesina", "titular", "caos", "flujo", "panel", "lista", "telefono", "chat", "comparar", "conexion", "reloj", "web", "documento", "pasos", "palabras", "libre", "cierre"];
-/** Lee la respuesta del animador: cada escena debe ser un tipo del catálogo o una escena nueva con nombre y código de función esc_<nombre>. */
+export const MAX_CODIGO_ESCENA = 9000, MAX_CODIGO_TOTAL = 45000;
+/** Lee la respuesta del animador: una escena de código por cada escena del guion (menos el cierre, que es la marca fija). */
 export function normalizarAnimacion(r, guion) {
     const entradas = Array.isArray(r?.escenas) ? r.escenas : null;
     const originales = Array.isArray(guion?.escenas) ? guion.escenas : [];
     if (!entradas) return { error: "el animador no devolvió la lista de escenas" };
-    if (entradas.length !== originales.length) return { error: `el animador devolvió ${entradas.length} escenas y el guion tiene ${originales.length}` };
-    const nuevas = [], escenas = [];
-    for (let i = 0; i < entradas.length; i++) {
-        const e = entradas[i] || {};
-        if (e.tipo === "nuevo") {
-            const nombre = String(e.nombre || "").trim();
-            if (!/^[a-z][a-z0-9_]{1,40}$/.test(nombre)) return { error: `escena ${i + 1}: el nombre «${nombre}» no es válido (snake_case)` };
-            if (!new RegExp(`^def esc_${nombre}\\(capa, d, esc, t, dur\\):`, "m").test(String(e.codigo || ""))) return { error: `escena ${i + 1}: el código no define esc_${nombre}(capa, d, esc, t, dur)` };
-            nuevas.push({ indice: i, nombre, codigo: String(e.codigo) });
-            escenas.push({ ...originales[i], tipo: nombre });
-        } else if (TIPOS_ESCENA.includes(e.tipo)) {
-            escenas.push({ ...originales[i], ...e, tipo: e.tipo });
-        } else return { error: `escena ${i + 1}: el tipo «${e.tipo}» no existe y no es una escena nueva` };
+    const animables = originales.filter(e => e?.tipo !== "cierre").length;
+    if (entradas.length !== animables) return { error: `el animador devolvió ${entradas.length} escenas y el guion tiene ${animables} para animar (sin contar el cierre)` };
+    const codigos = {}, escenas = [];
+    let k = 0, total = 0;
+    for (const o of originales) {
+        if (o?.tipo === "cierre") { escenas.push(o); continue; }
+        const e = entradas[k++] || {};
+        const nombre = String(e.nombre || "").trim(), codigo = String(e.codigo || "");
+        if (!/^[a-z][a-z0-9_]{1,40}$/.test(nombre)) return { error: `escena ${k}: el nombre «${nombre}» no es válido (snake_case)` };
+        if (TIPOS_ESCENA.includes(nombre) || codigos[nombre]) return { error: `escena ${k}: el nombre «${nombre}» ya existe (usa un nombre propio y distinto en cada escena)` };
+        if (!new RegExp(`^def esc_${nombre}\\(capa, d, esc, t, dur\\):`, "m").test(codigo)) return { error: `escena ${k}: el código no define esc_${nombre}(capa, d, esc, t, dur)` };
+        if (codigo.length > MAX_CODIGO_ESCENA) return { error: `escena ${k}: el código mide ${codigo.length} caracteres; el máximo es ${MAX_CODIGO_ESCENA}. Hazlo más corto` };
+        total += codigo.length;
+        codigos[nombre] = codigo;
+        escenas.push({ ...o, tipo: nombre });
     }
-    return { escenas, nuevas };
+    if (total > MAX_CODIGO_TOTAL) return { error: `entre todas las escenas suman ${total} caracteres de código; el máximo es ${MAX_CODIGO_TOTAL}. Acorta las escenas` };
+    return { escenas, codigos };
 }
-/** Errores de tipo en el guion, antes de gastar una ida y vuelta con GitHub. */
+/** Problemas del guion libre de la guionista antes de pasarlo al animador (el cierre es la única escena con «tipo»). */
 export function tiposInvalidos(guion) {
     const escenas = Array.isArray(guion?.escenas) ? guion.escenas : [];
-    return escenas.map((e, i) => (TIPOS_ESCENA.includes(e?.tipo) ? null : `escena ${i + 1}: el tipo «${e?.tipo}» no existe (usa uno de: ${TIPOS_ESCENA.join(", ")})`)).filter(Boolean);
+    const problemas = escenas.map((e, i) => {
+        if (i === escenas.length - 1) return e?.tipo === "cierre" ? null : `la última escena debe ser {"tipo":"cierre",...}`;
+        if (e?.tipo) return `escena ${i + 1}: no lleva «tipo» (solo el cierre); describe lo que se ve en «escena»`;
+        if (String(e?.escena || "").trim().length < 30) return `escena ${i + 1}: falta «escena» (qué se ve y cómo se mueve, mínimo 30 caracteres)`;
+        return null;
+    }).filter(Boolean);
+    if (escenas.length < 4 || escenas.length > 6) problemas.push(`el guion tiene ${escenas.length} escenas; deben ser de 4 a 6`);
+    return problemas;
 }
-const FORMATO_GUION = `FORMATO DEL GUION (JSON que lee render_video.py; cualquier campo inventado da error):
+/** Quita el código de las escenas para no gastar el prompt de quien solo lee el guion. */
+export const sinCodigo = (obj) => JSON.stringify(obj, (k, v) => (k === "escenas_codigo" ? undefined : v));
+/** La guionista corrigió solo la locución (largo de voz, marcas…): las escenas conservan su código y su descripción. */
+export function conservarCodigo(nuevo, viejo) {
+    if (!viejo?.escenas_codigo || !Array.isArray(nuevo?.escenas) || nuevo.escenas.length !== viejo.escenas.length) return nuevo;
+    return { ...nuevo, escenas_codigo: viejo.escenas_codigo, escenas: viejo.escenas.map((v, i) => ({ ...v, voz: nuevo.escenas[i]?.voz ?? v.voz, ...(nuevo.escenas[i]?.texto !== undefined ? { texto: nuevo.escenas[i].texto } : {}) })) };
+}
+
+const FORMATO_GUION = `FORMATO DEL GUION (JSON; el animador convierte cada escena en código, así que NO hay plantillas ni tipos de escena):
 {"formato": "nombre del formato narrativo", "concepto": "la idea en una frase", "produccion": "decisión de look en una línea",
  "escenas": [ ... de 4 a 6 escenas, la última SIEMPRE {"tipo":"cierre","texto":"Hablemos de tu proyecto","subtexto":"@technologicsjdt","voz":"..."} ]}
-Cada escena lleva "voz" (lo que dice la locución en esa escena, sin etiquetas entre corchetes). La locución completa (todas las "voz" unidas) debe tener ENTRE 220 Y 340 caracteres. Español de Colombia, cercano, frases cortas, exclamaciones, que duela o dé risa; nada de folleto.
-"texto" (opcional en libre/palabras/terminal/notificaciones/contador/dividida/marquesina): máx. 8 palabras, 1-3 palabras clave entre *asteriscos*.
-Tipos de escena:
-- {"tipo":"palabras","frases":["Copiar.","Pegar.","*Repetir.*"]}  2 a 6 frases de máx. 5 palabras y 30 caracteres.
-- {"tipo":"titular","texto":"..."}  (máx. una por video)
-- {"tipo":"terminal","titulo":"ventas@negocio","lineas":["> abrir pedido","pedido abierto"]}  2-6 líneas de máx. 34 caracteres.
-- {"tipo":"notificaciones","etiquetas":["Pedido nuevo","Pago recibido"],"detalles":["Mesa 4","Transferencia"],"iconos":["campana","moneda"]}  2-5 títulos de máx. 24 caracteres.
-- {"tipo":"contador","valor":"24/7","unidad":"atención","etiqueta":"Sin que *nadie* se desvele"}  valor máx. 8 caracteres; NUNCA cifras inventadas (solo "24/7", "1 solo", "3"...).
-- {"tipo":"dividida","etiquetas":["Lo de antes","Lo *nuevo*"],"iconos":["papeles","robot"],"rotulos":["ANTES","AHORA"]}  exactamente 2 etiquetas de máx. 40 caracteres.
-- {"tipo":"marquesina","palabras":["COPIAR","PEGAR","REPETIR"]}  2-5 palabras de máx. 14 caracteres.
-- Prefabricadas (máx. UNA por video, con "texto" y "etiquetas" de máx. 22 caracteres): caos, reloj, comparar (4 etiquetas), flujo (3), conexion (con "centro" de máx. 12 caracteres), chat (3-4 mensajes), panel, lista, telefono, web, documento, pasos.
-- {"tipo":"libre","texto":"(opcional)","elementos":[...]}  de 3 a 8 elementos; x de 4 a 96, y de 36 a 88 si hay "texto" (si no, desde 16). Elementos:
-  {"el":"icono","nombre":"engranaje","x":50,"y":60,"tam":30,"color":"amarillo"}  (tam 24-36 el protagonista, 10-16 los secundarios)
-  {"el":"texto","texto":"Todo en *un lugar*","x":50,"y":75,"tam":"l"}  (tam xl|l|m|s)
-  {"el":"forma","forma":"circulo|anillo|rect|pildora|triangulo","x":50,"y":50,"ancho":30,"alto":30}
-  {"el":"linea","x":20,"y":50,"a":[80,50],"estilo":"solida|punteada|flecha","pulso":true}
-  {"el":"tarjeta","texto":"Pedido recibido","icono":"check","x":50,"y":60}
-  {"el":"burbuja","texto":"¿Ya salió mi pedido?","x":40,"y":45,"cola":"izq|der|ninguna"}
-  {"el":"barra","x":50,"y":60,"ancho":60,"valor":80}
-  Opcionales: "color", "entra" (aparece|sube|baja|izquierda|derecha|pop|gira|dibuja), "mueve" (flota|late|gira|tiembla|balancea|orbita), "t" y "sale" (0 a 1), "a":[x,y], "giro", "opacidad".
-- {"tipo":"cierre","texto":"Hablemos de tu proyecto","subtexto":"@technologicsjdt"}  SIEMPRE la última.
-PRODUCCIÓN (obligatorio en AL MENOS 4 escenas): tipos terminal/notificaciones/contador/dividida/marquesina, o "look":"amarillo"|"azul" (solo en libre, palabras, contador, marquesina, terminal, notificaciones), o "fx":[glitch|vibra|destello|pulso|grano|escaneo|vineta], o "transicion": fundido|barrido|desliza-izq|desliza-arriba|zoom|persiana|circulo|destello|glitch|giro, o "camara": acerca|aleja|empuja|paneo|paneo-der|latido|giro-lento. Al menos UNA escena con look amarillo o azul. Al menos 3 escenas libre o palabras diseñadas para ESTE tema. Efectos fuertes (glitch, vibra) solo en UN momento.
-COLORES: solo amarillo, dorado, blanco, gris, azul, superficie, borde, fondo.
-ICONOS válidos: ${ICONOS.join(", ")}.
+Cada escena (menos el cierre) es {"escena": "...", "voz": "...", "texto": "..."}:
+- "escena": qué se ve y cómo se mueve, concreto y filmable por código 2D: qué elementos hay (formas, iconos, texto, líneas, tarjetas, gráficas), cómo entran, qué animación o metáfora visual los mueve, cómo termina para pasar a la siguiente (de 40 a 400 caracteres). Cada escena con una composición distinta y pensada para ESTE tema; evita la pantalla "texto centrado".
+- "voz": lo que dice la locución en esa escena, sin etiquetas entre corchetes.
+- "texto" (opcional): texto que aparece en pantalla, máx. 8 palabras, 1-3 palabras clave entre *asteriscos*.
+NO pongas "tipo" en las escenas (solo en el cierre), no uses nombres de plantillas (terminal, contador, marquesina, etc.) ni campos inventados.
+La locución completa (todas las "voz" unidas) debe tener ENTRE 220 Y 340 caracteres. Español de Colombia, cercano, frases cortas, exclamaciones, que duela o dé risa; nada de folleto.
+PRODUCCIÓN: efectos fuertes (glitch, vibraciones) solo en UN momento; mezcla ritmos (una escena rápida, otra pausada). Colores de la marca: solo amarillo, dorado, blanco, gris, azul, superficie, borde, fondo.
 PROHIBIDO: cifras inventadas, marcas de terceros (salvo Excel, correo, WhatsApp), nombrar GitHub o herramientas de la fuente.`;
 
 const FORMATO_BANNER = `FORMATO DEL BANNER (JSON, post 1080x1350, CONSEJO GUARDABLE):
@@ -247,12 +249,27 @@ function herramientas(env, p, equipo, config, fs = null) {
 }
 
 const SIS_GUION = () => `${FORMATO_GUION}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`;
-const SIS_ANIMADOR = () => `Eres el animador del Reel de JDT. Recibes el guion de la guionista y decides cómo se dibuja cada escena.
-Para cada escena:
-- Si uno de los tipos del catálogo la cubre, devuelve {"tipo":"<tipo>", ...los mismos campos que el guion}.
-- Si ninguno la cubre, devuelve {"tipo":"nuevo","nombre":"snake_case corto","codigo":"def esc_<nombre>(capa, d, esc, t, dur): ..."}. El código sigue el estilo de render_video.py y no usa red ni archivos.
-Tipos del catálogo: ${TIPOS_ESCENA.join(", ")}.
-Respondes SOLO JSON.`;
+const SIS_ANIMADOR = () => `Eres el animador del Reel de JDT. Recibes el guion de la guionista y ESCRIBES EL CÓDIGO de cada escena desde cero: no hay plantillas ni catálogo de escenas; cada Reel tiene su propia animación, efectos, transiciones y metáforas visuales según lo que cuenta su guion.
+Por cada escena del guion (menos el cierre, que lo pone el sistema) devuelves una función Python:
+def esc_<nombre>(capa, d, esc, t, dur):
+  capa = lienzo RGBA 1080x1920 transparente (el fondo y la marca de agua los pone el sistema; deja libre y<200 arriba y y>1700 abajo), d = ImageDraw de esa capa,
+  esc = la escena del guion (esc.get("texto"), esc.get("voz")...), t = segundos desde que empieza la escena, dur = duración total (≈2.6 a 8 s).
+Se llama una vez por cuadro (30 por segundo): dibuja TODO en función de t (sin estado entre cuadros, sin azar). Debe verse algo desde t=0 y moverse todo el tiempo.
+AYUDANTES YA DISPONIBLES (no se importan): math; Image.new(modo,(w,h),color); ImageDraw.Draw; ImageFilter.GaussianBlur/BoxBlur; W=1080, H=1920;
+colores AMARILLO, DORADO, BLANCO, GRIS, GRIS_OSC, AZUL, BORDE, SUPERFICIE, FONDO (tuplas RGB; solo estos colores), con_alfa(COLOR, 0..1);
+suave(x) y rebote(x) (x de 0 a 1 → 0 a 1, para animar entradas: p. ej. k = suave((t-0.3)/0.6)); fuente(tam, negrita=True);
+sprite_texto(texto, ancho, tam_max, lineas_max=3, color=None, acento=None, pildora=False) → imagen con el texto ajustado (las *palabras entre asteriscos* salen resaltadas);
+pegar(capa, sprite, cx, cy, escala=1.0, giro=0.0, alfa=1.0); icono(nombre, tam, color) → imagen de icono; ajustar(texto, ancho, tam, minimo) → fuente que cabe;
+tarjeta(d, [x0,y0,x1,y1], radio=28, relleno=SUPERFICIE, borde=BORDE); dibujar_titular(d, texto, t, y, tam_max=96, lineas_max=4, centro=False) → y final.
+Iconos válidos: ${ICONOS.join(", ")}.
+REGLAS DE LA CAJA (si las rompes, el código se rechaza): nada de import, while, with, clases, open, getattr, exec, print ni atributos que empiecen por "_"; no guardar ni leer archivos; usa for sobre range; un cuadro no puede tardar más de 3 s; el código de cada escena máx. 8000 caracteres (todas juntas, máx. 40000). Ningún color RGB suelto fuera de la paleta.
+Texto en pantalla grande y legible (mínimo 54 px), con márgenes de 80 px. Anima con entradas, transformaciones, trayectorias, escalas, giros, partículas hechas con ciclos for, trazos que se dibujan, contadores, barras, etc.; varía el ritmo entre escenas. Piensa la metáfora visual de CADA escena a partir de su descripción y su voz.
+Ejemplo SOLO del uso de la API (tu composición debe ser original, no lo copies):
+def esc_ejemplo(capa, d, esc, t, dur):
+    k = suave(t / 0.8)
+    d.ellipse([W/2 - 200*k, 900 - 200*k, W/2 + 200*k, 900 + 200*k], outline=AMARILLO, width=12)
+    pegar(capa, icono("rayo", 160, AMARILLO), W/2, 900, rebote((t - 0.2) / 0.6))
+Devuelve {"escenas": [{"nombre": "snake_case_unico", "codigo": "def esc_<nombre>(capa, d, esc, t, dur): ..."}, ...]} con UNA entrada por escena del guion (sin contar el cierre), en el mismo orden. Nombres propios de este video, que no coincidan con tipos conocidos (terminal, lista, panel, libre, palabras, contador...). Respondes SOLO JSON.`;
 const SIS_BANNER = () => `${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`;
 
 /** Cada etapa hace una sola llamada de modelo, deja su resultado en p.trabajo y devuelve la siguiente. */
@@ -319,30 +336,33 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
         h.termina("guionista", `${(g.escenas || []).length} escenas · ${g.concepto || g.formato || ""}`, "Guion entregado");
         return h.siguiente("guion");
     },
-    // 3b) Animador: lee el guion de Victoria y arma cada escena. Usa un tipo existente si lo cubre; si no, escribe la función nueva.
+    // 3b) Animador: lee el guion libre de Victoria y escribe, desde cero, el código de CADA escena (sin plantillas).
+    // El código viaja con la propuesta (guion.escenas_codigo) y se ejecuta solo en el render de esta pieza, en una caja restringida.
     async animar(h, p) {
         const t = p.trabajo;
         const g = t.guion.guion || t.guion;
-        const r = await h.llamar("animador", SIS_ANIMADOR(), `Guion de la guionista:
-${JSON.stringify(g)}
-Devuelve {"escenas": [una entrada por escena, en el mismo orden]}.`);
-        const { escenas, nuevas, error } = normalizarAnimacion(r, g);
-        if (error) throw new Error(error);
-        g.escenas = escenas;
-        t.nuevas = nuevas;
-        const nombres = nuevas.map(n => n.nombre).join(", ");
-        if (!nuevas.length) {
-            h.termina("animador", `${escenas.length} escenas`, "Escenas armadas");
-            return h.siguiente("animar");
+        const previo = (extra = "") => `Guion de la guionista:\n${sinCodigo(g)}${extra}\nDevuelve {"escenas": [una entrada {"nombre","codigo"} por escena del guion, sin contar el cierre, en el mismo orden]}.`;
+        let r = await h.llamar("animador", SIS_ANIMADOR(), previo());
+        let res = normalizarAnimacion(r, g);
+        if (res.error) {
+            // Un reintento con el error exacto (las respuestas largas de código fallan por detalles de forma).
+            r = await h.llamar("animador", SIS_ANIMADOR(), previo(`\nTU RESPUESTA ANTERIOR NO SIRVIÓ: ${res.error}\nRespuesta anterior: ${JSON.stringify(r).slice(0, 12000)}\nEntrega la lista completa corregida.`));
+            res = normalizarAnimacion(r, g);
         }
-        // Escenas nuevas: el código del animador va como cambio a jdt-contenido (pruebas + merge de siempre) y la pieza espera.
-        const idCambio = `cambio-${p.id}`;
-        const pedido = `Agregar a render_video.py las escenas que armó el animador para la pieza ${p.id}, tal cual, y su prueba en tests/. Son: ${nombres}.\n` +
-            nuevas.map(n => `--- ${n.nombre} ---\n${n.codigo}`).join("\n\n");
-        h.cambios.push({ ruta: `Propuestas/${idCambio}`, datos: { clase: "cambio", estado: "cambio_en_curso", destino: "contenido", origen: "animador", pieza: p.id, pedido, creadaEn: new Date(), progreso: [], fallosEtapa: 0, tomasDev: 0, pausada: false, error: "", ultimoError: "" } });
-        t.esperaCambio = idCambio;
-        h.termina("animador", `Escenas nuevas: ${nombres}. Esperando que se publique el cambio`, "Código entregado");
-        return "esperar_cambio";
+        if (res.error) throw new Error(res.error);
+        g.escenas = res.escenas;
+        g.escenas_codigo = res.codigos;
+        const nombres = Object.keys(res.codigos);
+        h.termina("animador", `${nombres.length} escenas escritas en código: ${nombres.join(", ")}`, "Escenas listas");
+        if (t.tras_animar) {
+            // Venía de una corrección de Victoria: se sigue por donde iba la vuelta (no se repite el banner).
+            const sigue = t.tras_animar; delete t.tras_animar;
+            if (sigue === "corregir_banner") { h.empieza("disenador", `Corregir el banner (vuelta ${(p.vuelta || 0) + 1})`); return "corregir_banner"; }
+            p.vuelta = (p.vuelta || 0) + 1;
+            h.empieza("revisor", "Volver a calificar");
+            return "revisar";
+        }
+        return h.siguiente("animar");
     },
     // La pieza espera a que el cambio de escenas nuevas se aplique en main. Si se cae, la pieza termina con el motivo.
     async esperar_cambio(h, p, env, fs) {
@@ -369,7 +389,7 @@ Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
         // (p. ej. quitar el look amarillo/azul, que es obligatorio, o el "24/7" del contador, que está permitido).
         const rev = t.revision = await h.llamar("revisor", `${FORMATO_GUION}\n\n${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\n\nEstas son las reglas que validan los scripts. Tus correcciones deben cumplirlas: nunca pidas algo que las rompa ni quitar algo que exigen. Respondes SOLO JSON.`, `Califica de 1 a 10 esta pieza para Instagram de JDT TECHNOLOGICS (objetivo: conseguir clientes). Criterios: gancho en 2 s, claridad, valor real para un dueño de negocio, tipo "${tipo}" bien cumplido, JDT como solución al final, sobrio y creativo (no recargado), sin cifras inventadas ni marcas de terceros, español natural de Colombia.
 Lecciones del dueño: ${t.ctx.lecciones || "ninguna"}${notasTxt(t, "Notas de otros agentes del flujo (tenlas en cuenta al calificar y pedir correcciones)")}${aprende(t, "revisor")}
-REEL: ${JSON.stringify(t.guion).slice(0, 5000)}
+REEL: ${sinCodigo(t.guion).slice(0, 5000)}
 BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
 Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, concretas"], "correcciones_banner": ["máx. 2"]}`);
         const notaTxt = `Nota ${rev.nota}/10` + (rev.correcciones_guion?.length ? ` · pide: ${rev.correcciones_guion.join(" | ")}` : "") + (rev.fuertes?.length ? ` · bien: ${rev.fuertes.join(" | ")}` : "");
@@ -401,14 +421,14 @@ Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, con
         const t = p.trabajo, vuelta = p.vuelta || 0;
         const regla = reglaVariedad(h.config), concepto = regla.activa ? conceptoPorId(t.concepto) : null;
         const pedir = (extra = "") => h.llamar("guionista", SIS_GUION(),
-            `Corrige esta pieza según el revisor y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nCorrecciones: ${t.revision.correcciones_guion.join(" | ")}\nPieza actual: ${JSON.stringify(t.guion)}\n${directivaConcepto(concepto, regla)}${extra}`);
+            `Corrige esta pieza según el revisor y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nCorrecciones: ${t.revision.correcciones_guion.join(" | ")}\nPieza actual: ${sinCodigo(t.guion)}\n${directivaConcepto(concepto, regla)}${extra}`);
         t.guion = await pedir();
         await verificarVariedad(h, fs, p, t, (errores) => pedir(`\nTU CORRECCIÓN ROMPIÓ LA VARIEDAD: ${errores.join(" | ")}\nEntrega el guion completo corregido.`));
         h.termina("guionista", "Aplicó: " + t.revision.correcciones_guion.join(" | "), "Corregido");
-        if (t.revision.correcciones_banner?.length) { h.empieza("disenador", `Corregir el banner (vuelta ${vuelta + 1})`); return "corregir_banner"; }
-        p.vuelta = vuelta + 1;
-        h.empieza("revisor", "Volver a calificar");
-        return "revisar";
+        // El guion corregido cambia las escenas: el animador las vuelve a escribir antes de seguir con la vuelta.
+        t.tras_animar = t.revision.correcciones_banner?.length ? "corregir_banner" : "revisar";
+        h.empieza("animador", "Reescribir las escenas con el guion corregido");
+        return "animar";
     },
     async corregir_banner(h, p) {
         const t = p.trabajo;
@@ -442,7 +462,7 @@ export const ETAPA_INFO = {
     investigar: { rol: "investigador", paso: "Buscar tendencias y temas" },
     planear: { rol: "jefe", paso: "Elegir tema, tipo y brief" },
     guion: { rol: "guionista", paso: "Escribir guion y caption" },
-    animar: { rol: "animador", paso: "Armar las escenas del guion" },
+    animar: { rol: "animador", paso: "Escribir el código de las escenas" },
     banner: { rol: "disenador", paso: "Diseñar banner y caption" },
     revisar: { rol: "revisor", paso: "Calificar la pieza" }
 };
@@ -495,9 +515,9 @@ async function cerrar(h, p, env, fs) {
     if (largo && (largo < VOZ_MIN || largo > VOZ_MAX) && !t.vozAjustada) {
         h.empieza("guionista", `Ajustar el largo de la voz (${largo} caracteres)`);
         const r = await h.llamar("guionista", `${FORMATO_GUION}\nRespondes SOLO JSON.`,
-            `${pedidoVoz(t.guion)}\nDevuelve el JSON completo {"guion": {...}, "caption": "..."}.\nPieza actual: ${JSON.stringify(t.guion)}`).catch(() => null);
+            `${pedidoVoz(t.guion)}\nDevuelve el JSON completo {"guion": {...}, "caption": "..."}.\nPieza actual: ${sinCodigo(t.guion)}`).catch(() => null);
         const g = r && (r.guion || r);
-        if (g?.escenas && Math.abs(largoVoz(g) - 280) < Math.abs(largo - 280)) t.guion = { guion: g, caption: r.caption || t.guion.caption || "" };
+        if (g?.escenas && Math.abs(largoVoz(g) - 280) < Math.abs(largo - 280)) t.guion = { guion: conservarCodigo(g, t.guion.guion || t.guion), caption: r.caption || t.guion.caption || "" };
         t.vozAjustada = true;
         h.termina("guionista", `Voz: ${largo} → ${largoVoz(t.guion)} caracteres`, "Voz ajustada");
     }
@@ -578,7 +598,7 @@ async function aprenderDeValidacion(fs, errores) {
     const equipo = await cargarEquipo(fs);
     const esBanner = (e) => /^(banner|caption_banner)/.test(e) || /render_banner|El icono '/.test(e);
     for (const e of (errores || []).slice(0, 2)) {
-        const ag = esBanner(e) ? equipo.disenador : equipo.guionista;
+        const ag = esBanner(e) ? equipo.disenador : /^animador:|Escena de codigo «/.test(e) ? (equipo.animador || equipo.guionista) : equipo.guionista;
         if (ag) await registrarLeccion(fs, { puesto: ag, texto: `El validador de los scripts marcó: ${e}`, origen: "validador" });
     }
 }
@@ -1041,8 +1061,10 @@ async function reparar(env, fs, p, errores) {
     // Un error es del banner si el validador lo marca así o si falló el script del banner en el render
     // (antes los errores de render_banner.py le llegaban a la guionista y el banner nunca se corregía).
     const esBanner = (e) => /^(banner|caption_banner)/.test(e) || /render_banner|El icono '/.test(e);
+    const esAnimador = (e) => /^animador:|Escena de codigo «/.test(e);   // también los errores que salen del render de una escena de código
     const delBanner = errores.some(esBanner);
-    const delGuion = errores.some(e => !esBanner(e));
+    const delAnimador = errores.some(esAnimador);
+    const delGuion = errores.some(e => !esBanner(e) && !esAnimador(e));
     const salida = { _modelos: {} };
     const llamar = async (rol, sistema, pedido) => {
         const ag = equipo[rol];
@@ -1057,17 +1079,27 @@ async function reparar(env, fs, p, errores) {
     if (delGuion) {
         await moverEquipo(fs, "guionista", "trabajando", "Corrigiendo errores del render…");
         const r = await llamar("guionista", `${FORMATO_GUION}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`,
-            `Los scripts de render rechazaron esta pieza. Corrige TODOS estos errores (y revisa que el resto de escenas cumpla el formato) y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nErrores:\n${lista}\n\nPieza actual: ${JSON.stringify({ guion: p.guion, caption: p.caption })}`);
-        salida.guion = r.guion || r; if (r.caption) salida.caption = r.caption;
+            `Los scripts de render rechazaron esta pieza. Corrige TODOS estos errores (cambia solo lo necesario: las escenas ya tienen su código de animación, así que no cambies de qué trata cada escena) y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nErrores:\n${lista}\n\nPieza actual: ${sinCodigo({ guion: p.guion, caption: p.caption })}`);
+        salida.guion = conservarCodigo(r.guion || r, p.guion); if (r.caption) salida.caption = r.caption;
         // La voz se mide aquí mismo: si quedó fuera del rango, se corrige antes de gastar otra vuelta de GitHub.
         const largo = largoVoz(salida.guion);
         if (largo && (largo < VOZ_MIN || largo > VOZ_MAX)) {
             const r2 = await llamar("guionista", `${FORMATO_GUION}\nRespondes SOLO JSON.`,
-                `${pedidoVoz(salida.guion)}\nDevuelve el JSON completo {"guion": {...}, "caption": "..."}.\nPieza actual: ${JSON.stringify({ guion: salida.guion, caption: salida.caption || p.caption })}`).catch(() => null);
+                `${pedidoVoz(salida.guion)}\nDevuelve el JSON completo {"guion": {...}, "caption": "..."}.\nPieza actual: ${sinCodigo({ guion: salida.guion, caption: salida.caption || p.caption })}`).catch(() => null);
             const g2 = r2 && (r2.guion || r2);
-            if (g2?.escenas && Math.abs(largoVoz(g2) - 280) < Math.abs(largo - 280)) { salida.guion = g2; if (r2.caption) salida.caption = r2.caption; }
+            if (g2?.escenas && Math.abs(largoVoz(g2) - 280) < Math.abs(largo - 280)) { salida.guion = conservarCodigo(g2, salida.guion); if (r2.caption) salida.caption = r2.caption; }
         }
         await moverEquipo(fs, "guionista", "libre", "Errores corregidos");
+    }
+    if (delAnimador) {
+        const base = salida.guion || p.guion;
+        await moverEquipo(fs, "animador", "trabajando", "Corrigiendo el código de las escenas…");
+        const r = await llamar("animador", SIS_ANIMADOR(),
+            `Los scripts rechazaron el código de tus escenas. Corrige TODOS estos errores y devuelve la lista completa {"escenas": [{"nombre","codigo"}, ...]} (una por escena del guion sin contar el cierre, en el mismo orden y con los mismos nombres).\nErrores:\n${lista}\n\nGuion: ${sinCodigo(base)}\nTu código actual: ${JSON.stringify(base.escenas_codigo || {})}`);
+        const res = normalizarAnimacion(r, base);
+        if (res.error) throw new Error("El animador no pudo corregir su código: " + res.error);
+        salida.guion = { ...base, escenas: res.escenas, escenas_codigo: res.codigos };
+        await moverEquipo(fs, "animador", "libre", "Escenas corregidas");
     }
     if (delBanner) {
         await moverEquipo(fs, "disenador", "trabajando", "Corrigiendo el banner…");
@@ -1099,7 +1131,7 @@ function pasosReparacion(reparada, errores) {
     delete reparada._modelos; delete reparada._agentes;
     return Object.keys(modelos).map(rol => ({
         rol, agente: nombres[rol] || rol, estado: "hecho", modelo: modelos[rol],
-        paso: rol === "disenador" ? "Corregir el banner según los scripts" : "Corregir el guion según los scripts",
+        paso: rol === "disenador" ? "Corregir el banner según los scripts" : rol === "animador" ? "Corregir el código de las escenas según los scripts" : "Corregir el guion según los scripts",
         detalle: recortar(errores.join(" · "), 500)
     }));
 }

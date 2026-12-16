@@ -53,6 +53,7 @@ export const LABORES = {
     revisor: { razona: 3, espanol: 1 },
     seo: { razona: 2, espanol: 2, largo: 1 },
     posicionamiento: { rapido: 2, espanol: 1 },
+    animador: { codigo: 3, razona: 3, largo: 1 },
     desarrollador: { codigo: 3, razona: 3, largo: 1 },
     general: { espanol: 2, razona: 1, rapido: 1 }
 };

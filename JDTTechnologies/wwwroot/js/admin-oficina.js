@@ -65,6 +65,7 @@ const CADENAS = {
     disenador: [GEMMA26, G, OSS20],
     prospector: [OSS120, G],
     revisor: [NEMO, G, OSS120],
+    animador: [G, NEMO, OSS120],
     seo: [G, OSS120, NEMO]
 };
 
@@ -75,6 +76,10 @@ const AGENTE_SEO = { id: "seo", nombre: "Sara", rol: "Especialista SEO", area: "
 const AGENTE_POS = { id: "posicionamiento", nombre: "Nico", rol: "Posicionamiento web (SEO)", area: "it", color: "#4ade80", piel: 1, modelos: CADENAS.seo,
     cuando: "revisar en qué puesto de Google sale la página y avisar a Sara de lo que hay que mejorar",
     prompt: "Eres el analista de posicionamiento del área de IT de JDT TECHNOLOGICS. Cada cierto tiempo revisas en qué puesto de Google sale la página para las palabras clave del negocio y, si no está entre los primeros, le pasas a Sara una tarea clara. Trabajas en pareja con ella: tú mides, ella propone los cambios. Hablas claro y con números." };
+
+const AGENTE_ANIM = { id: "animador", nombre: "Lía", rol: "Animadora de escenas (código)", color: "#f59e0b", piel: 2, modelos: CADENAS.animador,
+    cuando: "escribir en código cada escena del Reel a partir del guion de Victoria (animaciones, transiciones, efectos), sin plantillas",
+    prompt: "Eres la animadora de motion graphics de JDT TECHNOLOGICS. Lees el guion de la guionista y escribes en Python, desde cero, el código de cada escena del Reel: composición, animación, transiciones, efectos y metáfora visual propios de cada historia. No usas plantillas ni repites composiciones de otros videos. Usas solo los ayudantes y la paleta de la marca (azul marino, amarillo, dorado, blanco, gris)." };
 
 const EQUIPO_BASE = [
     { id: "jefe", nombre: "Dana", rol: "Jefa de proyecto", esJefe: true, color: "#FACC15", piel: 1,
@@ -181,6 +186,7 @@ function escucharAgentes(ctx) {
         } else ctx.setMsg(msg, "");
         asegurarSeo(ctx);
         asegurarPos(ctx);
+        asegurarAnimador(ctx);
         refrescar(ctx);
     }, (err) => {
         // Sin permisos de lectura (reglas de Firestore sin configurar): oficina local de prueba.
@@ -219,6 +225,20 @@ async function asegurarPos(ctx) {
         ctx.config.posCreado = true;
     } catch (err) { console.warn("[oficina] agente posicionamiento:", err.code || err.message); }
     finally { ctx._creandoPos = false; }
+}
+
+/** La animadora del flujo de producción (Victoria → Lía): se crea una sola vez (si el dueño la borra, no vuelve). */
+async function asegurarAnimador(ctx) {
+    if (ctx.local || !ctx.canEdit || ctx.config.animCreado || ctx._creandoAnim || !ctx.agentes.length) return;
+    if (ctx.agentes.some(a => a.id === AGENTE_ANIM.id || /anim/i.test(a.rol || ""))) { ctx.config.animCreado = true; return; }
+    ctx._creandoAnim = true;
+    try {
+        const { id, ...datos } = AGENTE_ANIM;
+        await guardarAgente(ctx, id, { ...datos, orden: ctx.agentes.length, activo: true, estado: "libre", burbuja: "" });
+        await setDoc(doc(ctx.db, ...DOC_CONFIG), { animCreado: true }, { merge: true });
+        ctx.config.animCreado = true;
+    } catch (err) { console.warn("[oficina] agente animador:", err.code || err.message); }
+    finally { ctx._creandoAnim = false; }
 }
 
 async function guardarAgente(ctx, id, datos) {
@@ -985,6 +1005,7 @@ const ETAPAS_FLUJO = {
     investigar: { id: "investigador", rx: /investig/i, txt: "Busca tendencias y propone temas" },
     planear: { id: "jefe", rx: /jef/i, jefe: true, txt: "Elige tema, tipo y brief" },
     guion: { id: "guionista", rx: /guion/i, txt: "Escribe el guion y el caption del Reel" },
+    animar: { id: "animador", rx: /anim/i, txt: "Escribe en código cada escena del guion, sin plantillas" },
     banner: { id: "disenador", rx: /diseñ/i, txt: "Diseña el banner y su caption" },
     revisar: { id: "revisor", rx: /revis/i, txt: "Califica la pieza y pide correcciones" }
 };
