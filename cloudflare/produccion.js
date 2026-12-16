@@ -441,8 +441,137 @@ Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, con
         p.vuelta = (p.vuelta || 0) + 1;
         h.empieza("revisor", "Volver a calificar");
         return "revisar";
+    },
+
+    /* ---------- Rechazo del dueño: el jefe analiza y reparte; cada uno corrige lo suyo; Tomás vuelve a calificar ---------- */
+    async rechazo_analizar(h, p, env, fs) {
+        const t = p.trabajo, r = t.rechazo;
+        const ctx = await contexto(fs);
+        t.ctx = { ...t.ctx, lecciones: ctx.lecciones, aprendizaje: ctx.aprendizaje };
+        const nom = (rol, def) => h.equipo[rol]?.nombre || def;
+        const g = t.guion.guion || t.guion;
+        const a = await h.llamar("jefe", "Respondes SOLO JSON.", `El dueño RECHAZÓ esta pieza. Su motivo: «${r.motivo}»
+Eres el jefe: NO corriges tú. Analiza el motivo y reparte la corrección a quien le corresponde, con instrucciones concretas.
+Equipo:
+- "guion" → ${nom("guionista", "guionista")} (guionista): textos en pantalla, locución, estructura y orden de las escenas, caption del Reel.
+- "animacion" → ${nom("animador", "animador")} (animador): el código de cada escena del Reel: lo que se ve y cómo se mueve (composición, efectos, transiciones, ritmo, metáforas visuales, tamaños, legibilidad del texto animado).
+- "banner" → ${nom("disenador", "diseñador")} (diseñador): el banner y su caption.
+- "codigo" → ${nom("desarrollador", "desarrollador")} (desarrollador): SOLO fallos de los scripts de Python que afectan a TODAS las piezas (motor de render, fondo, marca de agua, cierre de marca, voz en off, validación, plantillas del banner). Lo que solo pasa en esta pieza NO es suyo.
+Reglas: todo lo visual de las escenas animadas es de animación, no del desarrollador. Si el guion cambia, la animación se rehace sola. Deja "" a quien no tenga nada que hacer. Un motivo puede repartirse entre varios.
+Lecciones del dueño: ${t.ctx.lecciones || "ninguna"}${aprende(t, "jefe")}
+Pieza (tipo ${t.ctx.tipo || "?"}, tema «${t.plan.tema?.titulo || "?"}»):
+REEL: ${sinCodigo(t.guion).slice(0, 5000)}
+Escenas animadas: ${(g.escenas || []).map((e, i) => `${i + 1}. ${e.tipo || "?"}`).join(", ")}
+BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
+${t.informe ? `Informe de la vista previa: ${recortar(t.informe, 1500)}` : ""}
+Devuelve {"analisis": "una o dos frases: qué falló y de quién es", "guion": "", "animacion": "", "banner": "", "codigo": ""}`);
+        const txt = (k) => String(a?.[k] || "").trim().slice(0, 1200);
+        Object.assign(r, { analisis: txt("analisis"), guion: txt("guion"), animacion: txt("animacion"), banner: txt("banner"), codigo: txt("codigo") });
+        if (!r.guion && !r.animacion && !r.banner && !r.codigo) r.guion = r.motivo;   // el jefe no repartió nada: que al menos se corrija la pieza
+        if (r.guion && !r.animacion) r.animacion = "El guion cambió: reescribe las escenas para que sigan el guion corregido.";
+        const quien = { guion: nom("guionista", "Guionista"), animacion: nom("animador", "Animador"), banner: nom("disenador", "Diseñador"), codigo: nom("desarrollador", "Desarrollador") };
+        const reparto = ["guion", "animacion", "banner", "codigo"].filter(k => r[k]).map(k => `${quien[k]} (${k === "animacion" ? "animación" : k === "codigo" ? "código" : k}): ${r[k]}`);
+        h.termina("jefe", `${r.analisis || "Analizó el rechazo"}\n${reparto.join("\n")}`, "Repartí la corrección");
+        Object.assign(h.extra, { rechazo: { ...(p.rechazo || {}), estado: "corrigiendo", motivo: r.motivo, analisis: r.analisis, asignado: Object.fromEntries(["guion", "animacion", "banner", "codigo"].filter(k => r[k]).map(k => [k, { agente: quien[k], tarea: r[k] }])) } });
+        if (r.codigo) {
+            const res = await pedirCambio(env, { origen: "rechazo", pedido: `${nom("jefe", "El jefe")} analizó el rechazo del dueño y te asigna esto: ${r.codigo}\nMotivo del dueño: ${r.motivo}`, contexto: resumenPieza(p), propuestaId: p.id, quien: p.rechazadaPor || "" }, fs).catch(err => ({ omitido: err.message }));
+            h.progreso.push({ rol: "desarrollador", agente: quien.codigo, paso: "Arreglar los scripts por tu rechazo", estado: res?.omitido ? "error" : "hecho", inicio: new Date().toISOString(), fin: new Date().toISOString(),
+                detalle: res?.omitido ? `No se pudo pasar: ${res.omitido}` : "Quedó como cambio de código ligado a esta propuesta; lo apruebas o rechazas aparte." });
+        }
+        r.cola = ["guion", "animacion", "banner"].filter(k => r[k]);
+        if (!r.cola.length) {
+            // Solo era de código: la pieza sigue rechazada y el arreglo de los scripts corre por su lado.
+            await fs.lote([...h.cambios,
+                { ruta: `Propuestas/${p.id}`, datos: { estado: "rechazada", etapa: "", trabajo: null, progreso: h.progreso, agentes: p.agentes || {}, rechazo: { ...h.extra.rechazo, estado: "delegado" }, actualizadaEn: new Date() } },
+                { ruta: "Oficina/produccion", datos: { enCurso: "", paso: null } }]);
+            return "fin";
+        }
+        return siguienteRechazo(h, t);
+    },
+    async rechazo_guion(h, p) {
+        const t = p.trabajo, r = t.rechazo;
+        // Las escenas animadas llevan como «tipo» el nombre del código: la guionista las ve como guion libre (solo el cierre lleva tipo).
+        const g = t.guion.guion || t.guion;
+        const libre = { guion: { ...g, escenas: (g.escenas || []).map(e => e?.tipo === "cierre" ? e : Object.fromEntries(Object.entries(e || {}).filter(([k]) => k !== "tipo"))) }, caption: t.guion.caption || "" };
+        const pedir = (extra = "") => h.llamar("guionista", SIS_GUION(), `El dueño rechazó esta pieza (motivo: «${r.motivo}») y ${h.equipo.jefe?.nombre || "el jefe"} te asigna esta corrección: ${r.guion}
+Corrígela y devuelve el JSON completo {"guion": {...}, "caption": "..."}.
+Pieza actual: ${sinCodigo(libre)}${extra}`);
+        let res = await pedir();
+        const malos = tiposInvalidos(res.guion || res);
+        if (malos.length) res = await pedir(`\nTU RESPUESTA ANTERIOR TIENE ESTOS PROBLEMAS: ${malos.join(" | ")}\nEntrega el guion completo corregido.`);
+        t.guion = res;
+        r.guionNuevo = true;   // el código anterior ya no sirve: el animador escribe las escenas desde cero
+        h.termina("guionista", "Aplicó: " + r.guion, "Guion corregido");
+        return siguienteRechazo(h, t);
+    },
+    async rechazo_animacion(h, p) {
+        const t = p.trabajo, r = t.rechazo;
+        const g = t.guion.guion || t.guion;
+        const actual = !r.guionNuevo && g.escenas_codigo
+            ? `\nTu código actual (corrígelo; reescribe escenas enteras si hace falta, con los mismos nombres o nuevos): ${JSON.stringify(g.escenas_codigo).slice(0, 40000)}`
+            : "\nEl guion se corrigió: escribe el código de cada escena desde cero.";
+        const pedido = (extra = "") => `El dueño rechazó este Reel (motivo: «${r.motivo}») y ${h.equipo.jefe?.nombre || "el jefe"} te asigna esta corrección: ${r.animacion}
+Guion: ${sinCodigo(g)}${actual}${extra}
+Devuelve {"escenas": [una entrada {"nombre","codigo"} por escena del guion, sin contar el cierre, en el mismo orden]}.`;
+        let resp = await h.llamar("animador", SIS_ANIMADOR(), pedido());
+        let res = normalizarAnimacion(resp, g);
+        if (res.error) {
+            resp = await h.llamar("animador", SIS_ANIMADOR(), pedido(`\nTU RESPUESTA ANTERIOR NO SIRVIÓ: ${res.error}\nRespuesta anterior: ${JSON.stringify(resp).slice(0, 12000)}\nEntrega la lista completa corregida.`));
+            res = normalizarAnimacion(resp, g);
+        }
+        if (res.error) throw new Error(res.error);
+        g.escenas = res.escenas;
+        g.escenas_codigo = res.codigos;
+        h.termina("animador", "Aplicó: " + r.animacion, "Escenas corregidas");
+        return siguienteRechazo(h, t);
+    },
+    async rechazo_banner(h, p) {
+        const t = p.trabajo, r = t.rechazo;
+        t.banner = await h.llamar("disenador", SIS_BANNER(), `El dueño rechazó esta pieza (motivo: «${r.motivo}») y ${h.equipo.jefe?.nombre || "el jefe"} te asigna esta corrección del banner: ${r.banner}
+Devuelve {"banner": {...}, "caption_banner": "..."}.
+Banner actual: ${JSON.stringify(t.banner)}`);
+        h.termina("disenador", "Aplicó: " + r.banner, "Banner corregido");
+        return siguienteRechazo(h, t);
     }
 };
+
+/** Siguiente corrección repartida por el jefe; al terminar, Tomás vuelve a calificar (con su bucle de nota mínima). */
+function siguienteRechazo(h, t) {
+    const k = (t.rechazo.cola || []).shift();
+    if (!k) { h.empieza("revisor", "Calificar la pieza corregida"); return "revisar"; }
+    const info = { guion: ["guionista", "Corregir el guion por tu rechazo"], animacion: ["animador", "Corregir la animación por tu rechazo"], banner: ["disenador", "Corregir el banner por tu rechazo"] }[k];
+    h.empieza(info[0], info[1]);
+    return "rechazo_" + k;
+}
+
+/** Toma el siguiente rechazo en cola y lo pone en producción (la misma propuesta): el jefe lo analiza en el próximo turno. */
+async function empezarRechazo(env, fs, prod) {
+    const cola = [...(prod.rechazos || [])];
+    let p = null;
+    while (cola.length && !p) {
+        const x = await fs.get(`Propuestas/${cola.shift()}`).catch(() => null);
+        if (x && x.estado === "rechazada" && x.rechazo?.estado === "por_analizar" && x.guion && x.banner) p = x;
+    }
+    if (!p) { await fs.set("Oficina/produccion", { rechazos: cola }); return { nada: true }; }
+    const equipo = await cargarEquipo(fs);
+    const motivo = p.rechazo.motivo || p.motivo || "";
+    const trabajo = {
+        ctx: { tipo: p.tipo || "educativo" },
+        plan: { tema: p.tema || {}, banner_tema: p.banner_tema || {}, slug: p.slug || "" },
+        guion: { guion: p.guion, caption: p.caption || "" },
+        banner: { banner: p.banner, caption_banner: p.caption_banner || "" },
+        notas: p.notas || [], informe: textoInforme(p.previa?.informe) || "",
+        rechazo: { motivo }
+    };
+    const progreso = (Array.isArray(p.progreso) ? p.progreso : []).map(x => x.rol === "jefe" && x.estado === "trabajando" ? { ...x, detalle: "", inicio: new Date().toISOString() } : x);
+    await fs.lote([
+        { ruta: `Propuestas/${p.id}`, datos: { estado: "produciendo", etapa: "rechazo_analizar", vuelta: 0, fallosEtapa: 0, pausada: false, error: "", trabajo, progreso,
+            rechazo: { ...p.rechazo, estado: "analizando" }, rechazosPrevios: [...(p.rechazosPrevios || []), { motivo, en: p.rechazadaEn || new Date(), por: p.rechazadaPor || "" }].slice(-5), actualizadaEn: new Date() } },
+        { ruta: "Oficina/produccion", datos: { enCurso: p.id, enCursoDesde: new Date(), paso: null, pausada: false, rechazos: cola } },
+        ...(equipo.jefe ? [{ ruta: `Agentes/${equipo.jefe.id}`, datos: { estado: "trabajando", burbuja: "Analizando tu rechazo…", actualizadoEn: new Date() } }] : [])
+    ]);
+    return { id: p.id, rechazo: true };
+}
 
 /* ---------- Instrucciones de cada área (Oficina/config.areas[].instrucciones) ---------- */
 const AREAS_FABRICA = [{ id: "contenido", nombre: "Contenido" }, { id: "it", nombre: "IT" }];
@@ -529,7 +658,8 @@ async function cerrar(h, p, env, fs) {
         tema: plan.tema || {}, banner_tema: plan.banner_tema || {},
         guion: t.guion.guion || t.guion, caption: t.guion.caption || "",
         banner: t.banner.banner || t.banner, caption_banner: t.banner.caption_banner || "",
-        nota: Number(rev.nota) || 0, notaBaja: !!t.bajaNota, revision: rev, notas: t.notas || [], agentes: p.agentes || {}, reparaciones: 0, actualizadaEn: new Date()
+        nota: Number(rev.nota) || 0, notaBaja: !!t.bajaNota, revision: rev, notas: t.notas || [], agentes: p.agentes || {}, reparaciones: 0, actualizadaEn: new Date(),
+        ...(t.rechazo ? { rechazo: { ...(p.rechazo || {}), estado: "corregida" } } : {})
     };
     h.progreso.push({ rol: "scripts", agente: "GitHub", paso: "Validar con las reglas de los scripts", estado: "trabajando", inicio: new Date().toISOString() });
     await fs.set(`Propuestas/${p.id}`, { ...propuesta, progreso: h.progreso, etapa: "", trabajo: null, despachadoEn: null, redespachos: 0 });
@@ -623,16 +753,28 @@ export async function aprobar(env, id, quien, fs = firestore(env)) {
     return { estado: "publicando" };
 }
 
-/** El dueño rechaza con un motivo: queda como lección para las siguientes. */
+/**
+ * El dueño rechaza con un motivo: queda como lección y el JEFE lo analiza y reparte la corrección
+ * (guion → guionista, animación → animador, banner → diseñador, scripts → desarrollador). La pieza corregida
+ * vuelve a la bandeja como la misma propuesta. Sin motivo no hay nada que corregir.
+ */
 export async function rechazar(env, id, motivo, quien, fs = firestore(env)) {
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) throw conEstado("La propuesta no existe", 404);
-    const progreso = avance(p, { cerrar: { rol: "dueño", estado: "error", detalle: "Rechazada" + (motivo?.trim() ? ": " + motivo.trim() : "") } });
-    await fs.set(`Propuestas/${id}`, { estado: "rechazada", motivo: motivo || "", rechazadaPor: quien, rechazadaEn: new Date(), progreso, actualizadaEn: new Date() });
-    if (motivo?.trim()) await fs.add("OficinaLecciones", { texto: motivo.trim().slice(0, 500), propuesta: id, tema: p.tema?.titulo || "", fecha: new Date() });
+    motivo = String(motivo || "").trim();
+    const conMotivo = !!motivo && !!p.guion && !!p.banner;
+    const equipo = conMotivo ? await cargarEquipo(fs) : {};
+    const progreso = avance(p, { cerrar: { rol: "dueño", estado: "error", detalle: "Rechazada" + (motivo ? ": " + motivo : "") },
+        agregar: conMotivo ? [{ rol: "jefe", agente: equipo.jefe?.nombre || "Jefe", agenteId: equipo.jefe?.id || "", paso: "Analizar tu rechazo y repartir la corrección",
+            detalle: "En cola: empieza en cuanto el equipo termine la pieza que tenga en curso." }] : [] });
+    await fs.set(`Propuestas/${id}`, { estado: "rechazada", motivo, rechazadaPor: quien, rechazadaEn: new Date(), progreso, actualizadaEn: new Date(),
+        ...(conMotivo ? { rechazo: { estado: "por_analizar", motivo, en: new Date() } } : {}) });
+    if (motivo) await fs.add("OficinaLecciones", { texto: motivo.slice(0, 500), propuesta: id, tema: p.tema?.titulo || "", fecha: new Date() });
     await jefeSegunPendientes(fs, id, "Rechazaste la propuesta");
-    // El desarrollador decide si el motivo es de los scripts (y lo arregla) o de contenido (y no hace nada).
-    if (motivo?.trim()) await pedirCambio(env, { origen: "rechazo", pedido: motivo.trim(), contexto: resumenPieza(p), propuestaId: id, quien }, fs).catch(() => {});
+    if (conMotivo) {
+        const prod = (await fs.get("Oficina/produccion")) || {};
+        await fs.set("Oficina/produccion", { rechazos: [...(prod.rechazos || []).filter(x => x !== id), id].slice(-10) });
+    }
     // Al final: es lo que más peticiones gasta (una por agente) y no debe frenar lo de arriba.
     await anotarEquipoPieza(fs, { ...p, id }, "piezaRechazada", motivo?.trim() ? `El dueño rechazó una pieza en la que trabajaste: ${motivo.trim()}` : "").catch(() => {});
     return { estado: "rechazada" };
@@ -959,7 +1101,8 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         else if (prod.solicitud?.en) {
             await fs.set("Oficina/produccion", { solicitud: null }).catch(() => {});
             resumen.produccion = await aislar("producción manual", producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` }));
-        } else resumen.horario = await aislar("horario", tocaHorario(env, fs, prod));
+        } else if (prod.rechazos?.length) resumen.rechazo = await aislar("rechazo", empezarRechazo(env, fs, prod));   // tus rechazos van antes que una pieza nueva
+        else resumen.horario = await aislar("horario", tocaHorario(env, fs, prod));
         // El desarrollador solo trabaja cuando el contenido no gastó el turno (límite de peticiones por invocación).
         // Si la producción solo está esperando su turno (candado de etapa) no gastó peticiones: el desarrollador y la SEO sí pueden trabajar.
         const etapaCorrio = resumen.etapa && !resumen.etapa.nada && !resumen.etapa.ocupado && !resumen.etapa.error;
@@ -1031,6 +1174,7 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         await fs.set("Oficina/produccion", { solicitud: null }).catch(() => {});
         resumen.produccion = await aislar("producción manual", producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` }));
     } else if (viva) resumen.etapa = await aislar("etapa", avanzar(env, fs));
+    else if (prod.rechazos?.length) resumen.rechazo = await aislar("rechazo", empezarRechazo(env, fs, { ...prod, enCurso: "" }));
     else resumen.horario = await aislar("horario", tocaHorario(env, fs, { ...prod, enCurso: "" }));
     return resumen;
 }
@@ -1166,6 +1310,7 @@ async function cargarEquipo(fs) {
         disenador: por("disenador", "diseñ"),
         revisor: por("revisor", "revis"),
         animador: por("animador", "anim"),
+        desarrollador: agentes.find(a => a.id === "desarrollador") || agentes.find(a => /desarroll/i.test(a.rol || "")),
         ...Object.fromEntries(agentes.map(a => ["agente:" + a.id, a]))   // los que se agregan al flujo
     };
 }

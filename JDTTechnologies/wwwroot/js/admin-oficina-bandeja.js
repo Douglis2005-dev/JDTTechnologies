@@ -79,7 +79,7 @@ export function iniciarBandeja(ctx) {
     const pintar = () => {
         // Una propuesta rechazada sigue "activa" mientras el desarrollador trabaja en el código que la arregla.
         const visibles = propuestas.filter(p => filtro === "todas" ? true
-            : filtro === "activas" ? !["publicada", "rechazada", "descartada"].includes(p.estado) || cambiosDe(ctx, p.id).some(abierto)
+            : filtro === "activas" ? !["publicada", "rechazada", "descartada"].includes(p.estado) || p.rechazo?.estado === "por_analizar" || cambiosDe(ctx, p.id).some(abierto)
             : p.estado === filtro);
         lista.innerHTML = "";
         visibles.forEach(p => lista.appendChild(tarjeta(ctx, p)));
@@ -253,6 +253,13 @@ function tarjetaPropuesta(ctx, p) {
     if (p.estado === "validando" && p.reparaciones) art.appendChild(el("p", "of-prop-nota", `El equipo ya corrigió ${p.reparaciones} vez(es) lo que marcaron los scripts.`));
     if (p.pausada) art.appendChild(el("p", "of-prop-nota", "⏸ En pausa: el equipo no avanza hasta que le des «Continuar»."));
     if (p.estado === "rechazada" && p.motivo) art.appendChild(el("p", "of-prop-nota", "Tu motivo: " + p.motivo));
+    // Rechazo con motivo: el jefe lo analiza y reparte la corrección; la misma propuesta vuelve a tu bandeja corregida.
+    if (p.rechazo?.estado === "por_analizar" && p.estado === "rechazada") art.appendChild(el("p", "of-prop-nota", "El jefe va a analizar tu rechazo y repartir la corrección a quien le toca."));
+    if ((p.rechazo?.analisis && p.estado !== "rechazada") || p.rechazo?.estado === "delegado") {
+        const asignado = Object.values(p.rechazo.asignado || {}).map(x => `${x.agente}: ${x.tarea}`).join("\n");
+        art.appendChild(detalles(p.estado === "rechazada" ? "Tu rechazo: solo era de código" : "Corrección de tu rechazo",
+            [`Tu motivo: ${p.rechazo.motivo || p.motivo || ""}`, p.rechazo.analisis && `Análisis del jefe: ${p.rechazo.analisis}`, asignado && `Reparto:\n${asignado}`].filter(Boolean).join("\n\n"), false));
+    }
 
     const acciones = el("footer", "of-prop-acciones");
     if (p.estado === "publicada" && p.archivos) {
@@ -266,7 +273,7 @@ function tarjetaPropuesta(ctx, p) {
         rechazo.hidden = true;
         const motivo = document.createElement("textarea");
         motivo.rows = 2; motivo.maxLength = 500;
-        motivo.placeholder = "¿Qué no te gustó? El equipo lo tendrá en cuenta en las próximas (opcional)";
+        motivo.placeholder = "¿Qué no te gustó? El jefe lo analiza y le pasa la corrección a quien le toca (sin motivo, solo se rechaza)";
         const confirmar = boton("Rechazar", "adm-btn adm-btn-ghost of-peligro");
         rechazo.append(motivo, confirmar);
 

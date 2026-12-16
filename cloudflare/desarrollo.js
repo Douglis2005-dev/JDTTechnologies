@@ -2,7 +2,7 @@
  * JDT TECHNOLOGICS — Agente desarrollador de la Oficina (soporte a los scripts de jdt-contenido).
  *
  * Cuándo trabaja:
- *   - rechazo:    el dueño rechaza una propuesta con un motivo (puede ser de contenido o de los scripts; él decide).
+ *   - rechazo:    el dueño rechaza una propuesta; el jefe analiza el motivo y le pasa solo la parte de los scripts.
  *   - error:      la vista previa se cae por un fallo de los scripts después de los reintentos.
  *   - tendencias: una vez por semana revisa si a los estilos les falta una plantilla de moda.
  *   - chat:       el dueño le pide algo en el chat del desarrollador (queda como tarea del equipo).
@@ -241,7 +241,7 @@ export async function muestraLista(fs, c, { ok, resultado, commit, error, ejecuc
     return { estado: "cambio_error" };
 }
 
-const TXT_ORIGEN = { chat: "Lo pidió en el chat", manual: "Pidió un cambio", rechazo: "Rechazaste una propuesta", error: "Falló un script", tendencias: "Revisión semanal de tendencias", posicionamiento: "Nico midió el posicionamiento y le pide esto a Sara" };
+const TXT_ORIGEN = { chat: "Lo pidió en el chat", manual: "Pidió un cambio", rechazo: "El jefe le asigna la parte de código de tu rechazo", error: "Falló un script", tendencias: "Revisión semanal de tendencias", posicionamiento: "Nico midió el posicionamiento y le pide esto a Sara" };
 
 export async function aprobarCambio(env, id, quien, fs = firestore(env)) {
     const c = await fs.get(`Propuestas/${id}`);
@@ -516,7 +516,7 @@ async function analizar(env, fs, c, dev) {
     const todos = await leerTodos(dest, env, `${c.pedido} ${c.contexto || ""}`);
     const mapa = mapaCodigo(todos, `${c.pedido} ${c.contexto || ""}`);
     const pedido = `Pedido (${TXT_ORIGEN[c.origen] || c.origen}): ${c.pedido}
-${c.contexto ? `\nContexto:\n${c.contexto}\n` : ""}${c.origen === "rechazo" ? "\nOjo: el motivo de un rechazo puede ser de contenido (tema, tono, texto), que lo arregla el equipo de contenido y NO es trabajo tuyo. Solo propón cambio de código si el problema está en cómo los scripts dibujan, validan o arman la pieza.\n" : ""}${c.origen === "tendencias" ? "\nRevisa el catálogo de estilos frente a lo que se está usando ahora en Reels y posts de Instagram para negocios. Propón UNA plantilla nueva (estilo de banner o recurso de video) solo si de verdad falta y encaja con la marca (azul marino, dorado, blanco).\n" : ""}
+${c.contexto ? `\nContexto:\n${c.contexto}\n` : ""}${c.origen === "rechazo" ? "\nOjo: el jefe ya analizó el rechazo y repartió lo de contenido (guion, animación de las escenas, banner) a su equipo; a ti te pasó solo la parte de los scripts. Aun así, si al ver el código el problema no está en cómo los scripts dibujan, validan o arman la pieza, no inventes un cambio.\n" : ""}${c.origen === "tendencias" ? "\nRevisa el catálogo de estilos frente a lo que se está usando ahora en Reels y posts de Instagram para negocios. Propón UNA plantilla nueva (estilo de banner o recurso de video) solo si de verdad falta y encaja con la marca (azul marino, dorado, blanco).\n" : ""}
 Archivos que puedes tocar${dest.id === "web" ? " (y páginas nuevas JDTTechnologies/wwwroot/<slug>/index.html)" : dest.id === "repo" ? " en " + dest.repo + " (y archivos nuevos dentro de las rutas permitidas)" : ""}:
 ${lista}
 
