@@ -436,6 +436,19 @@ export async function cambioAplicado(env, { id, ok, commit = "", error = "", eje
    Turno del cron (una etapa por vez)
    ============================================ */
 /** Varios estados de Propuestas en una sola consulta (si el cliente de Firestore no la tiene, una por estado). */
+/** Botón «Restablecer»: cancela lo que están haciendo los agentes (cambios en curso y piezas en producción) y los deja libres. */
+export async function restablecerTodo(env, quien, fs = firestore(env)) {
+    const ahora = new Date(), motivo = `Cancelado por ${quien || "el dueño"} con «Restablecer»`;
+    const cambios = await propuestasEn(fs, ["cambio_en_curso", "cambio_probando", "cambio_aplicando", "cambio_corregir", "cambio_rehaciendo"], 100).catch(() => []);
+    const piezas = await propuestasEn(fs, ["produciendo", "validando"], 100).catch(() => []);
+    for (const c of cambios) await fs.set(`Propuestas/${c.id}`, { estado: "cambio_descartado", error: motivo, actualizadaEn: ahora }).catch(() => {});
+    for (const p of piezas) await fs.set(`Propuestas/${p.id}`, { estado: "cancelada", error: motivo, actualizadaEn: ahora }).catch(() => {});
+    await fs.set("Oficina/desarrollo", { enCurso: "", paso: null }).catch(() => {});
+    const agentes = (await fs.list("Agentes").catch(() => [])).filter(a => a.activo !== false);
+    for (const a of agentes) await fs.set(`Agentes/${a.id}`, { estado: "libre", burbuja: "", actualizadoEn: ahora }).catch(() => {});
+    return { cambiosCancelados: cambios.length, piezasCanceladas: piezas.length, agentesLibres: agentes.length };
+}
+
 export async function propuestasEn(fs, estados, limite = 20) {
     if (fs.whereIn) return fs.whereIn("Propuestas", "estado", estados, limite);
     return (await Promise.all(estados.map(e => fs.where("Propuestas", "estado", e, limite).catch(() => [])))).flat();
