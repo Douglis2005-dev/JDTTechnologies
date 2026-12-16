@@ -55,10 +55,18 @@ const TIPOS_ESCENA = ["terminal", "notificaciones", "contador", "dividida", "mar
 export const MAX_CODIGO_ESCENA = 9000, MAX_CODIGO_TOTAL = 45000;
 /** Lee la respuesta del animador: una escena de código por cada escena del guion (menos el cierre, que es la marca fija). */
 export function normalizarAnimacion(r, guion) {
-    const entradas = Array.isArray(r?.escenas) ? r.escenas : null;
+    let entradas = Array.isArray(r?.escenas) ? r.escenas : null;
     const originales = Array.isArray(guion?.escenas) ? guion.escenas : [];
     if (!entradas) return { error: "el animador no devolvió la lista de escenas" };
     const animables = originales.filter(e => e?.tipo !== "cierre").length;
+    // En una corrección las escenas ya tienen nombre: si el animador devolvió de más (repetidas o versiones viejas),
+    // se toma la última que trae cada nombre esperado, en el orden del guion.
+    const esperados = originales.filter(e => e?.tipo && e.tipo !== "cierre").map(e => e.tipo);
+    if (entradas.length !== animables && esperados.length === animables) {
+        const porNombre = new Map(entradas.map(e => [String(e?.nombre || "").trim(), e]));
+        const elegidas = esperados.map(n => porNombre.get(n));
+        if (elegidas.every(Boolean)) entradas = elegidas;
+    }
     if (entradas.length !== animables) return { error: `el animador devolvió ${entradas.length} escenas y el guion tiene ${animables} para animar (sin contar el cierre)` };
     const codigos = {}, escenas = [];
     let k = 0, total = 0;
@@ -705,7 +713,19 @@ export async function validado(env, { id, ok, errores = [] }, fs = firestore(env
         return { estado: "descartada", motivo };
     }
     await aprenderDeValidacion(fs, errores).catch(() => {});
-    const reparada = await reparar(env, fs, p, errores);
+    let reparada;
+    try {
+        reparada = await reparar(env, fs, p, errores);
+    } catch (err) {
+        // Si un agente no logra corregir (respuesta mal armada, cuota…), no se responde 500 a GitHub:
+        // la vuelta cuenta como una corrección y se valida otra vez; MAX_REPARACIONES y MAX_MISMO_ERROR cortan el bucle.
+        const motivo = String(err?.message || err).slice(0, 600);
+        const progreso = avance(p, { cerrar: { rol: "scripts", estado: "error", detalle: `${errores.join(" · ")} · ${motivo}`.slice(0, 1500) }, agregar: [GITHUB("scripts", "Validar de nuevo con los scripts")] });
+        await fs.set(`Propuestas/${id}`, { estado: "validando", errores, errorReparacion: motivo, mismoError: repetidos, progreso, reparaciones: (p.reparaciones || 0) + 1, redespachos: 0, despachadoEn: new Date(), actualizadaEn: new Date() });
+        await moverEquipo(fs, "jefe", "esperando", "Una corrección falló; se valida de nuevo").catch(() => {});
+        await despachar(env, "oficina-validar", { ...p, id });
+        return { estado: "validando", reparaciones: (p.reparaciones || 0) + 1, reparacionFallida: motivo };
+    }
     const progreso = avance(p, { cerrar: { rol: "scripts", estado: "error", detalle: errores.join(" · ") }, agregar: [...pasosReparacion(reparada, errores), GITHUB("scripts", "Validar de nuevo con los scripts")] });
     await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", errores, mismoError: repetidos, progreso, reparaciones: (p.reparaciones || 0) + 1, redespachos: 0, despachadoEn: new Date(), actualizadaEn: new Date() });
     await despachar(env, "oficina-validar", { ...p, ...reparada, id });
