@@ -304,7 +304,7 @@ async function llamar(cfg, clave, modelo, sistema, mensajes, json, timeout = TIM
             model: modelo,
             messages: [...(sistema ? [{ role: "system", content: sistema }] : []), ...mensajes],
             ...(modoJson ? { response_format: { type: "json_object" } } : {}),
-            ...(razonador ? { reasoning_effort: "low", max_completion_tokens: 8192 } : {})
+            ...(razonador ? { reasoning_effort: "low", max_completion_tokens: 16384 } : {})
         });
         const contenido = (data) => {
             const c = data?.choices?.[0];

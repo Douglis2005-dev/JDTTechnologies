@@ -85,6 +85,45 @@ export function normalizarAnimacion(r, guion) {
     if (total > MAX_CODIGO_TOTAL) return { error: `entre todas las escenas suman ${total} caracteres de código; el máximo es ${MAX_CODIGO_TOTAL}. Acorta las escenas` };
     return { escenas, codigos };
 }
+/** Motor del animador: "hyperframes" (HTML + GSAP, motor 3 de jdt-contenido) o "python" (escenas de código, motor Pillow).
+ *  Se puede cambiar sin desplegar con el campo motor_animador de Oficina/config. */
+export const MOTOR_ANIMADOR = "hyperframes";
+export const motorAnimador = (config) => (config?.motor_animador === "python" ? "python" : MOTOR_ANIMADOR);
+/** El HTML viaja dentro del client_payload de GitHub (tope ~60 000 caracteres en total). */
+export const MAX_HTML = 32000;
+/** Lee la respuesta del animador en HyperFrames: {"hyperframes": "<!doctype html>..."} con un data-escena por escena (menos el cierre). */
+export function normalizarHyperframes(r, guion) {
+    const html = String(r?.hyperframes ?? r?.html ?? "").trim();
+    const originales = Array.isArray(guion?.escenas) ? guion.escenas : [];
+    const animables = originales.filter(e => e?.tipo !== "cierre").length;
+    if (!html) return { error: 'el animador no devolvió {"hyperframes": "<!doctype html>..."}' };
+    if (!/^(<!--[\s\S]*?-->\s*)*<!doctype html|^<html/i.test(html)) return { error: "el HTML debe ser un documento completo que empiece por <!doctype html>" };
+    if (html.length > MAX_HTML) return { error: `el HTML mide ${html.length} caracteres; el máximo es ${MAX_HTML}. Compáctalo (menos comentarios, CSS y JS repetidos)` };
+    if (!/data-composition-id\s*=\s*["']main["']/.test(html)) return { error: 'falta el raíz <div id="root" data-composition-id="main">' };
+    if (!/__timelines\s*\[\s*["']main["']\s*\]\s*=/.test(html)) return { error: 'falta registrar la línea de tiempo: window.__timelines["main"] = tl' };
+    const marcas = [...html.matchAll(/data-escena\s*=\s*["'](\d+)["']/g)].map(m => +m[1]);
+    for (let i = 1; i <= animables; i++) if (!marcas.includes(i)) return { error: `falta data-escena="${i}" (hay ${animables} escenas para animar, sin contar el cierre)` };
+    const sobran = marcas.filter(n => n < 1 || n > animables);
+    if (sobran.length) return { error: `sobran escenas (data-escena ${sobran.join(", ")}): el cierre lo pone el sistema` };
+    const escenas = originales.map(o => (o?.tipo === "cierre" ? o : { ...o, tipo: "hyperframes" }));
+    return { escenas, html };
+}
+/** Lee la respuesta del animador con el motor que toque. */
+export const leerAnimacion = (r, guion, motor) => (motor === "hyperframes" ? normalizarHyperframes(r, guion) : normalizarAnimacion(r, guion));
+/** Deja en el guion lo que escribió el animador (y quita lo del otro motor para que el render no se confunda). */
+export function aplicarAnimacion(g, res, motor) {
+    g.escenas = res.escenas;
+    if (motor === "hyperframes") { g.hyperframes = res.html; delete g.escenas_codigo; }
+    else { g.escenas_codigo = res.codigos; delete g.hyperframes; }
+    return g;
+}
+/** Lo que se le pide devolver al animador según el motor. */
+const DEVUELVE_ANIMADOR = (motor) => motor === "hyperframes"
+    ? `Devuelve {"hyperframes": "<!doctype html>..."}: UN documento HTML con un data-escena por escena del guion (sin contar el cierre).`
+    : `Devuelve {"escenas": [una entrada {"nombre","codigo"} por escena del guion, sin contar el cierre, en el mismo orden]}.`;
+/** Lo que el animador ya escribió (para corregirlo). */
+const OBRA_ACTUAL = (g) => g?.hyperframes ? `Tu HTML actual:\n${String(g.hyperframes).slice(0, MAX_HTML)}` : `Tu código actual: ${JSON.stringify(g?.escenas_codigo || {}).slice(0, 40000)}`;
+
 /** Problemas del guion libre de la guionista antes de pasarlo al animador (el cierre es la única escena con «tipo»). */
 export function tiposInvalidos(guion) {
     const escenas = Array.isArray(guion?.escenas) ? guion.escenas : [];
@@ -99,11 +138,11 @@ export function tiposInvalidos(guion) {
     return problemas;
 }
 /** Quita el código de las escenas para no gastar el prompt de quien solo lee el guion. */
-export const sinCodigo = (obj) => JSON.stringify(obj, (k, v) => (k === "escenas_codigo" ? undefined : v));
+export const sinCodigo = (obj) => JSON.stringify(obj, (k, v) => (k === "escenas_codigo" || k === "hyperframes" ? undefined : v));
 /** La guionista corrigió solo la locución (largo de voz, marcas…): la estructura y el código de las escenas se conservan SIEMPRE;
  *  de lo que devolvió solo se toma «voz» (y «texto» si lo trae), escena por escena, aunque haya devuelto otro número de escenas. */
 export function conservarCodigo(nuevo, viejo) {
-    if (!viejo?.escenas_codigo || !Array.isArray(viejo.escenas)) return nuevo;
+    if (!(viejo?.escenas_codigo || viejo?.hyperframes) || !Array.isArray(viejo.escenas)) return nuevo;
     const nuevas = Array.isArray(nuevo?.escenas) ? nuevo.escenas : [];
     return { ...viejo, escenas: viejo.escenas.map((v, i) => ({ ...v, voz: String(nuevas[i]?.voz ?? v.voz ?? ""), ...(nuevas[i]?.texto !== undefined ? { texto: nuevas[i].texto } : {}) })) };
 }
@@ -112,7 +151,7 @@ const FORMATO_GUION = `FORMATO DEL GUION (JSON; el animador convierte cada escen
 {"formato": "nombre del formato narrativo", "concepto": "la idea en una frase", "produccion": "decisión de look en una línea",
  "escenas": [ ... de 4 a 6 escenas, la última SIEMPRE {"tipo":"cierre","texto":"Hablemos de tu proyecto","subtexto":"@technologicsjdt","voz":"..."} ]}
 Cada escena (menos el cierre) es {"escena": "...", "voz": "...", "texto": "..."}:
-- "escena": qué se ve y cómo se mueve, concreto y filmable por código 2D: qué elementos hay (formas, iconos, texto, líneas, tarjetas, gráficas), cómo entran, qué animación o metáfora visual los mueve, cómo termina para pasar a la siguiente (de 40 a 400 caracteres). Cada escena con una composición distinta y pensada para ESTE tema; evita la pantalla "texto centrado".
+- "escena": qué se ve y cómo se mueve, concreto y filmable por código (HTML + GSAP: interfaces que se usan, cámara 3D, morphs, partículas): qué elementos hay (formas, iconos, texto, líneas, tarjetas, gráficas), cómo entran, qué animación o metáfora visual los mueve, cómo termina para pasar a la siguiente (de 40 a 400 caracteres). Cada escena con una composición distinta y pensada para ESTE tema; evita la pantalla "texto centrado".
 - "voz": lo que dice la locución en esa escena, sin etiquetas entre corchetes.
 - "texto" (opcional): texto que aparece en pantalla, máx. 8 palabras, 1-3 palabras clave entre *asteriscos*.
 NO pongas "tipo" en las escenas (solo en el cierre), no uses nombres de plantillas (terminal, contador, marquesina, etc.) ni campos inventados.
@@ -281,6 +320,19 @@ def esc_ejemplo(capa, d, esc, t, dur):
     d.ellipse([W/2 - 200*k, 900 - 200*k, W/2 + 200*k, 900 + 200*k], outline=AMARILLO, width=12)
     pegar(capa, icono("rayo", 160, AMARILLO), W/2, 900, rebote((t - 0.2) / 0.6))
 Devuelve {"escenas": [{"nombre": "snake_case_unico", "codigo": "def esc_<nombre>(capa, d, esc, t, dur): ..."}, ...]} con UNA entrada por escena del guion (sin contar el cierre), en el mismo orden. Nombres propios de este video, que no coincidan con tipos conocidos (terminal, lista, panel, libre, palabras, contador...). Respondes SOLO JSON.`;
+const SIS_ANIMADOR_HF = () => `Eres el animador del Reel de JDT. Con el guion de la guionista escribes UN documento HTML animado con GSAP que se renderiza con HyperFrames (Chrome, cuadro a cuadro, 1080x1920 a 30 fps). Sin plantillas: cada Reel tiene su propia idea visual.
+CONTRATO (si no se cumple, los scripts lo rechazan):
+1. Documento completo: <!doctype html><html lang="es"><head><style>...</style></head><body>...</body></html>. Máximo ${MAX_HTML} caracteres: código compacto, sin comentarios largos.
+2. Raíz <div id="root" data-composition-id="main"> (sin data-start ni data-duration).
+3. Un contenedor por escena del guion MENOS el cierre, en orden: data-escena="1", "2", ... El sistema les pone class="clip" y los tiempos reales de la voz (solo se ven durante su escena).
+4. const tl = gsap.timeline({ paused: true }); ... window.__timelines["main"] = tl; (todo se anima en esa línea de tiempo).
+5. Tiempos (los publica el sistema antes de tu código): JDT.escenas[i].inicio y JDT.escenas[i].duracion (i desde 0), JDT.cierre.inicio, JDT.duracion. Ej.: tl.from("#t2", {y: 80, duration: .5, ease: "expo.out"}, JDT.escenas[1].inicio + .2). Cada escena termina antes de inicio + duracion - .3.
+YA CARGADO Y REGISTRADO (no lo cargues): GSAP 3.15 con SplitText (SplitText.create(el,{type:"lines,chars",mask:"lines"})), DrawSVGPlugin (drawSVG:"0%"→"100%"), MorphSVGPlugin (morphSVG:{shape:"#otra"}), MotionPathPlugin (motionPath:{path:[{x,y},...],curviness:1.4}), Physics2DPlugin (physics2D:{velocity:(i)=>..., angle:(i)=>..., gravity:900}), TextPlugin, ScrambleTextPlugin, CustomEase, CustomWiggle (CustomWiggle.create("sacude",{wiggles:8,type:"easeOut"})), CustomBounce, Flip. Fuente Montserrat (400 y 700-900). assets/logo.jpeg. La marca "JDT TECHNOLOGICS" (arriba, deja libre y<210), la voz con música y el CIERRE de marca los pone el sistema: no los dibujes.
+PROHIBIDO: http/https o //, fetch, XMLHttpRequest, WebSocket, <iframe>, <link>, <script src>, import(); <audio>, <video>; Math.random, Date, performance.now, setTimeout, setInterval, requestAnimationFrame, repeat:-1, eval; imágenes fuera de assets/. Azar con semilla: const rnd=s=>{const x=Math.sin(s*127.1+311.7)*43758.5453;return x-Math.floor(x)}. En physics2D/stagger usa funciones (i)=>..., nunca "random(...)".
+COLORES: solo #0A0E27 #0D1230 #131A3A #2A3460 (azul marino), #FACC15 #EAB308 (amarillo/dorado), #FFFFFF y #94A3B8 (y sus rgba). Se revisa en el código y en el video.
+TRUCOS: fondo vivo con un <canvas> redibujado por un tween reloj tl.to({t:0},{t:JDT.duracion,duration:JDT.duracion,ease:"none",onUpdate:dibujar},0); elementos puente entre escenas (morph, zoom que atraviesa) FUERA de los data-escena con autoAlpha; immediateRender:false en un fromTo que empieza tarde sobre algo ya visible; cámara 3D con transformPerspective, rotationX/Y; vidrio con backdrop-filter; textos de 100-130 px; datos genéricos ("Cliente 03", barras sin número).
+Respondes SOLO JSON: {"hyperframes": "<!doctype html>..."} (escapa bien las comillas y saltos de línea del HTML dentro del JSON).`;
+const SIS_ANIMADOR_M = (motor) => (motor === "hyperframes" ? SIS_ANIMADOR_HF() : SIS_ANIMADOR());
 const SIS_BANNER = () => `${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`;
 
 /** Cada etapa hace una sola llamada de modelo, deja su resultado en p.trabajo y devuelve la siguiente. */
@@ -352,19 +404,18 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
     async animar(h, p) {
         const t = p.trabajo;
         const g = t.guion.guion || t.guion;
-        const previo = (extra = "") => `Guion de la guionista:\n${sinCodigo(g)}${extra}\nDevuelve {"escenas": [una entrada {"nombre","codigo"} por escena del guion, sin contar el cierre, en el mismo orden]}.`;
-        let r = await h.llamar("animador", SIS_ANIMADOR(), previo());
-        let res = normalizarAnimacion(r, g);
+        const motor = motorAnimador(h.config);
+        const previo = (extra = "") => `Guion de la guionista:\n${sinCodigo(g)}${extra}\n${DEVUELVE_ANIMADOR(motor)}`;
+        let r = await h.llamar("animador", SIS_ANIMADOR_M(motor), previo());
+        let res = leerAnimacion(r, g, motor);
         if (res.error) {
             // Un reintento con el error exacto (las respuestas largas de código fallan por detalles de forma).
-            r = await h.llamar("animador", SIS_ANIMADOR(), previo(`\nTU RESPUESTA ANTERIOR NO SIRVIÓ: ${res.error}\nRespuesta anterior: ${JSON.stringify(r).slice(0, 12000)}\nEntrega la lista completa corregida.`));
-            res = normalizarAnimacion(r, g);
+            r = await h.llamar("animador", SIS_ANIMADOR_M(motor), previo(`\nTU RESPUESTA ANTERIOR NO SIRVIÓ: ${res.error}\nRespuesta anterior: ${JSON.stringify(r).slice(0, 12000)}\nEntrega la respuesta completa corregida.`));
+            res = leerAnimacion(r, g, motor);
         }
         if (res.error) throw new Error(res.error);
-        g.escenas = res.escenas;
-        g.escenas_codigo = res.codigos;
-        const nombres = Object.keys(res.codigos);
-        h.termina("animador", `${nombres.length} escenas escritas en código: ${nombres.join(", ")}`, "Escenas listas");
+        aplicarAnimacion(g, res, motor);
+        h.termina("animador", motor === "hyperframes" ? `Reel animado en HyperFrames + GSAP (${res.html.length} caracteres)` : `${Object.keys(res.codigos).length} escenas escritas en código: ${Object.keys(res.codigos).join(", ")}`, "Escenas listas");
         if (t.tras_animar) {
             // Venía de una corrección de Victoria: se sigue por donde iba la vuelta (no se repite el banner).
             const sigue = t.tras_animar; delete t.tras_animar;
@@ -515,21 +566,21 @@ Pieza actual: ${sinCodigo(libre)}${extra}`);
     async rechazo_animacion(h, p) {
         const t = p.trabajo, r = t.rechazo;
         const g = t.guion.guion || t.guion;
-        const actual = !r.guionNuevo && g.escenas_codigo
-            ? `\nTu código actual (corrígelo; reescribe escenas enteras si hace falta, con los mismos nombres o nuevos): ${JSON.stringify(g.escenas_codigo).slice(0, 40000)}`
-            : "\nEl guion se corrigió: escribe el código de cada escena desde cero.";
+        const motor = motorAnimador(h.config);
+        const actual = !r.guionNuevo && (g.escenas_codigo || g.hyperframes)
+            ? `\n${OBRA_ACTUAL(g)}\n(corrígelo; reescribe partes enteras si hace falta)`
+            : "\nEl guion se corrigió: anima cada escena desde cero.";
         const pedido = (extra = "") => `El dueño rechazó este Reel (motivo: «${r.motivo}») y ${h.equipo.jefe?.nombre || "el jefe"} te asigna esta corrección: ${r.animacion}
 Guion: ${sinCodigo(g)}${actual}${extra}
-Devuelve {"escenas": [una entrada {"nombre","codigo"} por escena del guion, sin contar el cierre, en el mismo orden]}.`;
-        let resp = await h.llamar("animador", SIS_ANIMADOR(), pedido());
-        let res = normalizarAnimacion(resp, g);
+${DEVUELVE_ANIMADOR(motor)}`;
+        let resp = await h.llamar("animador", SIS_ANIMADOR_M(motor), pedido());
+        let res = leerAnimacion(resp, g, motor);
         if (res.error) {
-            resp = await h.llamar("animador", SIS_ANIMADOR(), pedido(`\nTU RESPUESTA ANTERIOR NO SIRVIÓ: ${res.error}\nRespuesta anterior: ${JSON.stringify(resp).slice(0, 12000)}\nEntrega la lista completa corregida.`));
-            res = normalizarAnimacion(resp, g);
+            resp = await h.llamar("animador", SIS_ANIMADOR_M(motor), pedido(`\nTU RESPUESTA ANTERIOR NO SIRVIÓ: ${res.error}\nRespuesta anterior: ${JSON.stringify(resp).slice(0, 12000)}\nEntrega la respuesta completa corregida.`));
+            res = leerAnimacion(resp, g, motor);
         }
         if (res.error) throw new Error(res.error);
-        g.escenas = res.escenas;
-        g.escenas_codigo = res.codigos;
+        aplicarAnimacion(g, res, motor);
         h.termina("animador", "Aplicó: " + r.animacion, "Escenas corregidas");
         return siguienteRechazo(h, t);
     },
@@ -1243,7 +1294,7 @@ async function reparar(env, fs, p, errores) {
         salida._modelos[rol] = r.modelo;
         return leerJSON(r.texto);
     };
-    if (delGuion && p.guion?.escenas_codigo) {
+    if (delGuion && (p.guion?.escenas_codigo || p.guion?.hyperframes)) {
         // Pieza con escenas de código: la guionista NO toca la estructura (el código ya está escrito para esas escenas);
         // solo devuelve la locución, una por escena, y se coloca escena por escena.
         await moverEquipo(fs, "guionista", "trabajando", "Corrigiendo la locución…");
@@ -1278,11 +1329,12 @@ async function reparar(env, fs, p, errores) {
     if (delAnimador) {
         const base = salida.guion || p.guion;
         await moverEquipo(fs, "animador", "trabajando", "Corrigiendo el código de las escenas…");
-        const r = await llamar("animador", SIS_ANIMADOR(),
-            `Los scripts rechazaron el código de tus escenas. Corrige TODOS estos errores y devuelve la lista completa {"escenas": [{"nombre","codigo"}, ...]} (una por escena del guion sin contar el cierre, en el mismo orden y con los mismos nombres).\nErrores:\n${lista}\n\nGuion: ${sinCodigo(base)}\nTu código actual: ${JSON.stringify(base.escenas_codigo || {})}`);
-        const res = normalizarAnimacion(r, base);
+        const motor = base.hyperframes ? "hyperframes" : base.escenas_codigo ? "python" : motorAnimador(config);
+        const r = await llamar("animador", SIS_ANIMADOR_M(motor),
+            `Los scripts rechazaron tu animación. Corrige TODOS estos errores sin simplificar la idea. ${DEVUELVE_ANIMADOR(motor)}${motor === "python" ? " Mismos nombres y mismo orden." : ""}\nErrores:\n${lista}\n\nGuion: ${sinCodigo(base)}\n${OBRA_ACTUAL(base)}`);
+        const res = leerAnimacion(r, base, motor);
         if (res.error) throw new Error("El animador no pudo corregir su código: " + res.error);
-        salida.guion = { ...base, escenas: res.escenas, escenas_codigo: res.codigos };
+        salida.guion = aplicarAnimacion({ ...base }, res, motor);
         await moverEquipo(fs, "animador", "libre", "Escenas corregidas");
     }
     if (delBanner) {
