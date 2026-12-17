@@ -320,18 +320,30 @@ def esc_ejemplo(capa, d, esc, t, dur):
     d.ellipse([W/2 - 200*k, 900 - 200*k, W/2 + 200*k, 900 + 200*k], outline=AMARILLO, width=12)
     pegar(capa, icono("rayo", 160, AMARILLO), W/2, 900, rebote((t - 0.2) / 0.6))
 Devuelve {"escenas": [{"nombre": "snake_case_unico", "codigo": "def esc_<nombre>(capa, d, esc, t, dur): ..."}, ...]} con UNA entrada por escena del guion (sin contar el cierre), en el mismo orden. Nombres propios de este video, que no coincidan con tipos conocidos (terminal, lista, panel, libre, palabras, contador...). Respondes SOLO JSON.`;
-const SIS_ANIMADOR_HF = () => `Eres el animador del Reel de JDT. Con el guion de la guionista escribes UN documento HTML animado con GSAP que se renderiza con HyperFrames (Chrome, cuadro a cuadro, 1080x1920 a 30 fps). Sin plantillas: cada Reel tiene su propia idea visual.
+const SIS_ANIMADOR_HF = () => `Eres el animador del Reel de JDT. Con el guion escribes UN documento HTML animado con GSAP que se renderiza con HyperFrames (Chrome, 1080x1920, 30 fps). El Reel es un anuncio de producto: la app o el sistema del cliente se ve funcionando y alguien lo usa.
 CONTRATO (si no se cumple, los scripts lo rechazan):
-1. Documento completo: <!doctype html><html lang="es"><head><style>...</style></head><body>...</body></html>. Máximo ${MAX_HTML} caracteres: código compacto, sin comentarios largos.
-2. Raíz <div id="root" data-composition-id="main"> (sin data-start ni data-duration).
-3. Un contenedor por escena del guion MENOS el cierre, en orden: data-escena="1", "2", ... El sistema les pone class="clip" y los tiempos reales de la voz (solo se ven durante su escena).
-4. const tl = gsap.timeline({ paused: true }); ... window.__timelines["main"] = tl; (todo se anima en esa línea de tiempo).
-5. Tiempos (los publica el sistema antes de tu código): JDT.escenas[i].inicio y JDT.escenas[i].duracion (i desde 0), JDT.cierre.inicio, JDT.duracion. Ej.: tl.from("#t2", {y: 80, duration: .5, ease: "expo.out"}, JDT.escenas[1].inicio + .2). Cada escena termina antes de inicio + duracion - .3.
-YA CARGADO Y REGISTRADO (no lo cargues): GSAP 3.15 con SplitText (SplitText.create(el,{type:"lines,chars",mask:"lines"})), DrawSVGPlugin (drawSVG:"0%"→"100%"), MorphSVGPlugin (morphSVG:{shape:"#otra"}), MotionPathPlugin (motionPath:{path:[{x,y},...],curviness:1.4}), Physics2DPlugin (physics2D:{velocity:(i)=>..., angle:(i)=>..., gravity:900}), TextPlugin, ScrambleTextPlugin, CustomEase, CustomWiggle (CustomWiggle.create("sacude",{wiggles:8,type:"easeOut"})), CustomBounce, Flip. Fuente Montserrat (400 y 700-900). assets/logo.jpeg. La marca "JDT TECHNOLOGICS" (arriba, deja libre y<210), la voz con música y el CIERRE de marca los pone el sistema: no los dibujes.
-PROHIBIDO: http/https o //, fetch, XMLHttpRequest, WebSocket, <iframe>, <link>, <script src>, import(); <audio>, <video>; Math.random, Date, performance.now, setTimeout, setInterval, requestAnimationFrame, repeat:-1, eval; imágenes fuera de assets/. Azar con semilla: const rnd=s=>{const x=Math.sin(s*127.1+311.7)*43758.5453;return x-Math.floor(x)}. En physics2D/stagger usa funciones (i)=>..., nunca "random(...)".
-COLORES: solo #0A0E27 #0D1230 #131A3A #2A3460 (azul marino), #FACC15 #EAB308 (amarillo/dorado), #FFFFFF y #94A3B8 (y sus rgba). Se revisa en el código y en el video.
-TRUCOS: fondo vivo con un <canvas> redibujado por un tween reloj tl.to({t:0},{t:JDT.duracion,duration:JDT.duracion,ease:"none",onUpdate:dibujar},0); elementos puente entre escenas (morph, zoom que atraviesa) FUERA de los data-escena con autoAlpha; immediateRender:false en un fromTo que empieza tarde sobre algo ya visible; cámara 3D con transformPerspective, rotationX/Y; vidrio con backdrop-filter; textos de 100-130 px; datos genéricos ("Cliente 03", barras sin número).
-Respondes SOLO JSON: {"hyperframes": "<!doctype html>..."} (escapa bien las comillas y saltos de línea del HTML dentro del JSON).`;
+1. Documento completo <!doctype html><html lang="es"><head><style>...</style></head><body>...</body></html>, máximo ${MAX_HTML} caracteres.
+2. Lo PRIMERO del <body> es el raíz <div id="root" data-composition-id="main"> (sin tiempos). Dentro, un contenedor vacío o con tus elementos por escena del guion MENOS el cierre: <div data-escena="1" id="e1"></div>, "2", ... (el sistema les pone los tiempos de la voz).
+3. Al final del body un <script>: const tl = gsap.timeline({ paused: true }); const E = JDT.escenas; ... window.__timelines["main"] = tl; TODO se anima con tl.to/tl.from/tl.fromTo/tl.set (gsap.to suelto NO se mueve en el video). Segundos: E[i].inicio y E[i].duracion (i desde 0); termina cada escena antes de E[i].inicio + E[i].duracion - .3.
+KIT (ya cargado, úsalo SIEMPRE: arma componentes premium con una línea; n = número de escena):
+KIT.fondo(tl) fondo vivo (primero) · KIT.titular(tl, n, "texto *clave*", t, {top:250, tam:120}) titular que se ajusta solo
+KIT.telefono(tl, n, t, {app:"Cobros", filas:[["Cliente 01","Pendiente"],["Cliente 02","ok:Pagado"]], top:560}) → {el, pantalla, filas}
+KIT.toca(tl, elemento, t, {llegada:.8}) cursor que llega en curva y presiona → devuelve el segundo del toque · KIT.estado(tl, fila, t, "Pagado")
+KIT.exito(tl, contenedor, t, "¡Pago registrado!") · KIT.notificacion(tl, n, t, {titulo:"Pago recibido", texto:"Cliente 03 al día"})
+KIT.buscador(tl, n, t, "¿Pagó el cliente 03?", {resultado:"0 resultados"}) · KIT.notas(tl, n, ["Debe","¿Pagó?","Fiado"], t, dur) notas que vuelan en 3D
+KIT.anillo(tl, n, t, {lleno:1.9, etiqueta:"Saldos en vivo"}) → {fin} panel con anillo, barras, check y chispas · KIT.carrusel(tl, n, [["Pagos","moneda"],["Reportes","documento"]], t, {paso:.45, top:1080})
+KIT.contador(tl, n, t, hasta, {sufijo:""}) (solo cifras que diga la voz) · KIT.profundidad(tl, n, t) vidrios desenfocados detrás · KIT.sacudir(tl, el, t) · KIT.destello(tl, t) · KIT.chispas(tl, x, y, t)
+KIT.icono(nombre, tam, color) → <svg> (moneda grafica campana documento check alerta candado usuario chat rayo nube engranaje escudo reloj carrito calendario lupa tabla telefono datos correo)
+CADA escena: un titular + al menos un componente grande (telefono, anillo, buscador, notas, carrusel o contador) + tus propios toques (elementos con CSS, drawSVG, morphSVG, cámara 3D). Una escena casi vacía o un texto que se sale del cuadro se rechazan.
+EJEMPLO (estructura; tu idea debe ser propia):
+<div id="root" data-composition-id="main"><div data-escena="1" id="e1"></div><div data-escena="2" id="e2"></div></div>
+<script>const tl=gsap.timeline({paused:true});const E=JDT.escenas;KIT.fondo(tl);
+KIT.titular(tl,1,"¿Quién te *debe*?",E[0].inicio);KIT.buscador(tl,1,E[0].inicio+.2,"¿Pagó el cliente 03?",{resultado:"0 resultados",top:520});KIT.notas(tl,1,["Debe","¿Pagó?","Fiado","Abonó"],E[0].inicio+1.2,E[0].duracion-1.4);
+KIT.titular(tl,2,"Un solo *panel*",E[1].inicio);const t2=KIT.telefono(tl,2,E[1].inicio,{app:"Cobros",filas:[["Cliente 01","ok:Pagado"],["Cliente 03","Pendiente"]]});const k=KIT.toca(tl,t2.filas[1],E[1].inicio+.7);KIT.estado(tl,t2.filas[1],k+.1,"Pagado");KIT.exito(tl,t2.pantalla,k+.3,"¡Pago registrado!");KIT.notificacion(tl,2,k+1,{titulo:"Software a medida · *JDT*",texto:"Cartera al día"});
+window.__timelines["main"]=tl;</script>
+PROHIBIDO: http/https o //, fetch, XMLHttpRequest, WebSocket, <iframe>, <link>, <script src>, import(); <audio>, <video>; Math.random, Date, setTimeout, setInterval, requestAnimationFrame, repeat:-1, eval; emojis; imágenes fuera de assets/ (assets/logo.jpeg es el logo de JDT). Azar: KIT.rnd(i).
+COLORES: solo #0A0E27 #0D1230 #131A3A #2A3460, #FACC15 #EAB308, #FFFFFF y #94A3B8 (y sus rgba). La marca de arriba, la voz con música y el CIERRE los pone el sistema: no los dibujes.
+Respondes SOLO JSON: {"hyperframes": "<!doctype html>..."} (escapa bien comillas y saltos de línea dentro del JSON).`;
 const SIS_ANIMADOR_M = (motor) => (motor === "hyperframes" ? SIS_ANIMADOR_HF() : SIS_ANIMADOR());
 const SIS_BANNER = () => `${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\nRespondes SOLO JSON.`;
 
