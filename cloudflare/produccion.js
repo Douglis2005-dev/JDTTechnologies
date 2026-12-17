@@ -336,7 +336,7 @@ KIT.contador(tl, n, t, hasta, {sufijo:""}) (solo cifras que diga la voz) · KIT.
 KIT.icono(nombre, tam, color) → <svg> (moneda grafica campana documento check alerta candado usuario chat rayo nube engranaje escudo reloj carrito calendario lupa tabla telefono datos correo)
 MÁS KIT (opciones comunes entrada:"sube|zoom|mascara|glitch|giro|cae|desenfoque", estilo:"vidrio|solido|contorno|oro", top):
 KIT.planos(tl, n, t, {texto:"Tu *app*", ic:"telefono"}) líneas de construcción con cotas · KIT.despiece(tl, n, t, [["Datos","datos"],["Lógica","engranaje"],["Tu *app*","telefono"]]) capas isométricas que se separan
-KIT.rejilla(tl, n, t, {dur:2.6}) celdas que se encienden al paso de un cursor · KIT.teclado(tl, n, t, "Pedido listo", {campo:640, top:980}) → {fin} · KIT.bezier(tl, n, t, {etiqueta:"ease-out"}) · KIT.seleccion(tl, n, t, "Control *total*", {top:260})
+KIT.rejilla(tl, n, t, {dur:2.6, figura:"check"}) celdas que se encienden al paso de un cursor y forman una figura · KIT.teclado(tl, n, t, "Pedido listo", {campo:640, top:980}) → {fin} · KIT.bezier(tl, n, t, {etiqueta:"ease-out"}) · KIT.seleccion(tl, n, t, "Control *total*", {top:260})
 KIT.globo(tl, n, t, {pines:5, dur:E[i].duracion}) globo con pines y arcos · KIT.mapa(tl, n, t, {destino:"Tu *cliente*", detalle:"Llega en 8 min"}) ciudad isométrica + ruta + pin → {fin}
 KIT.edificios(tl, n, t, [12,25,41,68], {etiquetas:["Ene","Feb","Mar","Abr"], sufijo:"%"}) · KIT.segmentos(tl, n, t, ["Pedido","En camino","Entregado"], {dur:2}) · KIT.eta(tl, n, t, {quien:"JDT", desde:15, hasta:3})
 KIT.pines(tl, n, t, [["Sede Norte","4,9"],["Sede Sur","5,0"]]) · KIT.descarga(tl, n, t, {etiqueta:"Instalando", listo:"¡Lista!", boton:"Abrir"}) · KIT.entrada(tl, el, t, "glitch") para tus propios elementos
@@ -344,8 +344,8 @@ KIT.rayos(tl, n, t, {tono:"oro"}) · KIT.diana(tl, n, t, {palabra:"TOCA", despue
 KIT.boton(tl, n, t, "DESCÁRGALA") · KIT.mano(tl, elemento, t) → toque · KIT.vortice(tl, n, t, {dur:1.4}) · KIT.eco(tl, n, t, "Construye.") · KIT.pildora(tl, n, t, "a cualquier *escala*") · KIT.bombilla(tl, n, t, {texto:"De la *idea* a la realidad"})
 KIT.tareas(tl, n, t, "Planea mi lanzamiento", "Plan · *Café Aurora*", ["Competencia","Presupuesto"]) · KIT.progreso(tl, n, t, "Manos a la *obra*", ["Tarea 1","Tarea 2"]) · KIT.terminal(tl, n, t, "crea la app web", ["Creando 14 archivos"], {pruebas:32}) · KIT.orbitas(tl, n, t, [["imagina","diseña"],["construye","prueba"]])
 KIT.revelado(tl, n, t, {texto:"JDT *TECHNOLOGICS*", boton:"Cotiza tu app"}) · KIT.heroe(tl, n, t, ["TU","APP","A","MEDIDA"], {etiqueta:"Software sin límites"}) · KIT.hielos(tl, n, t) · KIT.arcos(tl, n, t) · KIT.frase(tl, n, t, "¿Y si pudieras *imaginarlo*?") · KIT.gigante(tl, n, t, "Imagínalo", "nosotros lo *construimos*")
-KIT.menu3d(tl, n, t, [["Pedidos","carrito"],["Reportes","grafica"]], {titulo:"Tu *App*"}) · KIT.chat(tl, n, t, "pregunta", ["respuesta 1","respuesta 2"]) · KIT.postal(tl, n, t, {texto:""}) · KIT.trazo(tl, n, t, {forma:"onda|rayo|estrella|flecha|check"})
-KIT.cintas(tl, n, t, "TOCA") · KIT.radial(tl, n, t, ["vende","cobra","agenda"]) · KIT.galaxia(tl, n, t) · KIT.celular(tl, n, t, {valores:[30,55,80,100], minutos:"8 min"})
+KIT.menu3d(tl, n, t, [["Pedidos","carrito"],["Reportes","grafica"]], {titulo:"Tu *App*"}) · KIT.chat(tl, n, t, "pregunta", ["respuesta 1","respuesta 2"])
+KIT.radial(tl, n, t, ["vende","cobra","agenda"]) · KIT.galaxia(tl, n, t) · KIT.celular(tl, n, t, {valores:[30,55,80,100], minutos:"8 min"})
 TRANSICIONES: KIT.transicion(tl, E[i].inicio, "iris|barrido|persiana|boton") en 2 o 3 cortes por video, distintas cada vez.
 VARIEDAD: cada video combina componentes distintos a los del video anterior y cambia entradas y estilos; nunca dos escenas iguales seguidas.
 CADA escena: un titular + al menos un componente grande del KIT + tus propios toques (elementos con CSS, drawSVG, morphSVG, cámara 3D). Una escena casi vacía o un texto que se sale del cuadro se rechazan.
