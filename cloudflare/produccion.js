@@ -340,6 +340,9 @@ KIT.rejilla(tl, n, t, {dur:2.6}) celdas que se encienden al paso de un cursor ·
 KIT.globo(tl, n, t, {pines:5, dur:E[i].duracion}) globo con pines y arcos · KIT.mapa(tl, n, t, {destino:"Tu *cliente*", detalle:"Llega en 8 min"}) ciudad isométrica + ruta + pin → {fin}
 KIT.edificios(tl, n, t, [12,25,41,68], {etiquetas:["Ene","Feb","Mar","Abr"], sufijo:"%"}) · KIT.segmentos(tl, n, t, ["Pedido","En camino","Entregado"], {dur:2}) · KIT.eta(tl, n, t, {quien:"JDT", desde:15, hasta:3})
 KIT.pines(tl, n, t, [["Sede Norte","4,9"],["Sede Sur","5,0"]]) · KIT.descarga(tl, n, t, {etiqueta:"Instalando", listo:"¡Lista!", boton:"Abrir"}) · KIT.entrada(tl, el, t, "glitch") para tus propios elementos
+KIT.rayos(tl, n, t, {tono:"oro"}) · KIT.diana(tl, n, t, {palabra:"TOCA", despues:"LISTO", ic:"telefono"}) · KIT.tunel(tl, n, t, "A DOMICILIO", {ic:"carrito"}) · KIT.caen(tl, n, t, ["documento","moneda"], {etiqueta:"Pedido"}) · KIT.repartidor(tl, n, t, {texto:"A *DOMICILIO*"})
+KIT.boton(tl, n, t, "DESCÁRGALA") · KIT.mano(tl, elemento, t) → toque · KIT.vortice(tl, n, t, {dur:1.4}) · KIT.eco(tl, n, t, "Construye.") · KIT.pildora(tl, n, t, "a cualquier *escala*") · KIT.bombilla(tl, n, t, {texto:"De la *idea* a la realidad"})
+KIT.tareas(tl, n, t, "Planea mi lanzamiento", "Plan · *Café Aurora*", ["Competencia","Presupuesto"]) · KIT.progreso(tl, n, t, "Manos a la *obra*", ["Tarea 1","Tarea 2"]) · KIT.terminal(tl, n, t, "crea la app web", ["Creando 14 archivos"], {pruebas:32}) · KIT.orbitas(tl, n, t, [["imagina","diseña"],["construye","prueba"]])
 VARIEDAD: cada video combina componentes distintos a los del video anterior y cambia entradas y estilos; nunca dos escenas iguales seguidas.
 CADA escena: un titular + al menos un componente grande del KIT + tus propios toques (elementos con CSS, drawSVG, morphSVG, cámara 3D). Una escena casi vacía o un texto que se sale del cuadro se rechazan.
 EJEMPLO (estructura; tu idea debe ser propia):
