@@ -764,6 +764,24 @@ export async function validado(env, { id, ok, errores = [] }, fs = firestore(env
         return { estado: "descartada", motivo };
     }
     await aprenderDeValidacion(fs, errores).catch(() => {});
+    // La corrección la hacen los modelos y puede tardar varios minutos (Lía reescribe su HTML): no se hace aquí,
+    // porque GitHub espera la respuesta de este aviso solo 3 min y cortaba la conexión (timeout y re-envíos).
+    // Se responde ya y el turno de cada minuto la atiende (repararPendientes), con el tiempo del cron.
+    const progreso = avance(p, { cerrar: { rol: "scripts", estado: "error", detalle: errores.join(" · ").slice(0, 1500) }, agregar: [{ rol: "jefe", paso: "Repartir la corrección al equipo" }] });
+    await fs.set(`Propuestas/${id}`, { estado: "reparando", errores, mismoError: repetidos, progreso, reparandoDesde: null, actualizadaEn: new Date() });
+    await moverEquipo(fs, "jefe", "trabajando", "Repartiendo la corrección…").catch(() => {});
+    return { estado: "reparando" };
+}
+
+/** Turno del cron: corrige UNA propuesta que el validador rechazó (estado «reparando») y la manda a validar otra vez. */
+export async function repararPendientes(env, fs = firestore(env)) {
+    const ahora = new Date();
+    const lista = (await propuestasEn(fs, ["reparando"], 10).catch(() => [])).filter(p => !p.pausada);
+    // Una sola a la vez; si otro turno la tomó hace menos de 12 min, se respeta.
+    const p = lista.find(x => !x.reparandoDesde || minutosDesde(x.reparandoDesde) >= 12);
+    if (!p) return null;
+    const id = p.id, errores = p.errores || [], repetidos = p.mismoError || 0;
+    await fs.set(`Propuestas/${id}`, { reparandoDesde: ahora });
     let reparada;
     try {
         reparada = await reparar(env, fs, p, errores);
@@ -771,13 +789,13 @@ export async function validado(env, { id, ok, errores = [] }, fs = firestore(env
         // Si un agente no logra corregir (respuesta mal armada, cuota…), no se responde 500 a GitHub:
         // la vuelta cuenta como una corrección y se valida otra vez; MAX_REPARACIONES y MAX_MISMO_ERROR cortan el bucle.
         const motivo = String(err?.message || err).slice(0, 600);
-        const progreso = avance(p, { cerrar: { rol: "scripts", estado: "error", detalle: `${errores.join(" · ")} · ${motivo}`.slice(0, 1500) }, agregar: [GITHUB("scripts", "Validar de nuevo con los scripts")] });
+        const progreso = avance(p, { cerrar: { rol: "jefe", estado: "error", detalle: `No se pudo corregir: ${motivo}`.slice(0, 1500) }, agregar: [GITHUB("scripts", "Validar de nuevo con los scripts")] });
         await fs.set(`Propuestas/${id}`, { estado: "validando", errores, errorReparacion: motivo, mismoError: repetidos, progreso, reparaciones: (p.reparaciones || 0) + 1, redespachos: 0, despachadoEn: new Date(), actualizadaEn: new Date() });
         await moverEquipo(fs, "jefe", "esperando", "Una corrección falló; se valida de nuevo").catch(() => {});
         await despachar(env, "oficina-validar", { ...p, id });
         return { estado: "validando", reparaciones: (p.reparaciones || 0) + 1, reparacionFallida: motivo };
     }
-    const progreso = avance(p, { cerrar: { rol: "scripts", estado: "error", detalle: errores.join(" · ") }, agregar: [...pasosReparacion(reparada, errores), GITHUB("scripts", "Validar de nuevo con los scripts")] });
+    const progreso = avance(p, { cerrar: { rol: "jefe", estado: "hecho", detalle: "Corrección repartida" }, agregar: [...pasosReparacion(reparada, errores), GITHUB("scripts", "Validar de nuevo con los scripts")] });
     await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", errores, mismoError: repetidos, progreso, reparaciones: (p.reparaciones || 0) + 1, redespachos: 0, despachadoEn: new Date(), actualizadaEn: new Date() });
     await despachar(env, "oficina-validar", { ...p, ...reparada, id });
     return { estado: "validando", reparaciones: (p.reparaciones || 0) + 1 };
@@ -1162,6 +1180,9 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
             const pos = await revisarPosicion(env, fs).catch(err => ({ error: err.message }));
             if (pos) { resumen.posicion = pos; return resumen; }
         }
+        // Correcciones que pidió el validador de los scripts (estado «reparando»): van antes que una pieza nueva.
+        resumen.reparacion = await aislar("reparación", repararPendientes(env, fs));
+        if (resumen.reparacion && !resumen.reparacion.error) return resumen;
         let prod = {};
         try { prod = (await fs.get("Oficina/produccion")) || {}; } catch (err) { resumen.produccion = { error: err.message }; }
         // Con trabajo en las dos colas (producción y desarrollador) los minutos se reparten: nadie se queda esperando detrás del otro.
@@ -1188,7 +1209,7 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
     let prod = {}, viva = false;
     try {
         // 1) Vigilante: propuestas que no avanzan.
-        const limites = { produciendo: MIN_COLGADA_PRODUCIENDO, validando: MIN_COLGADA_GITHUB, previsualizando: MIN_COLGADA_GITHUB, publicando: MIN_COLGADA_GITHUB };
+        const limites = { produciendo: MIN_COLGADA_PRODUCIENDO, reparando: 30, validando: MIN_COLGADA_GITHUB, previsualizando: MIN_COLGADA_GITHUB, publicando: MIN_COLGADA_GITHUB };
         let ocupadoGH = null;
         const todas = await propuestasEn(fs, Object.keys(limites), 60).catch(() => []);
         for (const [est, min] of Object.entries(limites)) {
@@ -1197,7 +1218,7 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
                 if (p.pausada) continue;
                 const espera = minutosDesde(p.actualizadaEn || p.creadaEn);
                 // GitHub sin respuesta: si no hay nada en cola ni corriendo, el pedido se perdió y se manda otra vez (una vez).
-                if (est !== "produciendo" && espera >= MIN_REDESPACHO && (p.redespachos || 0) < 1 && p.clase !== "cambio") {
+                if (est !== "produciendo" && est !== "reparando" && espera >= MIN_REDESPACHO && (p.redespachos || 0) < 1 && p.clase !== "cambio") {
                     if (ocupadoGH === null) ocupadoGH = await githubOcupado(env);
                     if (ocupadoGH && espera < min) continue;   // GitHub va lento pero está trabajando: se espera
                     if (!ocupadoGH) {
@@ -1213,7 +1234,7 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
                     }
                 }
                 if (espera < min) continue;
-                const motivo = est === "produciendo"
+                const motivo = est === "produciendo" || est === "reparando"
                     ? `El equipo no avanzó en ${min} minutos (probablemente se agotó el tiempo del worker o la cuota de los modelos).`
                     : `GitHub Actions no respondió en ${min} minutos. Revisa la pestaña Actions de jdt-contenido y que OFICINA_SECRETO sea igual en GitHub y Cloudflare.`;
                 const progreso = (Array.isArray(p.progreso) ? p.progreso : []).map(x => x.estado === "trabajando" ? { ...x, estado: "error", fin: ahora.toISOString(), detalle: motivo } : x);

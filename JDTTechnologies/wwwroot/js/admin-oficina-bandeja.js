@@ -12,6 +12,7 @@ import { dibujarRetrato } from "./admin-oficina-escena.js";
 const ESTADOS = {
     produciendo: { txt: "El equipo la está armando", clase: "trabajando" },
     validando: { txt: "Revisando con los scripts", clase: "trabajando" },
+    reparando: { txt: "El equipo corrige lo que marcaron los scripts", clase: "trabajando" },
     previsualizando: { txt: "Generando el video de muestra", clase: "trabajando" },
     pendiente: { txt: "Lista para que la veas y apruebes", clase: "esperando" },
     publicando: { txt: "Subiendo al repositorio", clase: "trabajando" },
@@ -25,7 +26,7 @@ const ESTADOS = {
     error: { txt: "Falló la producción", clase: "error" }
 };
 // Estados en los que el progreso se muestra abierto por defecto.
-const PROGRESO_ABIERTO = new Set(["cambio_en_curso", "cambio_probando", "cambio_aplicando", "cambio_error", "produciendo", "validando", "previsualizando", "publicando", "renderizando", "error", "error_previa", "error_publicar", "descartada"]);
+const PROGRESO_ABIERTO = new Set(["cambio_en_curso", "cambio_probando", "cambio_aplicando", "cambio_error", "produciendo", "reparando", "validando", "previsualizando", "publicando", "renderizando", "error", "error_previa", "error_publicar", "descartada"]);
 const TXT_PASO = { trabajando: "trabajando", hecho: "listo", error: "falló" };
 const TIPOS = { util: "Útil · se guarda", detras: "Detrás de cámaras", venta: "Venta directa" };
 
