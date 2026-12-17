@@ -961,7 +961,7 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
     if (p.clase === "cambio") return muestraLista(fs, p, { ok, resultado, commit, error, ejecucion }, env);
     if (ok) {
         const raw = (rel) => `https://raw.githubusercontent.com/${REPO_CONTENIDO}/oficina-previas/previas/${id}/${rel}`;
-        const voz = resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local";
+        const voz = resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : `voz local${resultado.voz?.voz ? ` (${resultado.voz.voz})` : ""}`;
         const progreso = avance(p, { cerrar: { rol: "render", estado: "hecho", detalle: `Video de ${Math.round(resultado.duracion_s || 0)} s con ${voz}; banner estilo ${resultado.estilo_banner || "por defecto"}` },
             agregar: [{ rol: "dueño", agente: "Tú", paso: "Ver la muestra y aprobar o rechazar", estado: "trabajando" }] });
         await fs.set(`Propuestas/${id}`, {
@@ -969,7 +969,7 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
             previa: {
                 base: resultado.base, commit,
                 video: raw(resultado.video), banner: raw(resultado.banner), guion: raw(resultado.guion),
-                voz: resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local",
+                voz: resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : `voz local${resultado.voz?.voz ? ` (${resultado.voz.voz})` : ""}`,
                 duracion: resultado.duracion_s || null, estiloBanner: resultado.estilo_banner || "",
                 informe: normalizarInforme(resultado.informe, raw)
             },
@@ -1090,7 +1090,7 @@ export async function renderListo(env, { id, ok, resultado, commit, error, ejecu
             estado: "publicada", publicadaEn: new Date(), commit, ejecucion, actualizadaEn: new Date(),
             progreso: avance(p, { cerrar: { rol: "publicar", estado: "hecho", detalle: `En main de jdt-contenido (commit ${String(commit || "").slice(0, 7)})` } }),
             archivos: { video: archivo(resultado.video), banner: archivo(resultado.banner), guion: archivo(resultado.guion) },
-            voz: resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local"
+            voz: resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : `voz local${resultado.voz?.voz ? ` (${resultado.voz.voz})` : ""}`
         });
         await moverEquipo(fs, "jefe", "libre", "¡Publicada en el repositorio!");
         await avisar(env, { titulo: "Reel y banner publicados", cuerpo: p.tema?.titulo || "", etiqueta: `propuesta-${id}` }, fs);

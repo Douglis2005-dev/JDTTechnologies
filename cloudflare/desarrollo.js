@@ -57,7 +57,7 @@ export const ARCHIVOS = {
     "caption.py": "Reglas y validación de los captions de Instagram.",
     "sincronia.py": "Sincronía voz-texto y marcas de terceros prohibidas.",
     "oficina_render.py": "Validación (revisar_propuesta) y render de las propuestas de la oficina; aquí se pide la voz a ElevenLabs.",
-    "voz_local.py": "Voz en off LOCAL de respaldo (motor Piper) cuando no hay ElevenLabs: frecuencia de muestreo, velocidad, pausas y normalización del MP3.",
+    "voz_local.py": "Voz en off LOCAL cuando no hay ElevenLabs: Chatterbox (clona la voz del dueño con recursos/voz/referencia.wav) y Piper de respaldo; frecuencia de muestreo, velocidad, pausas y normalización del MP3.",
     "calidad.py": "Controles de calidad del video final.",
     "mezcla.py": "Mezcla de tipos de contenido (útil / detrás de cámaras / venta).",
     "musica.py": "Música de fondo del Reel."
@@ -1136,7 +1136,7 @@ export async function piezaDeMuestra(fs, c) {
 /** URLs de la muestra en la rama oficina-previas (solo rutas de medios válidas). */
 export function urlsMuestra(id, resultado = {}, commit = "", carpeta = "cambio-" + id) {
     const raw = (rel) => RUTA_MEDIO.test(String(rel || "")) ? `https://raw.githubusercontent.com/${REPO}/oficina-previas/previas/${carpeta}/${rel}` : "";
-    const voz = resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : "voz local";
+    const voz = resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : `voz local${resultado.voz?.voz ? ` (${resultado.voz.voz})` : ""}`;
     return { video: raw(resultado.video), banner: raw(resultado.banner), audio: raw(resultado.audio), voz, duracion: Number(resultado.duracion_s) || null,
         estiloBanner: String(resultado.estilo_banner || "").slice(0, 40), commit: String(commit).slice(0, 40),
         informe: normalizarInforme(resultado.informe, raw) };
