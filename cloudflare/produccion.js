@@ -334,7 +334,14 @@ KIT.buscador(tl, n, t, "¿Pagó el cliente 03?", {resultado:"0 resultados"}) · 
 KIT.anillo(tl, n, t, {lleno:1.9, etiqueta:"Saldos en vivo"}) → {fin} panel con anillo, barras, check y chispas · KIT.carrusel(tl, n, [["Pagos","moneda"],["Reportes","documento"]], t, {paso:.45, top:1080})
 KIT.contador(tl, n, t, hasta, {sufijo:""}) (solo cifras que diga la voz) · KIT.profundidad(tl, n, t) vidrios desenfocados detrás · KIT.sacudir(tl, el, t) · KIT.destello(tl, t) · KIT.chispas(tl, x, y, t)
 KIT.icono(nombre, tam, color) → <svg> (moneda grafica campana documento check alerta candado usuario chat rayo nube engranaje escudo reloj carrito calendario lupa tabla telefono datos correo)
-CADA escena: un titular + al menos un componente grande (telefono, anillo, buscador, notas, carrusel o contador) + tus propios toques (elementos con CSS, drawSVG, morphSVG, cámara 3D). Una escena casi vacía o un texto que se sale del cuadro se rechazan.
+MÁS KIT (opciones comunes entrada:"sube|zoom|mascara|glitch|giro|cae|desenfoque", estilo:"vidrio|solido|contorno|oro", top):
+KIT.planos(tl, n, t, {texto:"Tu *app*", ic:"telefono"}) líneas de construcción con cotas · KIT.despiece(tl, n, t, [["Datos","datos"],["Lógica","engranaje"],["Tu *app*","telefono"]]) capas isométricas que se separan
+KIT.rejilla(tl, n, t, {dur:2.6}) celdas que se encienden al paso de un cursor · KIT.teclado(tl, n, t, "Pedido listo", {campo:640, top:980}) → {fin} · KIT.bezier(tl, n, t, {etiqueta:"ease-out"}) · KIT.seleccion(tl, n, t, "Control *total*", {top:260})
+KIT.globo(tl, n, t, {pines:5, dur:E[i].duracion}) globo con pines y arcos · KIT.mapa(tl, n, t, {destino:"Tu *cliente*", detalle:"Llega en 8 min"}) ciudad isométrica + ruta + pin → {fin}
+KIT.edificios(tl, n, t, [12,25,41,68], {etiquetas:["Ene","Feb","Mar","Abr"], sufijo:"%"}) · KIT.segmentos(tl, n, t, ["Pedido","En camino","Entregado"], {dur:2}) · KIT.eta(tl, n, t, {quien:"JDT", desde:15, hasta:3})
+KIT.pines(tl, n, t, [["Sede Norte","4,9"],["Sede Sur","5,0"]]) · KIT.descarga(tl, n, t, {etiqueta:"Instalando", listo:"¡Lista!", boton:"Abrir"}) · KIT.entrada(tl, el, t, "glitch") para tus propios elementos
+VARIEDAD: cada video combina componentes distintos a los del video anterior y cambia entradas y estilos; nunca dos escenas iguales seguidas.
+CADA escena: un titular + al menos un componente grande del KIT + tus propios toques (elementos con CSS, drawSVG, morphSVG, cámara 3D). Una escena casi vacía o un texto que se sale del cuadro se rechazan.
 EJEMPLO (estructura; tu idea debe ser propia):
 <div id="root" data-composition-id="main"><div data-escena="1" id="e1"></div><div data-escena="2" id="e2"></div></div>
 <script>const tl=gsap.timeline({paused:true});const E=JDT.escenas;KIT.fondo(tl);
