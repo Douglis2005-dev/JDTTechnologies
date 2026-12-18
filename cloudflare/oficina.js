@@ -197,6 +197,12 @@ async function chat(body, env) {
         if (!cfg) { intentos.push({ modelo: id, error: "proveedor desconocido" }); continue; }
         if (!env[cfg.clave]) { intentos.push({ modelo: id, error: "sin clave configurada" }); continue; }
         if (limiteDia > 0 && (await usoDe(env, id, fsCuotas)) >= limiteDia) { intentos.push({ modelo: id, error: "límite diario alcanzado", cuota: true }); continue; }
+        // Pedido que no se puede recortar (el código que edita Juan) y que ya sabemos que no cabe en este modelo: se salta sin gastar intento.
+        if (body.noRecortar === true) {
+            const topeAntes = topeTokens(cuotas, id);
+            const pesa = (sistema.length + mensajes.reduce((n, m) => n + m.content.length, 0)) / 3.2;
+            if (topeAntes && pesa > topeAntes) { intentos.push({ modelo: id, error: `no cabe: el pedido pesa ~${Math.round(pesa)} tokens y este modelo acepta ${topeAntes} (lo salté)` }); continue; }
+        }
         if (!otraLlamada()) { intentos.push({ modelo: id, error: `no se probó: ya van ${maxLlamadas} intentos en este turno` }); break; }
         try {
             let texto;

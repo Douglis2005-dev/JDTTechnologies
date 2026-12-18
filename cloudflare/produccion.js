@@ -91,9 +91,28 @@ export const MOTOR_ANIMADOR = "hyperframes";
 export const motorAnimador = (config) => (config?.motor_animador === "python" ? "python" : MOTOR_ANIMADOR);
 /** El HTML viaja dentro del client_payload de GitHub (tope ~60 000 caracteres en total). */
 export const MAX_HTML = 32000;
+/** Quita del HTML las escenas marcadas con data-escena mayor que las que se animan (casi siempre es el cierre, que pone el sistema).
+ *  Antes eso rechazaba toda la corrección y gastaba una vuelta de las 4 permitidas. Lo que quede suelto en el script se desactiva. */
+export function quitarEscenasDeMas(html, animables) {
+    let salida = String(html);
+    const abre = /<([a-zA-Z][\w-]*)\b[^>]*\bdata-escena\s*=\s*["'](\d+)["'][^>]*>/g;
+    const extras = [...salida.matchAll(abre)].filter(m => +m[2] > animables && !m[0].endsWith("/>")).reverse();
+    for (const m of extras) {
+        const nombre = m[1], ini = m.index;
+        const tag = new RegExp(`<(/?)${nombre}\\b[^>]*>`, "gi");
+        tag.lastIndex = ini + m[0].length;
+        let nivel = 1, fin = -1, t;
+        while ((t = tag.exec(salida))) {
+            nivel += t[1] ? -1 : (t[0].endsWith("/>") ? 0 : 1);
+            if (nivel === 0) { fin = t.index + t[0].length; break; }
+        }
+        if (fin > 0) salida = salida.slice(0, ini) + salida.slice(fin);
+    }
+    return salida.replace(/data-escena(\s*=\s*["'](\d+)["'])/g, (x, resto, n) => (+n > animables ? `data-escena-extra${resto}` : x));
+}
 /** Lee la respuesta del animador en HyperFrames: {"hyperframes": "<!doctype html>..."} con un data-escena por escena (menos el cierre). */
 export function normalizarHyperframes(r, guion) {
-    const html = String(r?.hyperframes ?? r?.html ?? "").trim();
+    let html = String(r?.hyperframes ?? r?.html ?? "").trim();
     const originales = Array.isArray(guion?.escenas) ? guion.escenas : [];
     const animables = originales.filter(e => e?.tipo !== "cierre").length;
     if (!html) return { error: 'el animador no devolvió {"hyperframes": "<!doctype html>..."}' };
@@ -101,12 +120,23 @@ export function normalizarHyperframes(r, guion) {
     if (html.length > MAX_HTML) return { error: `el HTML mide ${html.length} caracteres; el máximo es ${MAX_HTML}. Compáctalo (menos comentarios, CSS y JS repetidos)` };
     if (!/data-composition-id\s*=\s*["']main["']/.test(html)) return { error: 'falta el raíz <div id="root" data-composition-id="main">' };
     if (!/__timelines\s*\[\s*["']main["']\s*\]\s*=/.test(html)) return { error: 'falta registrar la línea de tiempo: window.__timelines["main"] = tl' };
+    html = quitarEscenasDeMas(html, animables);
     const marcas = [...html.matchAll(/data-escena\s*=\s*["'](\d+)["']/g)].map(m => +m[1]);
     for (let i = 1; i <= animables; i++) if (!marcas.includes(i)) return { error: `falta data-escena="${i}" (hay ${animables} escenas para animar, sin contar el cierre)` };
     const sobran = marcas.filter(n => n < 1 || n > animables);
     if (sobran.length) return { error: `sobran escenas (data-escena ${sobran.join(", ")}): el cierre lo pone el sistema` };
     const escenas = originales.map(o => (o?.tipo === "cierre" ? o : { ...o, tipo: "hyperframes" }));
     return { escenas, html };
+}
+/** Algunos modelos pegan el resto del JSON dentro del título (`...negocio","url":"https://...","servicio":"..."}`): se separa. */
+export function limpiarTema(tema) {
+    if (!tema || typeof tema !== "object") return tema;
+    const titulo = String(tema.titulo ?? "");
+    const corte = titulo.match(/\\?"\s*,\s*\\?"(?:url|servicio|angulo|titulo)\\?"\s*:/);
+    if (!corte) return tema;
+    const resto = titulo.slice(corte.index);
+    const campo = (k) => (resto.match(new RegExp(`\\\\?"${k}\\\\?"\\s*:\\s*\\\\?"(.*?)\\\\?"\\s*(?:,|\\}|$)`)) || [])[1];
+    return { ...tema, titulo: titulo.slice(0, corte.index).replace(/^["\\\s]+|["\\\s]+$/g, ""), url: tema.url || campo("url") || tema.url, servicio: tema.servicio || campo("servicio") || tema.servicio };
 }
 /** Lee la respuesta del animador con el motor que toque. */
 export const leerAnimacion = (r, guion, motor) => (motor === "hyperframes" ? normalizarHyperframes(r, guion) : normalizarAnimacion(r, guion));
@@ -383,7 +413,7 @@ ${t.ctx.temas.map(x => `- ${x.titulo} · servicio: ${x.servicio} · ${x.url}`).j
 Temas en cola (no repetir): ${ctx.enCola.join(" | ") || "ninguno"}${aprende(t, "investigador")}
 
 Devuelve {"candidatos":[{"titulo":"...","url":"jdt:slug o https://...","servicio":"servicio de JDT que lo resuelve","angulo":"por qué le duele a un dueño de negocio"}]}`);
-        t.candidatos = (r.candidatos || r || []).slice?.(0, 5) || [];
+        t.candidatos = ((r.candidatos || r || []).slice?.(0, 5) || []).map(limpiarTema);
         const lista = t.candidatos.map(c => c.titulo).filter(Boolean);
         h.termina("investigador", lista.length ? "Propuso: " + lista.join(" · ") : "Entregó candidatos", "Listo: temas");
         return h.siguiente("investigar");
@@ -397,6 +427,7 @@ Temas propios para el BANNER (debe ser un tema DISTINTO al del Reel): ${t.ctx.te
 Lecciones del dueño (cúmplelas): ${t.ctx.lecciones || "ninguna aún"}${notasTxt(t)}${aprende(t, "jefe")}
 
 Devuelve {"tema":{"titulo":"...","url":"...","servicio":"..."},"slug":"3-5 palabras en minúsculas con guiones","banner_tema":{"titulo":"...","url":"jdt:..."},"brief_guion":"instrucciones concretas para la guionista: ángulo, gancho de los primeros 2 segundos, formato narrativo, metáfora visual","brief_banner":"instrucciones para el diseñador"}`);
+        plan.tema = limpiarTema(plan.tema); plan.banner_tema = limpiarTema(plan.banner_tema);
         t.plan = plan;
         Object.assign(h.extra, { tema: plan.tema || {}, tipo, banner_tema: plan.banner_tema || {} });   // la bandeja ya muestra el título
         h.termina("jefe", `Tema: ${plan.tema?.titulo || "?"} · tipo ${tipo} · banner: ${plan.banner_tema?.titulo || "?"}. Brief: ${plan.brief_guion || ""}`, `Tema: ${recortar(plan.tema?.titulo, 30)}`);
