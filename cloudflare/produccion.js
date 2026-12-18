@@ -346,6 +346,9 @@ KIT.tareas(tl, n, t, "Planea mi lanzamiento", "Plan · *Café Aurora*", ["Compet
 KIT.revelado(tl, n, t, {texto:"JDT *TECHNOLOGICS*", boton:"Cotiza tu app"}) · KIT.heroe(tl, n, t, ["TU","APP","A","MEDIDA"], {etiqueta:"Software sin límites"}) · KIT.hielos(tl, n, t) · KIT.arcos(tl, n, t) · KIT.frase(tl, n, t, "¿Y si pudieras *imaginarlo*?") · KIT.gigante(tl, n, t, "Imagínalo", "nosotros lo *construimos*")
 KIT.menu3d(tl, n, t, [["Pedidos","carrito"],["Reportes","grafica"]], {titulo:"Tu *App*"}) · KIT.chat(tl, n, t, "pregunta", ["respuesta 1","respuesta 2"])
 KIT.radial(tl, n, t, ["vende","cobra","agenda"]) · KIT.galaxia(tl, n, t) · KIT.celular(tl, n, t, {valores:[30,55,80,100], minutos:"8 min"})
+ESCENAS CLARAS (isométrico crema): KIT.claro(tl, n, t) primero · KIT.subtitulo(tl, n, t, "tus *oportunidades* comerciales.", {resalte:"seleccion|oro"}) · KIT.etiqueta(tl, n, t, "CRM", {tono:"azul|oro|marino"}) · KIT.cubo(tl, n, t, "CRM", {x, y, tono, entrada:"cuelga|cae|sube|gira"})
+KIT.kanban(tl, n, t, {cubo:"CRM"}) · KIT.confirmado(tl, n, t, {nombre:"Ana Paredes", texto:"Venta confirmada"}) · KIT.flujo(tl, n, t, [["Formulario","documento"],["IA","engranaje"],["WhatsApp","chat"]], {cubo:"n8n"}) · KIT.documentos(tl, n, t, {cubo:"ERP"}) · KIT.pantallas(tl, n, t, {app:"Tu app", web:"tuempresa.com"})
+Usa 1 a 3 escenas claras por video mezcladas con las oscuras, no todas.
 TRANSICIONES: KIT.transicion(tl, E[i].inicio, "iris|barrido|persiana|boton") en 2 o 3 cortes por video, distintas cada vez.
 VARIEDAD: cada video combina componentes distintos a los del video anterior y cambia entradas y estilos; nunca dos escenas iguales seguidas.
 CADA escena: un titular + al menos un componente grande del KIT + tus propios toques (elementos con CSS, drawSVG, morphSVG, cámara 3D). Una escena casi vacía o un texto que se sale del cuadro se rechazan.
