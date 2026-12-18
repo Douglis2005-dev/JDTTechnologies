@@ -352,6 +352,7 @@ Usa 1 a 3 escenas claras por video mezcladas con las oscuras, no todas.
 TRANSICIONES: KIT.transicion(tl, E[i].inicio, "iris|barrido|persiana|boton") en 2 o 3 cortes por video, distintas cada vez.
 VARIEDAD: en cada pedido te llega la lista de componentes OBLIGATORIOS y PROHIBIDOS de ese video (se revisa con un script); cambia entradas y estilos; nunca dos escenas iguales seguidas.
 CADA escena: un titular + al menos un componente grande del KIT + tus propios toques (elementos con CSS, drawSVG, morphSVG, cámara 3D). Una escena casi vacía o un texto que se sale del cuadro se rechazan.
+LEGIBLE: cada texto y componente con su propia zona (top distinto), nada encima de otro; con KIT.claro nada de texto blanco (tus textos en #0A0E27). Texto tapado o con poco contraste se rechaza.
 EJEMPLO SOLO DE ESTRUCTURA (los componentes salen de tu lista de obligatorios, no de aquí):
 <div id="root" data-composition-id="main"><div data-escena="1" id="e1"></div><div data-escena="2" id="e2"></div></div>
 <script>const tl=gsap.timeline({paused:true});const E=JDT.escenas;KIT.fondo(tl);
