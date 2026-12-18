@@ -30,7 +30,7 @@ import { iniciarGrupos } from "./admin-oficina-grupos.js";
 import { iniciarAvisos } from "./admin-oficina-avisos.js";
 import { iniciarRepos } from "./admin-oficina-repos.js";
 import { iniciarPosicion } from "./admin-oficina-posicion.js";
-import { iniciarModelos } from "./admin-oficina-modelos.js";
+import { iniciarModelos, lineaModelo, leerLinea, laborDe, LABORES, NOMBRE_LABOR } from "./admin-oficina-modelos.js";
 import { REGLAS_OFICINA, REGLAS_DESARROLLADOR, HORARIO_BASE, AREAS_BASE } from "./admin-oficina-textos.js";
 
 const COL_AGENTES = "Agentes";
@@ -767,6 +767,12 @@ function abrirEditor(ctx, id) {
     $("ofaRol").value = a.rol || "";
     $("ofaPrompt").value = a.prompt || "";
     $("ofaCuando").value = a.cuando || "";
+    const selLabor = $("ofaLabor");
+    selLabor.innerHTML = "";
+    const deducida = laborDe({ ...a, labor: null });
+    const auto = document.createElement("option"); auto.value = ""; auto.textContent = "Automática (" + NOMBRE_LABOR[deducida] + ")"; selLabor.appendChild(auto);
+    Object.keys(LABORES).forEach(k => { const o = document.createElement("option"); o.value = k; o.textContent = NOMBRE_LABOR[k]; selLabor.appendChild(o); });
+    selLabor.value = a.labor && LABORES[a.labor] ? a.labor : "";
     const selArea = $("ofaArea");
     selArea.innerHTML = "";
     areas(ctx).forEach(ar => { const o = document.createElement("option"); o.value = ar.id; o.textContent = ar.nombre; selArea.appendChild(o); });
@@ -811,6 +817,7 @@ async function guardarEditor(ctx) {
         await guardarAgente(ctx, id, {
             nombre, rol: $("ofaRol").value.trim() || "Agente", prompt: $("ofaPrompt").value.trim(),
             cuando: $("ofaCuando").value.trim(),
+            labor: $("ofaLabor").value || null,
             area: $("ofaArea").value || areas(ctx)[0].id,
             puedeAsignar: [...$("ofaAsignables").querySelectorAll("input:checked")].map(i => i.value),
             ...leerVestuario(ctx), esJefe, modelos,
@@ -1172,7 +1179,7 @@ async function guardarReglas(ctx, deFabrica = false) {
 function abrirConfig(ctx) {
     const $ = ctx.$;
     $("ofcEndpoint").value = ctx.config.endpoint || "";
-    $("ofcModelos").value = ctx.config.modelos.map(m => `${m.id} | ${m.nombre} | ${m.limiteDia || 0}`).join("\n");
+    $("ofcModelos").value = ctx.config.modelos.map(lineaModelo).join("\n");
     ctx.modelosUI?.pintarAhorro(ctx.config.ahorro);
     ctx.setMsg($("ofcMsg"), "");
     $("oficinaConfigDialog").showModal();
@@ -1184,7 +1191,7 @@ async function guardarConfigUI(ctx) {
     if (endpoint && !/^(https:\/\/|\/)/.test(endpoint)) { ctx.setMsg($("ofcMsg"), "Usa una ruta del sitio (/api/oficina) o una URL https://", "error"); return; }
     const modelos = $("ofcModelos").value.split("\n").map(l => l.split("|").map(x => x.trim()))
         .filter(p => p[0] && p[0].includes(":"))
-        .map(([id, nombre, lim]) => ({ id, nombre: nombre || id, limiteDia: Math.max(0, parseInt(lim, 10) || 0) }));
+        .map(leerLinea);
     if (!modelos.length) { ctx.setMsg($("ofcMsg"), "Agrega al menos un modelo con el formato proveedor:modelo | nombre | límite diario.", "error"); return; }
     try {
         await guardarConfig(ctx, { ...ctx.config, endpoint: endpoint || ENDPOINT_BASE, modelos, ahorro: ctx.modelosUI?.leerAhorro() || ctx.config.ahorro });
@@ -1196,7 +1203,7 @@ async function guardarConfigUI(ctx) {
 /** Pone el catálogo recomendado y la cadena recomendada en los agentes del equipo base. */
 async function aplicarRecomendados(ctx) {
     const $ = ctx.$;
-    $("ofcModelos").value = MODELOS_BASE.map(m => `${m.id} | ${m.nombre} | ${m.limiteDia}`).join("\n");
+    $("ofcModelos").value = MODELOS_BASE.map(lineaModelo).join("\n");
     try {
         await guardarConfig(ctx, { ...ctx.config, endpoint: $("ofcEndpoint").value.trim() || ENDPOINT_BASE, modelos: MODELOS_BASE });
         const cambiados = [];

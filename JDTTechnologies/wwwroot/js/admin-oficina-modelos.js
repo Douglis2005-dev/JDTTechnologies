@@ -18,8 +18,8 @@ export const GRATIS_OTROS = [
     { id: "cloudflare:@cf/google/gemma-3-12b-it", nombre: "Gemma 3 12B (Cloudflare)", limiteDia: 80, clave: "AI" },
     { id: "groq:llama-3.3-70b-versatile", nombre: "Llama 3.3 70B (Groq)", limiteDia: 200, clave: "GROQ_API_KEY" },
     { id: "groq:qwen/qwen3-32b", nombre: "Qwen3 32B (Groq)", limiteDia: 200, clave: "GROQ_API_KEY" },
-    { id: "groq:meta-llama/llama-4-scout-17b-16e-instruct", nombre: "Llama 4 Scout (Groq)", limiteDia: 200, clave: "GROQ_API_KEY" },
-    { id: "gemini:gemini-3.5-flash-lite", nombre: "Gemini 3.5 Flash-Lite", limiteDia: 300, clave: "GEMINI_API_KEY" }
+    { id: "groq:meta-llama/llama-4-scout-17b-16e-instruct", nombre: "Llama 4 Scout (Groq)", limiteDia: 200, contexto: 131072, clave: "GROQ_API_KEY" },
+    { id: "gemini:gemini-3.5-flash-lite", nombre: "Gemini 3.5 Flash-Lite", limiteDia: 300, contexto: 1048576, clave: "GEMINI_API_KEY" }
 ];
 const CLAVE_DE = { openrouter: "OPENROUTER_API_KEY", groq: "GROQ_API_KEY", gemini: "GEMINI_API_KEY", cloudflare: "AI", openai: "OPENAI_API_KEY", anthropic: "ANTHROPIC_API_KEY" };
 
@@ -43,7 +43,7 @@ export function etiquetasDe(id, contexto = 0) {
 }
 export const NOMBRE_ETIQUETA = { razona: "razona", rapido: "rápido", largo: "contexto largo", espanol: "español", codigo: "código" };
 
-/** Lo que más necesita cada agente (peso por etiqueta). Los agentes nuevos usan la labor «general». */
+/** Lo que más necesita cada labor (peso por etiqueta). */
 export const LABORES = {
     jefe: { razona: 3, espanol: 2, rapido: 1 },
     investigador: { largo: 3, razona: 2, espanol: 1 },
@@ -51,25 +51,67 @@ export const LABORES = {
     disenador: { rapido: 3, espanol: 1 },
     prospector: { rapido: 3, espanol: 2 },
     revisor: { razona: 3, espanol: 1 },
+    qa: { razona: 3, codigo: 2, largo: 1 },
     seo: { razona: 2, espanol: 2, largo: 1 },
     posicionamiento: { rapido: 2, espanol: 1 },
     animador: { codigo: 3, razona: 3, largo: 1 },
     desarrollador: { codigo: 3, razona: 3, largo: 1 },
     general: { espanol: 2, razona: 1, rapido: 1 }
 };
+export const NOMBRE_LABOR = {
+    jefe: "Jefe / coordinación", investigador: "Investigación", guionista: "Guion y textos", disenador: "Diseño",
+    prospector: "Prospección", revisor: "Revisión de calidad", qa: "QA / pruebas de código", seo: "SEO",
+    posicionamiento: "Posicionamiento", animador: "Animación en código", desarrollador: "Desarrollo de software", general: "General"
+};
+
+/** Pistas en el rol (y, si no basta, en las instrucciones) para deducir la labor. Va de lo más específico a lo más general. */
+const PISTAS_LABOR = [
+    ["qa", /\bqa\b|calidad de(l)? (c[oó]digo|software)|pruebas|tester|testing/i],
+    ["desarrollador", /desarroll|programad|developer|ingenier[oa] de software|\bc[oó]digo\b/i],
+    ["animador", /anim|motion|gsap|remotion|hyperframes/i],
+    ["posicionamiento", /posicionamiento|search console|ranking/i],
+    ["seo", /\bseo\b/i],
+    ["revisor", /revis|calific|auditor/i],
+    ["jefe", /jef[ea]|l[ií]der|coordinad|project manager|gerente/i],
+    ["investigador", /investig|tendenc|research|analista/i],
+    ["guionista", /guion|redact|copy|escrit|textos/i],
+    ["disenador", /dise[nñ]|banner|gr[aá]fic|ilustr/i],
+    ["prospector", /prospec|ventas|comercial|clientes/i]
+];
+
+/**
+ * Labor de un agente: la que elegiste en su ficha; si no hay, la de su id (agentes de fábrica);
+ * si tampoco, se deduce de su rol y, como último recurso, de sus instrucciones.
+ */
+export function laborDe(a) {
+    if (a?.labor && LABORES[a.labor]) return a.labor;
+    if (a?.esJefe) return "jefe";
+    if (a?.id && LABORES[a.id]) return a.id;
+    for (const texto of [a?.rol, a?.prompt]) {
+        if (!texto) continue;
+        for (const [labor, rx] of PISTAS_LABOR) if (rx.test(texto)) return labor;
+    }
+    return "general";
+}
+
 export const puntuar = (m, labor) => etiquetasDe(m.id, m.contexto).reduce((n, t) => n + (labor[t] || 0), 0);
 
 /**
- * Cadena sugerida para un agente: los mejores gratuitos del catálogo para su labor, de proveedores distintos
- * (si uno se queda sin cuota, el siguiente no cae por lo mismo). Con pocos gratuitos completa con los que haya.
+ * Cadena sugerida para un agente: los gratuitos del catálogo que mejor encajan con su labor, en orden de puntaje.
+ * Entre modelos con el mismo puntaje se prefiere un proveedor que aún no esté en la cadena (si uno se queda sin cuota,
+ * el siguiente no cae por lo mismo) y luego el de mayor límite diario. Si se sabe qué proveedores tienen clave,
+ * los que no la tienen se saltan.
  */
-export function cadenaPorLabor(catalogo, agenteId, largo = 3) {
-    const labor = LABORES[agenteId] || LABORES.general;
-    const orden = (catalogo || []).filter(m => m?.id && esGratis(m.id)).map(m => ({ m, p: puntuar(m, labor) }))
-        .sort((a, b) => b.p - a.p || (b.m.limiteDia || 0) - (a.m.limiteDia || 0));
+export function cadenaPorLabor(catalogo, agente, largo = 3, conClave = null) {
+    const labor = LABORES[laborDe(typeof agente === "string" ? { id: agente } : agente)];
+    const sirve = (m) => m?.id && esGratis(m.id) && (!conClave?.length || conClave.includes(m.id.split(":")[0]));
+    const quedan = (catalogo || []).filter(sirve).map(m => ({ m, p: puntuar(m, labor), prov: m.id.split(":")[0] }));
     const out = [], usados = new Set();
-    for (const { m } of orden) { const prov = m.id.split(":")[0]; if (!usados.has(prov)) { out.push(m.id); usados.add(prov); } if (out.length >= largo) break; }
-    for (const { m } of orden) { if (out.length >= largo) break; if (!out.includes(m.id)) out.push(m.id); }
+    while (out.length < largo && quedan.length) {
+        quedan.sort((a, b) => b.p - a.p || (usados.has(a.prov) - usados.has(b.prov)) || (b.m.limiteDia || 0) - (a.m.limiteDia || 0));
+        const { m, prov } = quedan.shift();
+        out.push(m.id); usados.add(prov);
+    }
     return out;
 }
 
@@ -84,6 +126,13 @@ export function leerAhorro(f) {
     return { activo: !!f.activo, bajaDesde: entero(f.baja, 10, 100, AHORRO_BASE.bajaDesde), normalDesde: entero(f.normal, 10, 100, AHORRO_BASE.normalDesde), presupuesto };
 }
 
+/* ---------- Líneas del catálogo: proveedor:modelo | nombre | límite diario | contexto en miles (opcional) ---------- */
+export const lineaModelo = (m) => `${m.id} | ${m.nombre} | ${m.limiteDia || 0}` + (m.contexto ? ` | ${Math.round(m.contexto / 1000)}k` : "");
+export function leerLinea([id, nombre, lim, ctxK]) {
+    const k = parseInt(String(ctxK || "").replace(/[^0-9]/g, ""), 10);
+    return { id, nombre: nombre || id, limiteDia: Math.max(0, parseInt(lim, 10) || 0), ...(k > 0 ? { contexto: k * 1000 } : {}) };
+}
+
 /* ---------- Pantalla ---------- */
 const crear = (tag, clase, texto) => { const e = document.createElement(tag); if (clase) e.className = clase; if (texto != null) e.textContent = texto; return e; };
 
@@ -95,7 +144,7 @@ export function iniciarModelos(ctx, { guardarAgente, proveedoresConClave }) {
     const yaEsta = (id) => lineas().some(p => p[0] === id);
     const agregar = (m) => {
         if (yaEsta(m.id)) return false;
-        const t = $("ofcModelos"); t.value = (t.value.trim() ? t.value.trim() + "\n" : "") + `${m.id} | ${m.nombre} | ${m.limiteDia}`;
+        const t = $("ofcModelos"); t.value = (t.value.trim() ? t.value.trim() + "\n" : "") + lineaModelo(m);
         return true;
     };
     const aviso = (t, tipo) => ctx.setMsg(msg, t, tipo);
@@ -148,16 +197,17 @@ export function iniciarModelos(ctx, { guardarAgente, proveedoresConClave }) {
         aviso("");
     });
 
-    $("ofcCadenas").addEventListener("click", () => {
-        const catalogo = lineas().map(([id, nombre, lim]) => ({ id, nombre: nombre || id, limiteDia: parseInt(lim, 10) || 0 }));
+    $("ofcCadenas").addEventListener("click", async () => {
+        const catalogo = lineas().map(leerLinea);
         const nombre = (id) => catalogo.find(m => m.id === id)?.nombre || id;
-        const propuestas = ctx.agentes.map(a => ({ a, cadena: cadenaPorLabor(catalogo, a.id) })).filter(x => x.cadena.length);
+        const provClave = await claves();
+        const propuestas = ctx.agentes.map(a => ({ a, labor: laborDe(a), cadena: cadenaPorLabor(catalogo, a, 3, provClave) })).filter(x => x.cadena.length);
         lista.replaceChildren();
-        if (!propuestas.length) { aviso("Agrega primero algunos modelos gratuitos al catálogo.", "error"); return; }
-        lista.appendChild(crear("li", "of-mod-titulo", "Cadena sugerida por labor: gratuitos, de proveedores distintos, el que mejor encaja primero."));
-        for (const { a, cadena } of propuestas) {
+        if (!propuestas.length) { aviso(provClave.length ? "No hay modelos gratuitos con clave configurada en el catálogo." : "Agrega primero algunos modelos gratuitos al catálogo.", "error"); return; }
+        lista.appendChild(crear("li", "of-mod-titulo", "Cadena sugerida por labor: gratuitos con clave, el que mejor encaja primero. La labor sale de la ficha del agente o de su rol."));
+        for (const { a, labor, cadena } of propuestas) {
             const li = crear("li", "of-mod-fila"), info = crear("div", "of-mod-info");
-            info.append(crear("strong", "", `${a.nombre} · ${a.rol || ""}`), crear("small", "", cadena.map(nombre).join("  →  ")));
+            info.append(crear("strong", "", `${a.nombre} · ${a.rol || ""}`), crear("small", "of-mod-tags", "Labor: " + NOMBRE_LABOR[labor] + (a.labor ? "" : " (deducida)")), crear("small", "", cadena.map(nombre).join("  →  ")));
             li.appendChild(info); lista.appendChild(li);
         }
         const ap = crear("li", "of-mod-aplicar"), b = crear("button", "adm-btn adm-btn-primary", "Aplicar estas cadenas a los agentes");
@@ -168,7 +218,7 @@ export function iniciarModelos(ctx, { guardarAgente, proveedoresConClave }) {
             catch (err) { b.disabled = false; aviso("No se pudo aplicar: " + (err.code || err.message), "error"); }
         });
         ap.appendChild(b); lista.appendChild(ap);
-        aviso("Esto solo cambia el orden de modelos de cada agente; el catálogo no se toca.");
+        aviso("Esto solo cambia el orden de modelos de cada agente; el catálogo no se toca. Si una labor quedó mal deducida, cámbiala en la ficha del agente.");
     });
 
     return {

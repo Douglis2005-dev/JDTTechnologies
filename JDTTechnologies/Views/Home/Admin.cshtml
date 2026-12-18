@@ -179,6 +179,7 @@
                     <label class="adm-field"><span>Rol</span><input type="text" id="ofaRol" maxlength="60" placeholder="Guionista, investigador…"></label>
                     <label class="adm-field"><span>Área</span><select id="ofaArea"></select><small class="adm-hint">Las áreas se crean en «Áreas». El líder contesta en el grupo del área.</small></label>
                     <label class="adm-field adm-field-full"><span>Instrucciones (prompt del sistema)</span><textarea id="ofaPrompt" rows="4" maxlength="4000"></textarea></label>
+                    <label class="adm-field"><span>Labor (para sugerir modelos)</span><select id="ofaLabor"></select><small class="adm-hint">En «Automática» se deduce del rol. «Sugerir modelos por agente» elige según esto.</small></label>
                     <label class="adm-field adm-field-full"><span>Cuándo asignarle trabajo</span><input type="text" id="ofaCuando" maxlength="300" placeholder="Lo que el jefe lee al repartir: «errores de los scripts y cambios de código»"><small class="adm-hint">El jefe lo usa para decidir a quién le toca cada parte de una tarea de equipo.</small></label>
                     <fieldset class="adm-field adm-field-full of-asignables"><legend>Puede asignar trabajo a</legend><div id="ofaAsignables"></div><small class="adm-hint">Si es el jefe, solo reparte las tareas de equipo entre los que marques. Sin marcar ninguno, puede usar a todos.</small></fieldset>
                     <!-- Apariencia: se dibuja en vivo con el mismo pixel art de la oficina -->
@@ -412,7 +413,7 @@
                     <small class="adm-hint">Déjalo en /api/oficina: lo atiende el mismo worker de la página. Las claves de los modelos viven como secretos en Cloudflare, nunca aquí.</small>
                 </label>
                 <label class="adm-field adm-field-full">
-                    <span>Catálogo: una línea por modelo · proveedor:modelo | nombre | límite diario (0 = sin límite)</span>
+                    <span>Catálogo: una línea por modelo · proveedor:modelo | nombre | límite diario (0 = sin límite) | contexto (opcional, p. ej. 128k)</span>
                     <textarea id="ofcModelos" rows="7" spellcheck="false"></textarea>
                     <small class="adm-hint">Proveedores: openrouter, gemini, groq, cloudflare (Workers AI, gratis y sin clave), anthropic, openai.</small>
                 </label>
