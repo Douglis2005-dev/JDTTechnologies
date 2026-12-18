@@ -2,7 +2,8 @@
  * reglas estructurales (tipos de escena, fondos, cámara, apertura, secuencia). Todo lo numérico se ajusta
  * desde la página (Oficina/config.produccion.variedad). Funciones puras: el worker las usa y se prueban sin red. */
 
-export const VARIEDAD_BASE = { activa: true, evitarUltimos: 8, maxPorTipo: 2, minTipos: 4, minLooks: 2, minCamaras: 2 };
+export const VARIEDAD_BASE = { activa: true, evitarUltimos: 8, maxPorTipo: 2, minTipos: 4, minLooks: 2, minCamaras: 2,
+    obligatorios: 5, minObligatorios: 3, evitarComponentes: 3, claroCada: 3 };
 
 export const CONCEPTOS = [
     { id: "interfaz-en-uso", nombre: "Interfaz en uso", prefab: ["telefono", "web", "panel"], tipos: ["notificaciones", "terminal", "libre"],
@@ -35,7 +36,11 @@ export function reglaVariedad(config) {
         maxPorTipo: num(c.maxPorTipo, VARIEDAD_BASE.maxPorTipo, 1, 4),
         minTipos: num(c.minTipos, VARIEDAD_BASE.minTipos, 2, 6),
         minLooks: num(c.minLooks, VARIEDAD_BASE.minLooks, 1, 3),
-        minCamaras: num(c.minCamaras, VARIEDAD_BASE.minCamaras, 0, 4)
+        minCamaras: num(c.minCamaras, VARIEDAD_BASE.minCamaras, 0, 4),
+        obligatorios: num(c.obligatorios, VARIEDAD_BASE.obligatorios, 2, 8),
+        minObligatorios: num(c.minObligatorios, VARIEDAD_BASE.minObligatorios, 1, 8),
+        evitarComponentes: num(c.evitarComponentes, VARIEDAD_BASE.evitarComponentes, 0, 10),
+        claroCada: num(c.claroCada, VARIEDAD_BASE.claroCada, 0, 10)
     };
 }
 
@@ -58,6 +63,92 @@ export function directivaConcepto(c, regla) {
     return `CONCEPTO VISUAL OBLIGATORIO DE ESTE VIDEO: «${c.nombre}». ${c.directiva}
 Úsalo como columna vertebral: al menos 2 escenas de estos tipos: ${[...c.prefab, ...c.tipos].join(", ")}${c.prefab.length ? ` (la prefabricada recomendada es una de: ${c.prefab.join(", ")})` : ""}.
 VARIEDAD (se revisa automáticamente): máx. ${regla.maxPorTipo} escenas del mismo tipo; al menos ${regla.minTipos} tipos de escena distintos; al menos ${regla.minLooks} fondos distintos ("look"); "camara" en al menos ${regla.minCamaras} escenas; no abras con el mismo tipo de escena que los videos anteriores ni repitas su secuencia.`;
+}
+
+/* ---------- Componentes del KIT (motor HyperFrames) ----------
+ * El worker reparte por video unos componentes OBLIGATORIOS (los que llevan más tiempo sin salir) y PROHÍBE los de los
+ * últimos videos, para que Lía no arme siempre el mismo Reel con telefono + notificacion + anillo. */
+export const KIT_COMPONENTES = {
+    base: ["telefono", "notificacion", "buscador", "notas", "anillo", "carrusel", "contador", "profundidad", "sacudir", "destello", "chispas"],
+    "tanda 1": ["planos", "despiece", "rejilla", "teclado", "bezier", "seleccion", "globo", "mapa", "edificios", "segmentos", "eta", "pines", "descarga"],
+    "tanda 2": ["rayos", "diana", "tunel", "caen", "repartidor", "boton", "vortice", "eco", "pildora", "tareas", "progreso", "terminal", "orbitas", "bombilla"],
+    "tanda 3": ["revelado", "heroe", "hielos", "arcos", "frase", "menu3d", "chat", "gigante", "radial", "galaxia", "celular"],
+    "tanda 4": ["cubo", "kanban", "confirmado", "flujo", "documentos", "pantallas"]
+};
+/* Piezas de apoyo: se pueden usar siempre y no cuentan para la rotación. */
+export const KIT_LIBRES = ["fondo", "titular", "subtitulo", "etiqueta", "claro", "icono", "rnd", "ajustar", "ajustarTodo", "entrada", "transicion",
+    "toca", "estado", "exito", "mano", "C", "CURSOR", "posicion", "escena", "nuevo", "ENTRADAS", "aro"];
+export const TRANSICIONES = ["iris", "barrido", "persiana", "boton"];
+const ROTAN = Object.values(KIT_COMPONENTES).flat();
+const tandaDe = (c) => Object.keys(KIT_COMPONENTES).find(k => KIT_COMPONENTES[k].includes(c)) || "";
+
+/** Componentes del KIT que usa un HTML (sin los de apoyo), sin repetir y en orden de aparición. */
+export function componentesUsados(html) {
+    const vistos = [];
+    for (const m of String(html || "").matchAll(/\bKIT\s*\.\s*([A-Za-z_$][\w$]*)/g)) {
+        if (!KIT_LIBRES.includes(m[1]) && !vistos.includes(m[1])) vistos.push(m[1]);
+    }
+    return vistos;
+}
+export function transicionesUsadas(html) {
+    return [...String(html || "").matchAll(/KIT\s*\.\s*transicion\s*\([^;]*?["'`](iris|barrido|persiana|boton)["'`]/g)].map(m => m[1]);
+}
+
+/** Reparte los componentes de este video: obligatorios (los más antiguos sin usarse, sin dos de la misma tanda seguidos)
+ *  y prohibidos (los de los últimos `evitarComponentes` videos). claro: true si ya toca una escena clara isométrica. */
+export function elegirComponentes(recientes, regla, azar = Math.random) {
+    const conComp = (recientes || []).filter(r => Array.isArray(r.componentes));
+    const k = regla.evitarComponentes;
+    const prohibidos = [...new Set((k > 0 ? conComp.slice(-k) : []).flatMap(r => r.componentes))].filter(c => ROTAN.includes(c));
+    const usados = conComp.flatMap(r => r.componentes);
+    const edad = (c) => { const i = usados.lastIndexOf(c); return i < 0 ? Infinity : usados.length - i; };
+    // Barajar con `azar` y luego ordenar por antigüedad (desempate aleatorio pero estable dentro de la llamada).
+    const libres = ROTAN.filter(c => !prohibidos.includes(c)).map(c => ({ c, e: edad(c), r: azar() }))
+        .sort((a, b) => (b.e === a.e ? a.r - b.r : b.e - a.e));
+    const obligatorios = [], porTanda = {};
+    const tope = Math.ceil(regla.obligatorios / 2);                 // no más de la mitad de una sola tanda
+    for (const { c } of libres) {
+        if (obligatorios.length >= regla.obligatorios) break;
+        const t = tandaDe(c);
+        if ((porTanda[t] || 0) >= tope) continue;
+        obligatorios.push(c); porTanda[t] = (porTanda[t] || 0) + 1;
+    }
+    for (const { c } of libres) { if (obligatorios.length >= regla.obligatorios) break; if (!obligatorios.includes(c)) obligatorios.push(c); }
+    const ultimos = conComp.slice(-Math.max(0, regla.claroCada - 1));
+    const claro = regla.claroCada > 0 && conComp.length >= regla.claroCada - 1 && !ultimos.some(r => r.claro);
+    const prevTrans = [...(conComp.at(-1)?.transiciones || [])].sort().join(",");
+    return { obligatorios, prohibidos, claro, transicionesPrevias: prevTrans ? prevTrans.split(",") : [] };
+}
+
+export function directivaComponentes(sel, regla) {
+    if (!sel) return "";
+    const tr = sel.transicionesPrevias?.length ? ` Transiciones: no repitas la combinación del video anterior (${sel.transicionesPrevias.join(", ")}); prueba ${TRANSICIONES.filter(t => !sel.transicionesPrevias.includes(t)).join(" o ") || "otro orden"}.` : "";
+    return `
+COMPONENTES DE ESTE VIDEO (se revisa automáticamente; elegidos entre los que llevan más tiempo sin salir):
+- OBLIGATORIOS (usa al menos ${Math.min(regla.minObligatorios, sel.obligatorios.length)}, cada uno donde encaje con la voz): ${sel.obligatorios.map(c => "KIT." + c).join(", ")}
+- PROHIBIDOS (salieron en los últimos videos): ${sel.prohibidos.length ? sel.prohibidos.map(c => "KIT." + c).join(", ") : "ninguno"}
+${sel.claro ? "- Este video lleva AL MENOS UNA escena clara isométrica (KIT.claro + KIT.subtitulo y uno de: cubo, kanban, confirmado, flujo, documentos, pantallas).\n" : ""}Siempre puedes usar: ${KIT_LIBRES.filter(c => !["C", "CURSOR", "posicion", "escena", "nuevo", "rnd", "ajustar", "ajustarTodo", "ENTRADAS", "aro"].includes(c)).map(c => "KIT." + c).join(", ")}.${tr}`;
+}
+
+/** Problemas de componentes en el HTML del animador (vacío si cumple). */
+export function revisarComponentes(html, sel, regla) {
+    if (!sel) return [];
+    const usados = componentesUsados(html), errores = [];
+    const cumple = sel.obligatorios.filter(c => usados.includes(c));
+    const min = Math.min(regla.minObligatorios, sel.obligatorios.length);
+    if (cumple.length < min) errores.push(`Usaste ${cumple.length} de los componentes obligatorios; usa al menos ${min} de: ${sel.obligatorios.filter(c => !usados.includes(c)).map(c => "KIT." + c).join(", ")}.`);
+    const malos = usados.filter(c => sel.prohibidos.includes(c));
+    if (malos.length) errores.push(`Usaste componentes prohibidos para este video: ${malos.map(c => "KIT." + c).join(", ")}. Cámbialos por obligatorios o por elementos tuyos.`);
+    if (sel.claro && !/\bKIT\s*\.\s*claro\s*\(/.test(String(html))) errores.push("Falta la escena clara isométrica: abre una escena con KIT.claro(tl, n, t) y usa KIT.subtitulo con uno de cubo, kanban, confirmado, flujo, documentos o pantallas.");
+    const tr = transicionesUsadas(html);
+    if (tr.length && sel.transicionesPrevias?.length && [...new Set(tr)].sort().join(",") === [...new Set(sel.transicionesPrevias)].sort().join(","))
+        errores.push(`Las transiciones (${[...new Set(tr)].join(", ")}) son las mismas del video anterior: cambia al menos una.`);
+    return errores;
+}
+
+/** Huella de componentes que se suma a la del guion (misma pieza) cuando el animador termina. */
+export function huellaComponentes(html) {
+    return { componentes: componentesUsados(html), transiciones: transicionesUsadas(html), claro: /\bKIT\s*\.\s*claro\s*\(/.test(String(html || "")) };
 }
 
 export function huella(guion, conceptoId, pieza = "") {

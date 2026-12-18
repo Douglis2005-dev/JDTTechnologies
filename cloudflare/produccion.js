@@ -28,7 +28,7 @@ import { revisarPosicion } from "./posicionamiento.js";
 import { avisar } from "./avisos.js";
 import { esErrorDeCuota } from "./cuotas.js";
 import { normalizarInforme, textoInforme } from "./informe.mjs";
-import { reglaVariedad, elegirConcepto, conceptoPorId, directivaConcepto, revisarVariedad, huella } from "./variedad.mjs";
+import { reglaVariedad, elegirConcepto, conceptoPorId, directivaConcepto, revisarVariedad, huella, elegirComponentes, directivaComponentes, revisarComponentes, huellaComponentes } from "./variedad.mjs";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO_CONTENIDO}/main/`;
@@ -350,13 +350,13 @@ ESCENAS CLARAS (isométrico crema): KIT.claro(tl, n, t) primero · KIT.subtitulo
 KIT.kanban(tl, n, t, {cubo:"CRM"}) · KIT.confirmado(tl, n, t, {nombre:"Ana Paredes", texto:"Venta confirmada"}) · KIT.flujo(tl, n, t, [["Formulario","documento"],["IA","engranaje"],["WhatsApp","chat"]], {cubo:"n8n"}) · KIT.documentos(tl, n, t, {cubo:"ERP"}) · KIT.pantallas(tl, n, t, {app:"Tu app", web:"tuempresa.com"})
 Usa 1 a 3 escenas claras por video mezcladas con las oscuras, no todas.
 TRANSICIONES: KIT.transicion(tl, E[i].inicio, "iris|barrido|persiana|boton") en 2 o 3 cortes por video, distintas cada vez.
-VARIEDAD: cada video combina componentes distintos a los del video anterior y cambia entradas y estilos; nunca dos escenas iguales seguidas.
+VARIEDAD: en cada pedido te llega la lista de componentes OBLIGATORIOS y PROHIBIDOS de ese video (se revisa con un script); cambia entradas y estilos; nunca dos escenas iguales seguidas.
 CADA escena: un titular + al menos un componente grande del KIT + tus propios toques (elementos con CSS, drawSVG, morphSVG, cámara 3D). Una escena casi vacía o un texto que se sale del cuadro se rechazan.
-EJEMPLO (estructura; tu idea debe ser propia):
+EJEMPLO SOLO DE ESTRUCTURA (los componentes salen de tu lista de obligatorios, no de aquí):
 <div id="root" data-composition-id="main"><div data-escena="1" id="e1"></div><div data-escena="2" id="e2"></div></div>
 <script>const tl=gsap.timeline({paused:true});const E=JDT.escenas;KIT.fondo(tl);
-KIT.titular(tl,1,"¿Quién te *debe*?",E[0].inicio);KIT.buscador(tl,1,E[0].inicio+.2,"¿Pagó el cliente 03?",{resultado:"0 resultados",top:520});KIT.notas(tl,1,["Debe","¿Pagó?","Fiado","Abonó"],E[0].inicio+1.2,E[0].duracion-1.4);
-KIT.titular(tl,2,"Un solo *panel*",E[1].inicio);const t2=KIT.telefono(tl,2,E[1].inicio,{app:"Cobros",filas:[["Cliente 01","ok:Pagado"],["Cliente 03","Pendiente"]]});const k=KIT.toca(tl,t2.filas[1],E[1].inicio+.7);KIT.estado(tl,t2.filas[1],k+.1,"Pagado");KIT.exito(tl,t2.pantalla,k+.3,"¡Pago registrado!");KIT.notificacion(tl,2,k+1,{titulo:"Software a medida · *JDT*",texto:"Cartera al día"});
+KIT.titular(tl,1,"¿Quién te *debe*?",E[0].inicio);/* escena 1: un componente obligatorio + tus toques */
+KIT.transicion(tl,E[1].inicio,"persiana");KIT.claro(tl,2,E[1].inicio);KIT.subtitulo(tl,2,E[1].inicio+.1,"tus *cobros* al día.");/* escena 2: otro obligatorio */
 window.__timelines["main"]=tl;</script>
 PROHIBIDO: http/https o //, fetch, XMLHttpRequest, WebSocket, <iframe>, <link>, <script src>, import(); <audio>, <video>; Math.random, Date, setTimeout, setInterval, requestAnimationFrame, repeat:-1, eval; emojis; imágenes fuera de assets/ (assets/logo.jpeg es el logo de JDT). Azar: KIT.rnd(i).
 COLORES: solo #0A0E27 #0D1230 #131A3A #2A3460, #FACC15 #EAB308, #FFFFFF y #94A3B8 (y sus rgba). La marca de arriba, la voz con música y el CIERRE los pone el sistema: no los dibujes.
@@ -430,11 +430,12 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
     },
     // 3b) Animador: lee el guion libre de Victoria y escribe, desde cero, el código de CADA escena (sin plantillas).
     // El código viaja con la propuesta (guion.escenas_codigo) y se ejecuta solo en el render de esta pieza, en una caja restringida.
-    async animar(h, p) {
+    async animar(h, p, env, fs) {
         const t = p.trabajo;
         const g = t.guion.guion || t.guion;
         const motor = motorAnimador(h.config);
-        const previo = (extra = "") => `Guion de la guionista:\n${sinCodigo(g)}${extra}\n${DEVUELVE_ANIMADOR(motor)}`;
+        const reparto = await repartirComponentes(h, fs, p, t, motor);
+        const previo = (extra = "") => `Guion de la guionista:\n${sinCodigo(g)}${directivaComponentes(reparto?.sel, reparto?.regla)}${extra}\n${DEVUELVE_ANIMADOR(motor)}`;
         let r = await h.llamar("animador", SIS_ANIMADOR_M(motor), previo());
         let res = leerAnimacion(r, g, motor);
         if (res.error) {
@@ -443,7 +444,16 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
             res = leerAnimacion(r, g, motor);
         }
         if (res.error) throw new Error(res.error);
+        for (let i = 0; reparto && i < 2; i++) {
+            const errores = revisarComponentes(res.html, reparto.sel, reparto.regla);
+            if (!errores.length) break;
+            const r2 = await h.llamar("animador", SIS_ANIMADOR_M(motor), previo(`\nTU HTML NO CUMPLE LOS COMPONENTES DE ESTE VIDEO: ${errores.join(" | ")}\nTu HTML anterior:\n${String(res.html).slice(0, MAX_HTML)}\nEntrega el documento completo corregido.`));
+            const res2 = leerAnimacion(r2, g, motor);
+            if (res2.error) break;
+            res = res2;
+        }
         aplicarAnimacion(g, res, motor);
+        if (reparto) await anotarComponentes(h, fs, p, res.html, reparto.doc);
         h.termina("animador", motor === "hyperframes" ? `Reel animado en HyperFrames + GSAP (${res.html.length} caracteres)` : `${Object.keys(res.codigos).length} escenas escritas en código: ${Object.keys(res.codigos).join(", ")}`, "Escenas listas");
         if (t.tras_animar) {
             // Venía de una corrección de Victoria: se sigue por donde iba la vuelta (no se repite el banner).
@@ -592,7 +602,7 @@ Pieza actual: ${sinCodigo(libre)}${extra}`);
         h.termina("guionista", "Aplicó: " + r.guion, "Guion corregido");
         return siguienteRechazo(h, t);
     },
-    async rechazo_animacion(h, p) {
+    async rechazo_animacion(h, p, env, fs) {
         const t = p.trabajo, r = t.rechazo;
         const g = t.guion.guion || t.guion;
         const motor = motorAnimador(h.config);
@@ -610,6 +620,7 @@ ${DEVUELVE_ANIMADOR(motor)}`;
         }
         if (res.error) throw new Error(res.error);
         aplicarAnimacion(g, res, motor);
+        if (motor === "hyperframes" && fs) await anotarComponentes(h, fs, p, res.html);
         h.termina("animador", "Aplicó: " + r.animacion, "Escenas corregidas");
         return siguienteRechazo(h, t);
     },
@@ -1527,6 +1538,28 @@ export function decisionesDueno(rechazadas = [], publicadas = [], n = 10) {
         dueno: lineas.join("\n"),
         dueno_jefe: total >= 3 ? `El dueño aprobó ${apro.length} de las últimas ${total} propuestas decididas.` : ""
     };
+}
+
+/** Reparte los componentes del KIT de este video (obligatorios y prohibidos) según los últimos videos. Solo motor HyperFrames. */
+async function repartirComponentes(h, fs, p, t, motor) {
+    const regla = reglaVariedad(h.config);
+    if (!regla.activa || motor !== "hyperframes" || !fs) return null;
+    const doc = await fs.get("Oficina/variedad").catch(() => null);
+    const sel = elegirComponentes((doc?.recientes || []).filter(r => r.pieza !== p.id), regla);
+    t.componentes = sel;
+    return { regla, sel, doc };
+}
+
+/** Suma a la huella de esta pieza los componentes y transiciones que de verdad usó el animador. */
+async function anotarComponentes(h, fs, p, html, doc) {
+    doc = doc || await fs.get("Oficina/variedad").catch(() => null);
+    const recientes = [...(doc?.recientes || [])];
+    const i = recientes.findLastIndex(r => r.pieza === p.id);
+    const extra = huellaComponentes(html);
+    if (i >= 0) recientes[i] = { ...recientes[i], ...extra };
+    else recientes.push({ pieza: p.id, concepto: p.trabajo?.concepto || "", tipos: [], en: new Date().toISOString(), ...extra });
+    for (let k = h.cambios.length - 1; k >= 0; k--) if (h.cambios[k].ruta === "Oficina/variedad") h.cambios.splice(k, 1);
+    h.cambios.push({ ruta: "Oficina/variedad", datos: { recientes: recientes.slice(-30) } });
 }
 
 /** Revisa la variedad del guion (hasta 2 reintentos con la lista de problemas) y deja su huella para que los próximos videos sean distintos. */

@@ -939,6 +939,9 @@ function abrirHorario(ctx) {
     $("ofhVarActiva").checked = vz.activa !== false;
     $("ofhVarEvitar").value = vz.evitarUltimos ?? 8;
     $("ofhVarMaxTipo").value = vz.maxPorTipo ?? 2;
+    $("ofhVarOblig").value = vz.obligatorios ?? 5;
+    $("ofhVarEvitarComp").value = vz.evitarComponentes ?? 3;
+    $("ofhVarClaro").value = vz.claroCada ?? 3;
     $("ofhResumen").textContent = textoHorario(h);
     ctx.setMsg($("ofhMsg"), "");
     $("oficinaHorarioDialog").showModal();
@@ -982,7 +985,10 @@ function leerHorario(ctx) {
             ...(ctx.config?.produccion?.variedad || {}),
             activa: $("ofhVarActiva").checked,
             evitarUltimos: Math.max(1, Math.min(20, Math.floor(Number($("ofhVarEvitar").value)) || 8)),
-            maxPorTipo: Math.max(1, Math.min(4, Math.floor(Number($("ofhVarMaxTipo").value)) || 2))
+            maxPorTipo: Math.max(1, Math.min(4, Math.floor(Number($("ofhVarMaxTipo").value)) || 2)),
+            obligatorios: Math.max(2, Math.min(8, Math.floor(Number($("ofhVarOblig").value)) || 5)),
+            evitarComponentes: Math.max(0, Math.min(10, Number.isFinite(Number($("ofhVarEvitarComp").value)) ? Math.floor(Number($("ofhVarEvitarComp").value)) : 3)),
+            claroCada: Math.max(0, Math.min(10, Number.isFinite(Number($("ofhVarClaro").value)) ? Math.floor(Number($("ofhVarClaro").value)) : 3))
         }
     };
 }
