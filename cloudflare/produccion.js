@@ -169,6 +169,9 @@ export function tiposInvalidos(guion) {
 }
 /** Quita el código de las escenas para no gastar el prompt de quien solo lee el guion. */
 export const sinCodigo = (obj) => JSON.stringify(obj, (k, v) => (k === "escenas_codigo" || k === "hyperframes" ? undefined : v));
+/** El guion como lo escribe la guionista: sin código y sin el «tipo» que el sistema les pone a las escenas animadas
+ *  (solo el cierre lleva tipo). Así el revisor no pide en cada vuelta quitar un «tipo» que el sistema vuelve a poner. */
+export const vistaGuion = (obj) => JSON.stringify(obj, (k, v) => (k === "escenas_codigo" || k === "hyperframes" || (k === "tipo" && v !== "cierre") ? undefined : v));
 /** La guionista corrigió solo la locución (largo de voz, marcas…): la estructura y el código de las escenas se conservan SIEMPRE;
  *  de lo que devolvió solo se toma «voz» (y «texto» si lo trae), escena por escena, aunque haya devuelto otro número de escenas. */
 export function conservarCodigo(nuevo, viejo) {
@@ -458,7 +461,7 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
         await verificarVariedad(h, fs, p, t, (errores) => pedir(`\nTU GUION ANTERIOR NO CUMPLE LA VARIEDAD: ${errores.join(" | ")}\nGuion anterior: ${JSON.stringify(t.guion.guion || t.guion)}\nEntrega el guion completo corregido.`));
         const g = t.guion.guion || t.guion;
         h.termina("guionista", `${(g.escenas || []).length} escenas · ${g.concepto || g.formato || ""}`, "Guion entregado");
-        return h.siguiente("guion");
+        return alJefe(h, p, "guion", "guionista", { k: "siguiente", desde: "guion" });
     },
     // 3b) Animador: lee el guion libre de Victoria y escribe, desde cero, el código de CADA escena (sin plantillas).
     // El código viaja con la propuesta (guion.escenas_codigo) y se ejecuta solo en el render de esta pieza, en una caja restringida.
@@ -487,15 +490,7 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
         aplicarAnimacion(g, res, motor);
         if (reparto) await anotarComponentes(h, fs, p, res.html, reparto.doc);
         h.termina("animador", motor === "hyperframes" ? `Reel animado en HyperFrames + GSAP (${res.html.length} caracteres)` : `${Object.keys(res.codigos).length} escenas escritas en código: ${Object.keys(res.codigos).join(", ")}`, "Escenas listas");
-        if (t.tras_animar) {
-            // Venía de una corrección de Victoria: se sigue por donde iba la vuelta (no se repite el banner).
-            const sigue = t.tras_animar; delete t.tras_animar;
-            if (sigue === "corregir_banner") { h.empieza("disenador", `Corregir el banner (vuelta ${(p.vuelta || 0) + 1})`); return "corregir_banner"; }
-            p.vuelta = (p.vuelta || 0) + 1;
-            h.empieza("revisor", "Volver a calificar");
-            return "revisar";
-        }
-        return h.siguiente("animar");
+        return alJefe(h, p, "animacion", "animador", { k: "animar" });
     },
     // La pieza espera a que el cambio de escenas nuevas se aplique en main. Si se cae, la pieza termina con el motivo.
     async esperar_cambio(h, p, env, fs) {
@@ -513,7 +508,7 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
 Brief de Dana: ${t.plan.brief_banner}${notasTxt(t)}${aprende(t, "disenador")}
 Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
         h.termina("disenador", `Banner: ${(t.banner.banner || t.banner).titulo || "?"}`, "Banner entregado");
-        return h.siguiente("banner");
+        return alJefe(h, p, "banner", "disenador", { k: "siguiente", desde: "banner" });
     },
     // 5) Tomás califica; con nota menor a la mínima corrigen Sofi y/o Mateo y se vuelve a calificar
     async revisar(h, p, env, fs) {
@@ -521,14 +516,16 @@ Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
         // Tomás conoce las mismas reglas que Sofi y Mateo: así no pide cambios que los scripts prohíben
         // (p. ej. quitar el look amarillo/azul, que es obligatorio, o el "24/7" del contador, que está permitido).
         const rev = t.revision = await h.llamar("revisor", `${FORMATO_GUION}\n\n${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\n\nEstas son las reglas que validan los scripts. Tus correcciones deben cumplirlas: nunca pidas algo que las rompa ni quitar algo que exigen. Respondes SOLO JSON.`, `Califica de 1 a 10 esta pieza para Instagram de JDT TECHNOLOGICS (objetivo: conseguir clientes). Criterios: gancho en 2 s, claridad, valor real para un dueño de negocio, tipo "${tipo}" bien cumplido, JDT como solución al final, sobrio y creativo (no recargado), sin cifras inventadas ni marcas de terceros, español natural de Colombia.
-Lecciones del dueño: ${t.ctx.lecciones || "ninguna"}${notasTxt(t, "Notas de otros agentes del flujo (tenlas en cuenta al calificar y pedir correcciones)")}${aprende(t, "revisor")}
-REEL: ${sinCodigo(t.guion).slice(0, 5000)}
+Lecciones del dueño: ${t.ctx.lecciones || "ninguna"}${notasTxt(t, "Notas de otros agentes del flujo (tenlas en cuenta al calificar y pedir correcciones)")}${aprende(t, "revisor")}${t.guiaRevisor ? `\nTU JEFE (${t.guiaRevisor.jefe}) REVISÓ TUS CALIFICACIONES Y TE PIDIÓ ESTO (cúmplelo): ${t.guiaRevisor.texto}` : ""}
+REEL: ${vistaGuion(t.guion).slice(0, 5000)}
 BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
 Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, concretas"], "correcciones_banner": ["máx. 2"]}`);
         const notaTxt = `Nota ${rev.nota}/10` + (rev.correcciones_guion?.length ? ` · pide: ${rev.correcciones_guion.join(" | ")}` : "") + (rev.fuertes?.length ? ` · bien: ${rev.fuertes.join(" | ")}` : "");
-        const { minima, vueltas, limitada } = reglaNota(h.config);
+        const { minima, vueltas } = reglaNota(h.config);
         const nota = Number(rev.nota);
         const aprobada = Number.isFinite(nota) && nota >= minima;
+        // Historial corto de las calificaciones: lo lee el jefe de calidad cuando la pieza no sale del bucle.
+        t.historialNotas = [...(t.historialNotas || []), { vuelta, nota: rev.nota, guion: rev.correcciones_guion || [], banner: rev.correcciones_banner || [] }].slice(-6);
         if (aprobada) {
             t.bajaNota = false;
             h.termina("revisor", notaTxt, `Nota ${rev.nota}/10`);
@@ -544,33 +541,149 @@ Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, con
         if (!rev.correcciones_guion?.length && !rev.correcciones_banner?.length) {
             rev.correcciones_guion = [`Súbele la calidad hasta nota ${minima}: gancho más fuerte en los primeros 2 segundos, un beneficio concreto para el dueño de negocio y cierre claro con JDT.`];
         }
-        const pideGuion = !!rev.correcciones_guion?.length;
         h.termina("revisor", notaTxt, `Nota ${Number.isFinite(nota) ? nota : "?"}: a corregir (mínimo ${minima})`, "esperando");
-        if (pideGuion) { h.empieza("guionista", `Corregir el guion (vuelta ${vuelta + 1}${limitada ? ` de ${vueltas}` : ""})`); return "corregir_guion"; }
-        h.empieza("disenador", `Corregir el banner (vuelta ${vuelta + 1}${limitada ? ` de ${vueltas}` : ""})`);
-        return "corregir_banner";
+        // Cada N vueltas sin aprobar entra el jefe del revisor: decide si el problema es la pieza o lo que se está pidiendo.
+        const { intervenirCada } = reglaJefes(h.config);
+        const jefeCalidad = intervenirCada > 0 && vuelta > 0 && vuelta % intervenirCada === 0 && t.intervencion !== vuelta
+            ? liderDe(h.config, agentesDe(h.equipo), h.equipo.revisor) : null;
+        if (jefeCalidad) {
+            h.empieza("agente:" + jefeCalidad.id, `Revisar por qué la pieza no pasa de ${minima} tras ${vuelta} correcciones`, "Revisando el bucle…");
+            return "jefe_calidad";
+        }
+        return irACorregir(h, p);
+    },
+    /* Jefe de calidad: la pieza lleva varias vueltas sin aprobar. Aprueba, o deja solo lo que hace falta y cambia el camino. */
+    async jefe_calidad(h, p, env, fs) {
+        const t = p.trabajo, rev = t.revision || {}, revisor = h.equipo.revisor, vuelta = p.vuelta || 0;
+        t.intervencion = vuelta;
+        const jefe = liderDe(h.config, agentesDe(h.equipo), revisor);
+        if (!jefe) return irACorregir(h, p);
+        const rol = "agente:" + jefe.id, { minima } = reglaNota(h.config);
+        const historial = (t.historialNotas || []).map(x => `- vuelta ${x.vuelta}: nota ${x.nota} · guion: ${x.guion.join(" | ") || "-"} · banner: ${x.banner.join(" | ") || "-"}`).join("\n");
+        const r = await h.llamar(rol, `${FORMATO_GUION}\n\n${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\n\nRespondes SOLO JSON.`, `Eres ${jefe.nombre}, jefe de ${revisor?.nombre || "el revisor"}. Esta pieza lleva ${vuelta} correcciones y no llega a la nota mínima (${minima}).
+Revisa si el problema es la pieza o lo que se está pidiendo: pedidos repetidos que ya se cumplieron, contradictorios, imposibles o que rompen las reglas de arriba. Tú NO corriges la pieza: decides.
+- "aprobar": lo que importa ya está bien y lo pendiente es menor o no aplica. La pieza pasa a la bandeja del dueño.
+- "cambiar_camino": deja solo las correcciones que de verdad hacen falta (puedes escribir otras con un enfoque distinto) y dile al revisor qué dejar de pedir.
+Historial de calificaciones:
+${historial || "(sin historial)"}
+Lecciones del dueño: ${t.ctx?.lecciones || "ninguna"}
+REEL: ${vistaGuion(t.guion).slice(0, 5000)}
+BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
+Devuelve {"decision": "aprobar" | "cambiar_camino", "motivo": "una o dos frases", "correcciones_guion": ["máx. 3"], "correcciones_banner": ["máx. 2"], "al_revisor": "qué debe dejar de pedir o cómo calificar"}`);
+        const motivo = String(r?.motivo || "").trim().slice(0, 500);
+        const lista = (x, n) => (Array.isArray(x) ? x : []).map(s => String(s).trim()).filter(Boolean).slice(0, n);
+        if (String(r?.decision || "").toLowerCase().startsWith("aprob")) {
+            t.bajaNota = false;
+            Object.assign(rev, { aprobadaPor: jefe.nombre, motivoJefe: motivo });
+            t.notas = [...(t.notas || []), { agente: jefe.nombre, notas: [`Aprobé la pieza con nota ${rev.nota} tras ${vuelta} correcciones: ${motivo}`] }];
+            await registrarLeccion(fs, { puesto: revisor, texto: `Tu jefe ${jefe.nombre} aprobó una pieza que tenías en bucle: ${motivo}`, origen: `su jefe (${jefe.nombre})`, ref: p.id }).catch(() => {});
+            h.termina(rol, `Aprobó la pieza con nota ${rev.nota}/10: ${motivo}`, "Aprobé la pieza");
+            return h.siguiente("revisar");
+        }
+        const cg = lista(r?.correcciones_guion, 3), cb = lista(r?.correcciones_banner, 2);
+        if (cg.length || cb.length) Object.assign(rev, { correcciones_guion: cg, correcciones_banner: cb });
+        const guia = String(r?.al_revisor || "").trim().slice(0, 600);
+        if (guia) {
+            t.guiaRevisor = { jefe: jefe.nombre, texto: guia };
+            await registrarLeccion(fs, { puesto: revisor, texto: guia, origen: `su jefe (${jefe.nombre})`, ref: p.id }).catch(() => {});
+        }
+        h.termina(rol, `Cambió el camino: ${motivo}${cg.length || cb.length ? ` · deja: ${[...cg, ...cb].join(" | ")}` : ""}${guia ? ` · a ${revisor?.nombre || "el revisor"}: ${guia}` : ""}`, "Cambié el camino");
+        return irACorregir(h, p);
     },
     async corregir_guion(h, p, env, fs) {
-        const t = p.trabajo, vuelta = p.vuelta || 0;
+        const t = p.trabajo;
         const regla = reglaVariedad(h.config), concepto = regla.activa ? conceptoPorId(t.concepto) : null;
         const pedir = (extra = "") => h.llamar("guionista", SIS_GUION(),
-            `Corrige esta pieza según el revisor y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nCorrecciones: ${t.revision.correcciones_guion.join(" | ")}\nPieza actual: ${sinCodigo(t.guion)}\n${directivaConcepto(concepto, regla)}${extra}`);
+            `Corrige esta pieza según el revisor y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nCorrecciones: ${t.revision.correcciones_guion.join(" | ")}\nPieza actual: ${vistaGuion(t.guion)}\n${directivaConcepto(concepto, regla)}${extra}`);
         t.guion = await pedir();
         await verificarVariedad(h, fs, p, t, (errores) => pedir(`\nTU CORRECCIÓN ROMPIÓ LA VARIEDAD: ${errores.join(" | ")}\nEntrega el guion completo corregido.`));
         h.termina("guionista", "Aplicó: " + t.revision.correcciones_guion.join(" | "), "Corregido");
-        // El guion corregido cambia las escenas: el animador las vuelve a escribir antes de seguir con la vuelta.
-        t.tras_animar = t.revision.correcciones_banner?.length ? "corregir_banner" : "revisar";
-        h.empieza("animador", "Reescribir las escenas con el guion corregido");
-        return "animar";
+        // El guion corregido cambia las escenas: el animador las vuelve a escribir antes de seguir con la vuelta (después de que lo revise su jefe).
+        return alJefe(h, p, "guion", "guionista", { k: "corregir_guion", tras: t.revision.correcciones_banner?.length ? "corregir_banner" : "revisar" });
     },
     async corregir_banner(h, p) {
         const t = p.trabajo;
         t.banner = await h.llamar("disenador", SIS_BANNER(),
             `Corrige el banner según el revisor y devuelve {"banner": {...}, "caption_banner": "..."}.\nCorrecciones: ${t.revision.correcciones_banner.join(" | ")}\nBanner actual: ${JSON.stringify(t.banner)}`);
         h.termina("disenador", "Aplicó: " + t.revision.correcciones_banner.join(" | "), "Corregido");
-        p.vuelta = (p.vuelta || 0) + 1;
-        h.empieza("revisor", "Volver a calificar");
-        return "revisar";
+        return alJefe(h, p, "banner", "disenador", { k: "corregir_banner" });
+    },
+
+    /* ---------- Jefe de área: revisa cada entrega de su gente; aprueba o la devuelve (a quien la hizo o a otro de su área) ---------- */
+    async revision_jefe(h, p, env, fs) {
+        const t = p.trabajo, rj = t.revJefe;
+        if (!rj) return h.siguiente("banner");
+        const jefe = h.equipo["agente:" + rj.jefe], autor = h.equipo[rj.rolRehace || rj.rol];
+        if (!jefe) { delete t.revJefe; return continuar(h, p, rj.cont); }
+        const rol = "agente:" + jefe.id, info = QUE_JEFE[rj.que], { maxDevoluciones } = reglaJefes(h.config);
+        const gente = companerosDe(h.config, agentesDe(h.equipo), jefe);
+        const antes = rj.historial.map((x, i) => `- devolución ${i + 1} a ${x.a}: ${x.motivo}${x.correcciones.length ? ` · ${x.correcciones.join(" | ")}` : ""}${x.enfoque ? ` · otro camino: ${x.enfoque}` : ""}`).join("\n");
+        const r = await h.llamar(rol, `${reglasDeEntrega(rj.que, h.config)}\n\nRespondes SOLO JSON.`, `Eres ${jefe.nombre}, jefe del área. ${autor?.nombre || "Tu equipo"} te entregó ${info.txt}. Antes de que siga, revisa que cumpla lo que se pidió y las reglas de arriba.
+Tú NO la corriges: la apruebas o la devuelves. Devuélvela solo por algo que de verdad esté mal o falte, con correcciones concretas (no por gustos). Ignora «escenas_codigo», «hyperframes» y el «tipo» de las escenas animadas: los pone el sistema.
+Si ya la devolviste y vuelve con el mismo problema, cambia de camino: pide otro enfoque y, si alguien de tu área lo haría mejor, asígnaselo.
+Lo que se pidió: ${encargoDe(t, rj.que)}
+Lecciones del dueño: ${t.ctx?.lecciones || "ninguna"}
+${antes ? `Lo que ya devolviste:\n${antes}\n` : ""}Tu área (quién puede rehacerlo):
+${gente.map(a => `- ${a.id}: ${a.nombre}, ${a.rol}`).join("\n") || "- (solo quien lo hizo)"}
+Lo que entregó:
+${entregaDe(t, rj.que)}
+Devuelve {"veredicto": "aprobado" | "devuelto", "motivo": "una frase", "correcciones": ["máx. 3, concretas"], "enfoque": "otro camino si el anterior no funcionó, o \\"\\"", "asignar_a": "id de quien lo rehace"}`);
+        const motivo = String(r?.motivo || "").trim().slice(0, 400);
+        const correcciones = (Array.isArray(r?.correcciones) ? r.correcciones : []).map(s => String(s).trim()).filter(Boolean).slice(0, 3);
+        const devuelto = String(r?.veredicto || "").toLowerCase().startsWith("devuel") && (correcciones.length || motivo);
+        if (!devuelto || rj.historial.length >= maxDevoluciones) {
+            // Aprobado, o se agotaron las devoluciones: sigue y lo pendiente le llega al revisor como nota (la pieza nunca se descarta).
+            // Una sola nota por jefe (la última): así no se repite la misma observación en cada vuelta.
+            if (devuelto) t.notas = [...(t.notas || []).filter(x => x.agente !== jefe.nombre), { agente: jefe.nombre, notas: [motivo, ...correcciones].filter(Boolean).slice(0, 4) }];
+            h.termina(rol, devuelto ? `Sigue sin convencerle tras ${rj.historial.length} devoluciones: ${motivo}. Pasa con esa nota para el revisor.` : `Aprobado${motivo ? ": " + motivo : ""}`, devuelto ? "Pasa con observaciones" : "Aprobado");
+            delete t.revJefe;
+            return continuar(h, p, rj.cont);
+        }
+        const elegido = gente.find(a => a.id === String(r?.asignar_a || "").trim()) || autor;
+        const rolRehace = rolDe(h.equipo, elegido, rj.rol);
+        const enfoque = String(r?.enfoque || "").trim().slice(0, 500);
+        rj.historial.push({ a: elegido?.nombre || rolRehace, motivo, correcciones, enfoque });
+        rj.rolRehace = rolRehace;
+        if (autor) await registrarLeccion(fs, { puesto: autor, texto: motivo || correcciones[0], origen: `su jefe (${jefe.nombre})`, ref: p.id }).catch(() => {});
+        h.termina(rol, `Devuelto a ${elegido?.nombre || "quien lo hizo"}: ${motivo}${correcciones.length ? ` · ${correcciones.join(" | ")}` : ""}${enfoque ? ` · otro camino: ${enfoque}` : ""}`, "Devolví la entrega");
+        h.empieza(rolRehace, `Rehacer ${info.corto} (devuelto por ${jefe.nombre}, vez ${rj.historial.length})`);
+        return "rehacer_jefe";
+    },
+    async rehacer_jefe(h, p, env, fs) {
+        const t = p.trabajo, rj = t.revJefe;
+        if (!rj) return h.siguiente("banner");
+        const d = rj.historial[rj.historial.length - 1] || {}, rol = rj.rolRehace || rj.rol;
+        const jefe = h.equipo["agente:" + rj.jefe];
+        const orden = `${jefe?.nombre || "Tu jefe"} devolvió esta entrega: ${d.motivo || ""}\nCorrecciones: ${(d.correcciones || []).join(" | ") || "-"}${d.enfoque ? `\nCambia de camino: ${d.enfoque}` : ""}`;
+        let hecho = "Rehízo: " + ((d.correcciones || []).join(" | ") || d.motivo || "");
+        if (rj.que === "guion") {
+            const pedir = (extra = "") => h.llamar(rol, SIS_GUION(), `${orden}\nCorrígelo y devuelve el JSON completo {"guion": {...}, "caption": "..."}.\nPieza actual: ${vistaGuion(t.guion)}${extra}`);
+            let res = await pedir();
+            const malos = tiposInvalidos(res.guion || res);
+            if (malos.length) res = await pedir(`\nTU RESPUESTA ANTERIOR TIENE ESTOS PROBLEMAS: ${malos.join(" | ")}\nEntrega el guion completo corregido.`);
+            t.guion = res;
+            if (t.rechazo) t.rechazo.guionNuevo = true;
+        } else if (rj.que === "animacion") {
+            const g = t.guion.guion || t.guion, motor = motorAnimador(h.config);
+            const pedido = (extra = "") => `${orden}\nGuion: ${sinCodigo(g)}\n${OBRA_ACTUAL(g)}\n(corrígelo; reescribe partes enteras si hace falta)${extra}\n${DEVUELVE_ANIMADOR(motor)}`;
+            let resp = await h.llamar(rol, SIS_ANIMADOR_M(motor), pedido());
+            let res = leerAnimacion(resp, g, motor);
+            if (res.error) {
+                resp = await h.llamar(rol, SIS_ANIMADOR_M(motor), pedido(`\nTU RESPUESTA ANTERIOR NO SIRVIÓ: ${res.error}\nRespuesta anterior: ${JSON.stringify(resp).slice(0, 12000)}\nEntrega la respuesta completa corregida.`));
+                res = leerAnimacion(resp, g, motor);
+            }
+            if (res.error) hecho = `No logró rehacerla (${recortar(res.error, 200)}); queda la anterior`;
+            else {
+                aplicarAnimacion(g, res, motor);
+                if (motor === "hyperframes") await anotarComponentes(h, fs, p, res.html);
+            }
+        } else {
+            t.banner = await h.llamar(rol, SIS_BANNER(), `${orden}\nDevuelve {"banner": {...}, "caption_banner": "..."}.\nBanner actual: ${JSON.stringify(t.banner)}`);
+        }
+        h.termina(rol, hecho, "Rehecho");
+        if (!jefe) { delete t.revJefe; return continuar(h, p, rj.cont); }
+        h.empieza("agente:" + jefe.id, `Revisar de nuevo ${QUE_JEFE[rj.que].corto}`, "Revisando de nuevo…");
+        return "revision_jefe";
     },
 
     /* ---------- Rechazo del dueño: el jefe analiza y reparte; cada uno corrige lo suyo; Tomás vuelve a calificar ---------- */
@@ -632,7 +745,7 @@ Pieza actual: ${sinCodigo(libre)}${extra}`);
         t.guion = res;
         r.guionNuevo = true;   // el código anterior ya no sirve: el animador escribe las escenas desde cero
         h.termina("guionista", "Aplicó: " + r.guion, "Guion corregido");
-        return siguienteRechazo(h, t);
+        return alJefe(h, p, "guion", "guionista", { k: "rechazo" });
     },
     async rechazo_animacion(h, p, env, fs) {
         const t = p.trabajo, r = t.rechazo;
@@ -654,7 +767,7 @@ ${DEVUELVE_ANIMADOR(motor)}`;
         aplicarAnimacion(g, res, motor);
         if (motor === "hyperframes" && fs) await anotarComponentes(h, fs, p, res.html);
         h.termina("animador", "Aplicó: " + r.animacion, "Escenas corregidas");
-        return siguienteRechazo(h, t);
+        return alJefe(h, p, "animacion", "animador", { k: "rechazo" });
     },
     async rechazo_banner(h, p) {
         const t = p.trabajo, r = t.rechazo;
@@ -662,7 +775,7 @@ ${DEVUELVE_ANIMADOR(motor)}`;
 Devuelve {"banner": {...}, "caption_banner": "..."}.
 Banner actual: ${JSON.stringify(t.banner)}`);
         h.termina("disenador", "Aplicó: " + r.banner, "Banner corregido");
-        return siguienteRechazo(h, t);
+        return alJefe(h, p, "banner", "disenador", { k: "rechazo" });
     }
 };
 
@@ -704,16 +817,129 @@ async function empezarRechazo(env, fs, prod) {
     return { id: p.id, rechazo: true };
 }
 
+/** Lo que sigue cuando el jefe aprueba (o se agotan sus devoluciones): retoma el flujo donde iba. */
+function continuar(h, p, cont) {
+    const t = p.trabajo;
+    switch (cont?.k) {
+        case "animar": return despuesDeAnimar(h, p, t);
+        case "corregir_guion":
+            t.tras_animar = cont.tras || "revisar";
+            h.empieza("animador", "Reescribir las escenas con el guion corregido");
+            return "animar";
+        case "corregir_banner":
+            p.vuelta = (p.vuelta || 0) + 1;
+            h.empieza("revisor", "Volver a calificar");
+            return "revisar";
+        case "rechazo": return siguienteRechazo(h, t);
+        default: return h.siguiente(cont?.desde || "banner");
+    }
+}
+/** Después de animar: en una vuelta de corrección se sigue por donde iba (no se repite el banner); si no, el flujo normal. */
+function despuesDeAnimar(h, p, t) {
+    if (!t.tras_animar) return h.siguiente("animar");
+    const sigue = t.tras_animar; delete t.tras_animar;
+    if (sigue === "corregir_banner") { h.empieza("disenador", `Corregir el banner (vuelta ${(p.vuelta || 0) + 1})`); return "corregir_banner"; }
+    p.vuelta = (p.vuelta || 0) + 1;
+    h.empieza("revisor", "Volver a calificar");
+    return "revisar";
+}
+/** Manda a corregir lo que pidió el revisor (o su jefe). */
+function irACorregir(h, p) {
+    const rev = p.trabajo.revision || {}, vuelta = p.vuelta || 0, { vueltas, limitada } = reglaNota(h.config);
+    if (!rev.correcciones_guion?.length && !rev.correcciones_banner?.length) rev.correcciones_guion = ["Súbele la calidad: gancho más fuerte en los primeros 2 segundos, un beneficio concreto para el dueño de negocio y cierre claro con JDT."];
+    const de = `(vuelta ${vuelta + 1}${limitada ? ` de ${vueltas}` : ""})`;
+    if (rev.correcciones_guion?.length) { h.empieza("guionista", `Corregir el guion ${de}`); return "corregir_guion"; }
+    h.empieza("disenador", `Corregir el banner ${de}`);
+    return "corregir_banner";
+}
+
+/* ---------- Jefes de área (Oficina/config.jefes): revisan cada entrega de su gente antes de que siga ---------- */
+export const JEFES_BASE = { activa: true, maxDevoluciones: 2, intervenirCada: 3 };
+/** activa: si los jefes revisan · maxDevoluciones: veces que un jefe puede devolver una misma entrega (0 = no revisan)
+ *  · intervenirCada: cada cuántas vueltas sin aprobar entra el jefe del revisor o del QA (0 = nunca). */
+export function reglaJefes(config) {
+    const c = config?.jefes || {};
+    const n = (v, def, min, max) => { const x = Math.floor(Number(v)); return Number.isFinite(x) && x >= min && x <= max ? x : def; };
+    const activa = c.activa !== false;
+    return { activa, maxDevoluciones: activa ? n(c.maxDevoluciones, JEFES_BASE.maxDevoluciones, 0, 5) : 0, intervenirCada: activa ? n(c.intervenirCada, JEFES_BASE.intervenirCada, 0, 10) : 0 };
+}
+const QUE_JEFE = {
+    guion: { txt: "el guion y el caption del Reel", corto: "el guion" },
+    animacion: { txt: "la animación del Reel (el código de las escenas)", corto: "la animación" },
+    banner: { txt: "el banner y su caption", corto: "el banner" }
+};
+/** Lista de agentes activos del equipo cargado (cada uno está como «agente:<id>»). */
+const agentesDe = (equipo) => Object.entries(equipo || {}).filter(([k]) => k.startsWith("agente:")).map(([, a]) => a);
+/** El líder del área del agente (Oficina/config.areas[].lider), si es otra persona. */
+export function liderDe(config, agentes, ag) {
+    if (!ag) return null;
+    const ar = areasDe(config).find(a => a.id === areaIdDe(config, ag));
+    const l = ar?.lider ? agentes.find(a => a.id === ar.lider && a.activo !== false) : null;
+    return l && l.id !== ag.id ? l : null;
+}
+/** Quienes trabajan en el área del líder (sin él): a ellos puede pasarles una entrega devuelta. */
+export function companerosDe(config, agentes, lider) {
+    if (!lider) return [];
+    const id = areaIdDe(config, lider);
+    return agentes.filter(a => a.id !== lider.id && a.activo !== false && areaIdDe(config, a) === id);
+}
+/** La clave del equipo con la que se llama a ese agente: su puesto del flujo si lo tiene, o «agente:<id>». */
+function rolDe(equipo, ag, preferido) {
+    if (!ag) return preferido;
+    if (equipo[preferido]?.id === ag.id) return preferido;
+    const k = ["guionista", "animador", "disenador", "revisor", "investigador"].find(r => equipo[r]?.id === ag.id);
+    return k || "agente:" + ag.id;
+}
+/** Lo que se le pidió a quien entregó (para que el jefe compare). */
+function encargoDe(t, que) {
+    const tema = `Tema: ${t.plan?.tema?.titulo || "?"} · tipo ${t.ctx?.tipo || "?"}`;
+    const rev = t.revision, rech = t.rechazo;
+    const extra = [
+        rech?.motivo && `El dueño rechazó la pieza: «${rech.motivo}»${rech[que] ? `; a esta entrega le tocaba: ${rech[que]}` : ""}`,
+        que === "guion" && rev?.correcciones_guion?.length && `Correcciones del revisor: ${rev.correcciones_guion.join(" | ")}`,
+        que === "banner" && rev?.correcciones_banner?.length && `Correcciones del revisor: ${rev.correcciones_banner.join(" | ")}`
+    ].filter(Boolean).join("\n");
+    const base = que === "guion" ? `${tema}\nBrief del jefe: ${t.plan?.brief_guion || "-"}`
+        : que === "banner" ? `Tema del banner: ${t.plan?.banner_tema?.titulo || "?"}\nBrief del jefe: ${t.plan?.brief_banner || "-"}`
+        : `${tema}\nAnimar cada escena del guion (menos el cierre) cumpliendo el contrato de arriba: legible, nada encimado, con contraste y movimiento.\nGuion: ${vistaGuion(t.guion).slice(0, 3000)}`;
+    return (base + (extra ? "\n" + extra : "")).slice(0, 4500);
+}
+/** La entrega, recortada a lo que el jefe necesita leer. */
+function entregaDe(t, que) {
+    if (que === "guion") return vistaGuion(t.guion).slice(0, 5000);
+    if (que === "banner") return JSON.stringify(t.banner).slice(0, 2000);
+    return OBRA_ACTUAL(t.guion?.guion || t.guion).slice(0, 14000);
+}
+/** Las reglas con las que el jefe juzga cada entrega (las mismas que validan los scripts). */
+function reglasDeEntrega(que, config) {
+    if (que === "guion") return `${FORMATO_GUION}\n\n${REGLAS_CAPTION}`;
+    if (que === "banner") return `${FORMATO_BANNER}\n\n${REGLAS_CAPTION}`;
+    return SIS_ANIMADOR_M(motorAnimador(config));
+}
+/** Al terminar una entrega: si el área del autor tiene jefe (y no es él mismo), pasa por su revisión antes de seguir. */
+function alJefe(h, p, que, rol, cont) {
+    const { maxDevoluciones } = reglaJefes(h.config);
+    const autor = h.equipo[rol];
+    const jefe = maxDevoluciones > 0 ? liderDe(h.config, agentesDe(h.equipo), autor) : null;
+    if (!jefe) return continuar(h, p, cont);
+    p.trabajo.revJefe = { que, rol, cont, jefe: jefe.id, historial: [] };
+    h.empieza("agente:" + jefe.id, `Revisar ${QUE_JEFE[que].corto} de ${autor?.nombre || rol}`, "Revisando una entrega…");
+    return "revision_jefe";
+}
+
 /* ---------- Instrucciones de cada área (Oficina/config.areas[].instrucciones) ---------- */
 const AREAS_FABRICA = [{ id: "contenido", nombre: "Contenido" }, { id: "it", nombre: "IT" }];
+const areasDe = (config) => (Array.isArray(config?.areas) && config.areas.length ? config.areas : AREAS_FABRICA);
 /** Mismo criterio que el admin: el área del agente, o IT para el desarrollador y la SEO, o la primera. */
+function areaIdDe(config, ag) {
+    const ids = areasDe(config).map(a => a.id);
+    const tecnico = ag.id === "desarrollador" || ag.id === "seo" || /desarroll|\bseo\b/i.test(ag.rol || "");
+    return ag.area && ids.includes(ag.area) ? ag.area : (tecnico && ids.includes("it") ? "it" : ids[0]);
+}
 export function instruccionesArea(config, ag) {
     if (!ag) return "";
-    const areas = Array.isArray(config?.areas) && config.areas.length ? config.areas : AREAS_FABRICA;
-    const ids = areas.map(a => a.id);
-    const tecnico = ag.id === "desarrollador" || ag.id === "seo" || /desarroll|\bseo\b/i.test(ag.rol || "");
-    const id = ag.area && ids.includes(ag.area) ? ag.area : (tecnico && ids.includes("it") ? "it" : ids[0]);
-    const ar = areas.find(a => a.id === id);
+    const id = areaIdDe(config, ag);
+    const ar = areasDe(config).find(a => a.id === id);
     const txt = String(ar?.instrucciones || "").trim().slice(0, 3000);
     return txt ? `INSTRUCCIONES DEL ÁREA ${ar.nombre || id} (obligatorias para ti; no cambian lo que el sistema te deja tocar):\n${txt}` : "";
 }

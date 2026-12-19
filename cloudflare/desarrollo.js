@@ -23,7 +23,7 @@ import { normalizarInforme, tieneGraves } from "./informe.mjs";
 import { chatConCadena } from "./oficina.js";
 import { registrarLeccion, memoria, lineaDeError, anotar, cadenaOrdenada, puestoDe } from "./desempeno.js";
 import { firestore } from "./firestore.js";
-import { leerJSON, cadena, limiteDe, despacharPropuesta, instruccionesArea, reintentarPrevias } from "./produccion.js";
+import { leerJSON, cadena, limiteDe, despacharPropuesta, instruccionesArea, reintentarPrevias, liderDe, reglaJefes } from "./produccion.js";
 import { avisar } from "./avisos.js";
 import { esErrorDeCuota } from "./cuotas.js";
 import { repoPorId, rutaPermitida, REPO_VALIDO, RAMA_VALIDA } from "./repos.mjs";
@@ -467,7 +467,7 @@ export async function avanzarDesarrollo(env, fs = firestore(env), abiertos = nul
     const dev = await cargarAgente(fs, dest, c.agenteId);
     try {
         if (!dev) throw new Error(dest.sinAgente);
-        const r = etapa === "analizar" ? await analizar(env, fs, c, dev) : await proponer(env, fs, c, dev);
+        const r = etapa === "analizar" ? await analizar(env, fs, c, dev) : c.jefeRevisa ? await intervenirJefe(env, fs, c, dev) : await proponer(env, fs, c, dev);
         await fs.set(`Propuestas/${id}`, { tomasDev: 0 }).catch(() => {});
         await soltar(fs, { paso: null, ...(r.libre ? { enCurso: "" } : {}) });
         return { id, etapa, ...r };
@@ -547,6 +547,48 @@ Devuelve {"necesita_cambio": true|false, "razon": "por qué, en una o dos frases
     return { archivos };
 }
 
+/**
+ * El jefe del área revisa el bucle entre el desarrollador y QA (Oficina/config.jefes.intervenirCada). No escribe código:
+ * o cambia el plan (otro camino) o decide que QA está pidiendo algo que no aplica y el siguiente intento va directo a las pruebas.
+ */
+async function intervenirJefe(env, fs, c, dev) {
+    const config = (await fs.get("Oficina/config")) || {};
+    const agentes = (await fs.list("Agentes").catch(() => [])).filter(a => a.activo !== false);
+    const jefe = liderDe(config, agentes, dev);
+    if (!jefe) { await fs.set(`Propuestas/${c.id}`, { jefeRevisa: false }); return proponer(env, fs, { ...c, jefeRevisa: false }, dev); }
+    const qa = agentes.find(esQa);
+    const inicio = new Date().toISOString();
+    await fs.set(`Agentes/${jefe.id}`, { estado: "trabajando", burbuja: "Revisando el bucle con QA…", actualizadoEn: new Date() }).catch(() => {});
+    const devoluciones = (c.progreso || []).filter(x => x.rol === "qa" && x.estado === "error").slice(-4).map((x, i) => `${i + 1}. ${recortar(x.detalle, 600)}`).join("\n");
+    const intentos = (c.progreso || []).filter(x => x.rol === "desarrollador" && x.estado === "hecho").slice(-4).map((x, i) => `${i + 1}. ${recortar(x.detalle, 400)}`).join("\n");
+    const r = await llamar(env, fs, jefe, "Eres el jefe del área. No escribes código: decides cómo salir de un bucle. Respondes SOLO JSON.", `${dev.nombre} (desarrollador) y ${qa?.nombre || "QA"} llevan ${c.vueltas || 0} vueltas sin ponerse de acuerdo con este cambio.
+Pedido: ${c.pedido}
+${c.contexto ? `Contexto: ${recortar(c.contexto, 1500)}\n` : ""}Plan actual: ${c.plan || "(sin plan)"}
+Archivos que puede tocar: ${(c.archivos || []).join(", ") || "-"}
+Lo que fue intentando ${dev.nombre}:
+${intentos || "-"}
+Lo que le devolvió QA:
+${devoluciones || "-"}
+Decide:
+- "nuevo_plan": el plan o el enfoque es el problema. Escribe un plan nuevo, concreto, solo con esos archivos, que resuelva el pedido y lo que QA tiene razón en pedir.
+- "pasar_a_pruebas": QA está pidiendo algo que no aplica (contradice el pedido, se contradice o exige algo imposible). El siguiente intento va directo a las pruebas automáticas.
+Devuelve {"decision": "nuevo_plan" | "pasar_a_pruebas", "motivo": "una o dos frases", "plan": "el plan nuevo si decides nuevo_plan, o \\"\\""}`, ["decision"]);
+    const motivo = recortar(r.json.motivo || "", 600);
+    const pasar = String(r.json.decision || "").toLowerCase().startsWith("pasar");
+    const plan = recortar(r.json.plan || "", 2000);
+    const paso = { rol: "jefe", agente: jefe.nombre, agenteId: jefe.id, paso: `Revisar el bucle entre ${dev.nombre} y ${qa?.nombre || "QA"}`, inicio, fin: new Date().toISOString(), modelo: r.modelo, estado: "hecho",
+        detalle: pasar ? `Lo pasa a las pruebas sin otra revisión de QA: ${motivo}` : `Cambió el plan: ${motivo}${plan ? `\nPlan nuevo: ${plan}` : ""}` };
+    const datos = pasar
+        ? { saltarQA: jefe.nombre, ultimoError: `${c.ultimoError || ""}\n\n${jefe.nombre} (tu jefe) revisó el bucle: lo que pide QA no aplica (${motivo}). Escribe el cambio que resuelve el pedido; va directo a las pruebas.` }
+        : { ...(plan ? { plan } : {}), ultimoError: `${c.ultimoError || ""}\n\n${jefe.nombre} (tu jefe) revisó el bucle y cambió el camino: ${motivo}${plan ? `\nSigue el plan nuevo de arriba.` : ""}` };
+    await fs.set(`Propuestas/${c.id}`, { ...datos, jefeRevisa: false, fallosEtapa: 0, progreso: [...(c.progreso || []), paso], actualizadaEn: new Date() });
+    if (pasar && qa) await registrarLeccion(fs, { puesto: qa, texto: `Tu jefe ${jefe.nombre} vio que devolvías algo que no aplicaba: ${motivo}`, origen: `su jefe (${jefe.nombre})`, ref: c.id, pedido: c.pedido }).catch(() => {});
+    if (!pasar) await registrarLeccion(fs, { puesto: dev, texto: `Tu jefe ${jefe.nombre} tuvo que cambiarte el plan: ${motivo}`, origen: `su jefe (${jefe.nombre})`, ref: c.id, pedido: c.pedido }).catch(() => {});
+    await fs.set(`Agentes/${jefe.id}`, { estado: "libre", burbuja: pasar ? "Lo mandé a pruebas" : "Cambié el plan", actualizadoEn: new Date() }).catch(() => {});
+    await estadoDev(fs, "trabajando", "Rehaciendo el cambio con lo que dijo el jefe…", dev);
+    return { jefe: pasar ? "pasar_a_pruebas" : "nuevo_plan" };
+}
+
 async function proponer(env, fs, c, dev) {
     await estadoDev(fs, "trabajando", "Escribiendo el cambio…", dev);
     const inicio = new Date().toISOString();
@@ -620,7 +662,8 @@ ${dest.crear}`;
         return { reintento: ampliar ? vueltas : vueltas + 1, problemas, ampliar };
     }
     // QA (si hay un agente QA en IT): revisa el cambio antes de gastar una ejecución en GitHub y antes de que llegue al dueño.
-    const qa = dest.id === "contenido" ? await revisionQA(env, fs, c, cambios, r.json.resumen || "", textos).catch(err => ({ omitido: err.message })) : null;
+    // Si el jefe del área ya revisó el bucle y decidió que QA estaba pidiendo algo que no aplica, este intento va directo a las pruebas.
+    const qa = dest.id === "contenido" && !c.saltarQA ? await revisionQA(env, fs, c, cambios, r.json.resumen || "", textos).catch(err => ({ omitido: err.message })) : null;
     if (qa && qa.aprobado === false) {
         const detalle = `${qa.nombre} (QA) lo devolvió:\n${qa.problemas.map(x => "- " + x).join("\n")}`;
         const pasoQa = { rol: "qa", agente: qa.nombre, agenteId: qa.id, paso: "Revisar el cambio antes de probarlo", inicio: qa.inicio, fin: new Date().toISOString(), modelo: qa.modelo, estado: "error", detalle };
@@ -632,8 +675,11 @@ ${dest.crear}`;
             await estadoDev(fs, "error", "QA no aprobó el cambio", dev);
             return { libre: true, error: detalle };
         }
-        await fs.set(`Propuestas/${c.id}`, { ultimoError: detalle, cambios, vueltas: vueltas + 1, fallosEtapa: 0, progreso: prog, actualizadaEn: new Date() });
-        return { reintento: vueltas + 1, qa: qa.problemas };
+        // Cada N devoluciones de QA entra el jefe del área: decide si el problema es el cambio, el plan o lo que pide QA.
+        const { intervenirCada } = reglaJefes(await fs.get("Oficina/config").catch(() => null));
+        const jefeRevisa = intervenirCada > 0 && (vueltas + 1) % intervenirCada === 0;
+        await fs.set(`Propuestas/${c.id}`, { ultimoError: detalle, cambios, vueltas: vueltas + 1, fallosEtapa: 0, progreso: prog, jefeRevisa, actualizadaEn: new Date() });
+        return { reintento: vueltas + 1, qa: qa.problemas, jefeRevisa };
     }
     const pasoQaOk = qa && qa.aprobado ? [{ rol: "qa", agente: qa.nombre, agenteId: qa.id, paso: "Revisar el cambio antes de probarlo", inicio: qa.inicio, fin: new Date().toISOString(), modelo: qa.modelo, estado: "hecho", detalle: recortar(qa.nota || "Aprobado", 400) }] : [];
     let rama, extra = {}, revRepo = null;
@@ -654,7 +700,7 @@ ${dest.crear}`;
     }
     const progreso = [...(c.progreso || []), { ...paso, estado: "hecho", detalle: recortar(r.json.resumen || "", 600) }, ...pasoQaOk,
         { rol: "github", agente: "GitHub", paso: dest.id === "web" ? "Armar la página y auditar el SEO en una rama aparte" : dest.id === "repo" ? `Crear la rama ${rama} en ${dest.repo} y revisar los cambios` : "Probar en una rama aparte", estado: "trabajando", inicio: new Date().toISOString() }];
-    await fs.set(`Propuestas/${c.id}`, { estado: "cambio_probando", archivos, resumen: recortar(r.json.resumen || "", 1200), pruebas: recortar(r.json.pruebas || "", 600), cambios, rama, ...extra, ultimoError: "", progreso,
+    await fs.set(`Propuestas/${c.id}`, { estado: "cambio_probando", archivos, resumen: recortar(r.json.resumen || "", 1200), pruebas: recortar(r.json.pruebas || "", 600), cambios, rama, ...extra, ultimoError: "", saltarQA: "", progreso,
         autor: { agenteId: dev.id, puesto: puestoDe(dev), modelo: r.modeloId || "" },
         revisorQA: qa?.aprobado ? qa.id : "", revisorPuesto: qa?.aprobado ? qa.puesto : "", actualizadaEn: new Date() });
     await estadoDev(fs, "trabajando", "Probando el cambio en GitHub…", dev);

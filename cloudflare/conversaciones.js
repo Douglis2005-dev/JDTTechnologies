@@ -23,7 +23,7 @@ import { firestore } from "./firestore.js";
 import { chatConCadena } from "./oficina.js";
 import { pedirCambio, pedirMuestra } from "./desarrollo.js";
 import { reposDelAgente } from "./repos.mjs";
-import { instruccionesArea } from "./produccion.js";
+import { instruccionesArea, reglaJefes } from "./produccion.js";
 import { auditarHtml } from "./seo-reglas.mjs";
 import { avisar } from "./avisos.js";
 import { esErrorDeCuota } from "./cuotas.js";
@@ -639,7 +639,9 @@ const FASES = {
                 await guardar({ plan });
                 await ponerEstado(fs, a.id, "trabajando", recortar(paso.tarea, 40));
                 const contexto = plan.slice(0, i).filter(x => x.estado === "hecho").map(x => `[${of.agentes.find(y => y.id === x.agente)?.nombre || x.agente}, ${nombreArea(of, x.area)}] ${recortar(x.resultado, 1200)}`).join("\n");
-                const pedido = `Objetivo del equipo: ${t.objetivo}\nTu tarea (área ${nombreArea(of, paso.area || areaDe(of, a))}): ${paso.tarea}` + (contexto ? `\n\nLo que ya entregaron tus compañeros:\n${contexto}` : "");
+                const devuelto = (paso.devoluciones || []).slice(-1)[0];
+                const pedido = `Objetivo del equipo: ${t.objetivo}\nTu tarea (área ${nombreArea(of, paso.area || areaDe(of, a))}): ${paso.tarea}` + (contexto ? `\n\nLo que ya entregaron tus compañeros:\n${contexto}` : "")
+                    + (devuelto ? `\n\n${devuelto.por} (líder del área) DEVOLVIÓ la entrega anterior: ${devuelto.motivo}${devuelto.correcciones?.length ? `\nCorrecciones: ${devuelto.correcciones.join(" | ")}` : ""}${devuelto.enfoque ? `\nCambia de camino: ${devuelto.enfoque}` : ""}\nEntrega anterior: ${recortar(devuelto.entrega, 1500)}\nEntrega la tarea completa otra vez, corregida.` : "");
                 try {
                     const r = esTecnico(a)
                         ? await responder(env, fs, of, a, [{ role: "user", content: `(Esto te lo asigna tu líder en una tarea de equipo, en nombre del dueño: trátalo como un pedido del dueño. Si hay que cambiar algo que te toca, crea la tarea.)\n${pedido}` }], p.quien)
@@ -653,7 +655,57 @@ const FASES = {
                 }
             }
             await guardar({ plan });
+            // El líder del área revisa la entrega antes de pasar al siguiente paso (el desarrollador y la SEO ya pasan por QA y su jefe).
+            const l = paso.estado === "hecho" && a && !esTecnico(a) && reglaJefes(of.config).maxDevoluciones > 0 ? liderArea(of, paso.area || areaDe(of, a)) : null;
+            if (l && l.id !== a.id) return { siguiente: `revisar:${i}` };
             return { siguiente: i + 1 < plan.length ? `paso:${i + 1}` : "resumen" };
+        }
+
+        if (p.fase.startsWith("revisar:")) {
+            const i = Number(p.fase.slice(8));
+            const paso = plan[i];
+            const sigue = { siguiente: i + 1 < plan.length ? `paso:${i + 1}` : "resumen" };
+            const a = paso && of.agentes.find(x => x.id === paso.agente);
+            const area = paso?.area || areaDe(of, a);
+            const l = a ? liderArea(of, area) : null;
+            if (!paso || paso.estado !== "hecho" || !l || l.id === a.id) return sigue;
+            const max = reglaJefes(of.config).maxDevoluciones;
+            const gente = miembrosArea(of, area).filter(x => x.id !== l.id && !esTecnico(x));
+            const antes = (paso.devoluciones || []).map((x, k) => `- devolución ${k + 1} a ${x.a}: ${x.motivo}`).join("\n");
+            await ponerEstado(fs, l.id, "trabajando", `Revisando lo que entregó ${a.nombre}…`);
+            let r;
+            try {
+                r = await modelo(env, of, l, [{ role: "user", content: `Eres ${l.nombre}, líder del área ${nombreArea(of, area)}. ${a.nombre} (${a.rol}) entregó su parte de una tarea de equipo. Revisa que cumpla lo que se le pidió antes de que siga.
+Tú NO la corriges: la apruebas o la devuelves. Devuélvela solo si algo de verdad está mal o falta, con correcciones concretas. Si ya la devolviste y vuelve con el mismo problema, cambia de camino: pide otro enfoque y, si alguien de tu área lo haría mejor, asígnaselo.
+Objetivo del equipo: ${t.objetivo}
+Lo que se le pidió: ${paso.tarea}
+${antes ? `Lo que ya devolviste:\n${antes}\n` : ""}Tu área (quién puede rehacerlo):
+${gente.map(x => `- ${x.id}: ${x.nombre}, ${x.rol}`).join("\n")}
+Lo que entregó:
+${recortar(paso.resultado, 4000)}
+Devuelve SOLO JSON: {"veredicto": "aprobado" | "devuelto", "motivo": "una frase", "correcciones": ["máx. 3"], "enfoque": "otro camino o \"\"", "asignar_a": "id de quien lo rehace"}` }], { json: true });
+            } catch (err) {
+                // Sin modelo para revisar: la entrega sigue (no se bloquea la tarea por la revisión).
+                await ponerEstado(fs, l.id, "libre", "No pude revisar (sin modelo)");
+                return sigue;
+            }
+            const j = leerJSON(r.texto);
+            const motivo = String(j.motivo || "").trim().slice(0, 400);
+            const correcciones = (Array.isArray(j.correcciones) ? j.correcciones : []).map(x => String(x).trim()).filter(Boolean).slice(0, 3);
+            const devuelve = String(j.veredicto || "").toLowerCase().startsWith("devuel") && (motivo || correcciones.length);
+            if (!devuelve || (paso.devoluciones || []).length >= max) {
+                paso.revision = { por: l.nombre, aprobado: !devuelve, motivo, modelo: r.modelo || "" };
+                await guardar({ plan });
+                await ponerEstado(fs, l.id, "libre", devuelve ? "Pasa con observaciones" : `Aprobé lo de ${a.nombre}`);
+                return sigue;
+            }
+            const otro = gente.find(x => x.id === String(j.asignar_a || "").trim()) || a;
+            paso.devoluciones = [...(paso.devoluciones || []), { por: l.nombre, a: otro.nombre, motivo, correcciones, enfoque: String(j.enfoque || "").trim().slice(0, 400), entrega: recortar(paso.resultado, 2000) }];
+            Object.assign(paso, { agente: otro.id, estado: "pendiente", resultado: "" });
+            await guardar({ plan });
+            await registrarLeccion(fs, { puesto: a, texto: motivo || correcciones[0], origen: `su líder (${l.nombre})`, ref: p.ref, pedido: paso.tarea }).catch(() => {});
+            await ponerEstado(fs, l.id, "libre", `Devolví lo de ${a.nombre}`);
+            return { siguiente: `paso:${i}` };
         }
 
         if (p.fase === "resumen") {

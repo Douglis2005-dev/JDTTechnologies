@@ -735,6 +735,17 @@ function nodoTarea(ctx, t, abierta) {
         const tarea = document.createElement("span"); tarea.className = "of-paso-tarea"; tarea.textContent = p.tarea;
         cuerpo.append(h, tarea);
         if (p.resultado) { const r = document.createElement("p"); r.textContent = p.resultado; cuerpo.appendChild(r); }
+        // Lo que dijo el líder del área: cada devolución y su visto bueno final.
+        (p.devoluciones || []).forEach((d) => {
+            const r = document.createElement("p"); r.className = "of-paso-jefe";
+            r.textContent = `↩ ${d.por} lo devolvió${d.a ? ` (lo rehace ${d.a})` : ""}: ${d.motivo}${d.correcciones?.length ? " · " + d.correcciones.join(" | ") : ""}${d.enfoque ? " · otro camino: " + d.enfoque : ""}`;
+            cuerpo.appendChild(r);
+        });
+        if (p.revision) {
+            const r = document.createElement("p"); r.className = "of-paso-jefe";
+            r.textContent = p.revision.aprobado ? `✓ ${p.revision.por} lo aprobó${p.revision.motivo ? ": " + p.revision.motivo : ""}` : `⚠ ${p.revision.por} lo dejó pasar con observaciones: ${p.revision.motivo}`;
+            cuerpo.appendChild(r);
+        }
         li.append(av, cuerpo);
         ol.appendChild(li);
     });
@@ -942,6 +953,10 @@ function abrirHorario(ctx) {
     $("ofhVueltas").value = h.maxVueltasNota ?? HORARIO_BASE.maxVueltasNota;
     $("ofhVueltasDev").value = ctx.config?.desarrollo?.maxVueltas ?? 0;
     $("ofhInformeBloquea").checked = ctx.config?.desarrollo?.informeBloquea !== false;
+    const jf = ctx.config?.jefes || {};
+    $("ofhJefesActiva").checked = jf.activa !== false;
+    $("ofhJefesMax").value = jf.maxDevoluciones ?? 2;
+    $("ofhJefesCada").value = jf.intervenirCada ?? 3;
     const vz = ctx.config?.produccion?.variedad || {};
     $("ofhVarActiva").checked = vz.activa !== false;
     $("ofhVarEvitar").value = vz.evitarUltimos ?? 8;
@@ -1006,7 +1021,9 @@ async function guardarHorario(ctx) {
     }
     try {
         const maxVueltas = Math.max(0, Math.min(40, Math.floor(Number($("ofhVueltasDev").value)) || 0));
-        await guardarConfig(ctx, { ...ctx.config, produccion, desarrollo: { ...(ctx.config?.desarrollo || {}), maxVueltas, informeBloquea: $("ofhInformeBloquea").checked } });
+        const entero = (id, def, min, max) => { const n = Math.floor(Number($(id).value)); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : def; };
+        const jefes = { activa: $("ofhJefesActiva").checked, maxDevoluciones: entero("ofhJefesMax", 2, 0, 5), intervenirCada: entero("ofhJefesCada", 3, 0, 10) };
+        await guardarConfig(ctx, { ...ctx.config, produccion, jefes, desarrollo: { ...(ctx.config?.desarrollo || {}), maxVueltas, informeBloquea: $("ofhInformeBloquea").checked } });
         pintarResumenHorario(ctx);
         $("oficinaHorarioDialog").close();
     } catch (err) { ctx.setMsg($("ofhMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
