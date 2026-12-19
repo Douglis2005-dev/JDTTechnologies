@@ -1118,7 +1118,7 @@ async function aprenderDeValidacion(fs, errores) {
     const equipo = await cargarEquipo(fs);
     const esBanner = (e) => /^(banner|caption_banner)/.test(e) || /render_banner|El icono '/.test(e);
     for (const e of (errores || []).slice(0, 2)) {
-        const ag = esBanner(e) ? equipo.disenador : /^animador:|Escena de codigo «/.test(e) ? (equipo.animador || equipo.guionista) : equipo.guionista;
+        const ag = esBanner(e) ? equipo.disenador : /(?:^|\s)animador:|Escena de codigo «|hyperframes-composition:\/\//.test(sinAvisos(e)) ? (equipo.animador || equipo.guionista) : equipo.guionista;
         if (ag) await registrarLeccion(fs, { puesto: ag, texto: `El validador de los scripts marcó: ${e}`, origen: "validador" });
     }
 }
@@ -1280,8 +1280,10 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
     // Un script que se cae (TypeError, ImportError…) no es culpa del guion: va directo al desarrollador en vez de
     // pedirle a la guionista que «corrija» dos veces algo que no puede arreglar.
     if (esErrorDeCodigo(error)) return esperarIT(env, fs, p, { error, ejecucion });
-    if ((p.renderReparaciones || 0) < 2) {
-        const errores = [String(error || "").slice(-1200)];
+    // Lo que se cae en el código de Lia (su <script> en la composición) lo arregla Lia, no IT: le damos una vuelta más.
+    const deLia = errorDeLia(error);
+    if ((p.renderReparaciones || 0) < (deLia ? 3 : 2)) {
+        const errores = [sinAvisos(error).slice(-1200)];
         const reparada = await reparar(env, fs, p, errores);
         const progreso = avance(p, { cerrar: { rol: "render", estado: "error", detalle: errores[0] }, agregar: [...pasosReparacion(reparada, errores), GITHUB("scripts", "Validar de nuevo con los scripts")] });
         await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", ejecucion, errores, progreso, renderReparaciones: (p.renderReparaciones || 0) + 1, actualizadaEn: new Date() });
@@ -1289,11 +1291,24 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
         return { estado: "validando", reintento: true };
     }
     // Si se cayó un script (no el contenido), el desarrollador lo revisa. Va ANTES del aviso para que nada lo corte.
-    if (/Traceback|Error:|falló/.test(String(error || ""))) return esperarIT(env, fs, p, { error, ejecucion });
+    if (!deLia && /Traceback|Error:|falló/.test(String(error || ""))) return esperarIT(env, fs, p, { error, ejecucion });
     await fs.set(`Propuestas/${id}`, { estado: "error_previa", error: String(error || "").slice(-1500), ejecucion, progreso: avance(p, { cerrar: { rol: "render", estado: "error", detalle: String(error || "").slice(-600) } }), actualizadaEn: new Date() });
     await moverEquipo(fs, "jefe", "error", "No se pudo generar el video de muestra");
     await avisar(env, { titulo: "No se pudo generar la muestra", cuerpo: p.tema?.titulo || "", etiqueta: `propuesta-${id}` }, fs);
     return { estado: "error_previa" };
+}
+
+/** Quita los avisos que los scripts ponen antes del error (p. ej. «AVISO: ElevenLabs no disponible…; uso la voz local.»):
+ *  con ellos delante, el error no empezaba por «animador:» y le llegaba a la guionista y luego a IT en vez de a Lia. */
+export function sinAvisos(error) {
+    return String(error || "").replace(/AVISO:[^\n]*?\.(?:\s+|$)/g, "").trim();
+}
+/** ¿El render se cayó por el código que escribió Lia? (su <script> dentro de la composición, o un error que el script marca como del animador)
+ *  Los fallos dentro del KIT (assets/jdt-kit-*.js) sí pueden ser de los scripts: esos siguen yendo a IT si Lia no los resuelve. */
+export function errorDeLia(error) {
+    const t = sinAvisos(error);
+    if (/assets\/jdt-kit[\w-]*\.js/.test(t)) return false;
+    return /(?:^|\s)animador:|hyperframes-composition:\/\/|Escena de codigo «/.test(t);
 }
 
 /* ---------- Errores de los scripts: el área de IT entra sola ---------- */
@@ -1598,7 +1613,7 @@ async function reparar(env, fs, p, errores) {
     // Un error es del banner si el validador lo marca así o si falló el script del banner en el render
     // (antes los errores de render_banner.py le llegaban a la guionista y el banner nunca se corregía).
     const esBanner = (e) => /^(banner|caption_banner)/.test(e) || /render_banner|El icono '/.test(e);
-    const esAnimador = (e) => /^animador:|Escena de codigo «/.test(e);   // también los errores que salen del render de una escena de código
+    const esAnimador = (e) => /(?:^|\s)animador:|Escena de codigo «|hyperframes-composition:\/\//.test(sinAvisos(e));   // también los errores que salen del render (aunque traigan avisos delante)
     const delBanner = errores.some(esBanner);
     const delAnimador = errores.some(esAnimador);
     const delGuion = errores.some(e => !esBanner(e) && !esAnimador(e));
