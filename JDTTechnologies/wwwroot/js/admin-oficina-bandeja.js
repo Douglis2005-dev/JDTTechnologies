@@ -74,6 +74,7 @@ export function iniciarBandeja(ctx) {
     }));
 
     let propuestas = [];
+    const tarjetas = new Map();   // id -> { firma, nodo }: la tarjeta pintada y con qué datos se pintó
     // El usuario puede abrir o cerrar el progreso; se respeta aunque la tarjeta se vuelva a pintar.
     ctx.progresoAbierto = ctx.progresoAbierto || new Map();
     const reloj = setInterval(() => document.querySelectorAll("[data-of-desde]").forEach(n => { n.textContent = duracion(n.dataset.ofDesde); }), 1000);
@@ -82,8 +83,27 @@ export function iniciarBandeja(ctx) {
         const visibles = propuestas.filter(p => filtro === "todas" ? true
             : filtro === "activas" ? !["publicada", "rechazada", "descartada"].includes(p.estado) || p.rechazo?.estado === "por_analizar" || cambiosDe(ctx, p.id).some(abierto)
             : p.estado === filtro);
-        lista.innerHTML = "";
-        visibles.forEach(p => lista.appendChild(tarjeta(ctx, p)));
+        // Solo se rehace la tarjeta que cambió, y en su sitio: antes se borraba toda la bandeja en cada avance del equipo
+        // (cada minuto), así que se cerraba lo que tenías abierto, se perdía el motivo que estabas escribiendo y el video se detenía.
+        const deseadas = visibles.map(p => {
+            const firma = JSON.stringify([p, cambiosDe(ctx, p.id), !!ctx.canEdit]);
+            const previa = tarjetas.get(p.id);
+            if (previa && previa.firma === firma) return previa.nodo;
+            const nodo = tarjeta(ctx, p);
+            nodo.dataset.ofId = p.id;
+            if (previa) pasarEstado(previa.nodo, nodo);
+            tarjetas.set(p.id, { firma, nodo });
+            return nodo;
+        });
+        deseadas.forEach((nodo, i) => {
+            const actual = lista.children[i];
+            if (actual === nodo) return;
+            if (actual && actual.dataset.ofId === nodo.dataset.ofId) lista.replaceChild(nodo, actual);   // la misma propuesta, con datos nuevos
+            else lista.insertBefore(nodo, actual || null);
+        });
+        while (lista.children.length > deseadas.length) lista.lastElementChild.remove();
+        const vivas = new Set(visibles.map(p => p.id));
+        for (const id of [...tarjetas.keys()]) if (!vivas.has(id)) tarjetas.delete(id);
         $("ofBandejaVacio").hidden = visibles.length > 0;
         const pend = propuestas.filter(p => p.estado === "pendiente" || cambiosDe(ctx, p.id).some(c => c.estado === "cambio_listo")).length;
         $("ofBandejaPend").textContent = pend;
@@ -96,7 +116,8 @@ export function iniciarBandeja(ctx) {
     }
     // Los cambios de código del desarrollador viven en la misma colección (clase "cambio"): los que salen de una
     // propuesta (rechazo o script que falló) se ven dentro de esa propuesta; los demás, como tareas del equipo.
-    const q = query(collection(ctx.db, "Propuestas"), orderBy("creadaEn", "desc"), limit(40));
+    // 80 y no 40: los cambios de código viven en la misma colección y, con varios rechazos, empujaban fuera a propuestas pendientes.
+    const q = query(collection(ctx.db, "Propuestas"), orderBy("creadaEn", "desc"), limit(80));
     const unsub = onSnapshot(q, (snap) => {
         const todos = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         propuestas = todos.filter(p => p.clase !== "cambio");
@@ -155,6 +176,22 @@ async function producirAhora(ctx) {
     } catch (err) {
         ctx.setMsg(msg, "No se pudo producir: " + err.message, "error");
     } finally { btn.disabled = false; }
+}
+
+/** Lo que el dueño tenía abierto o escrito en una tarjeta pasa a la tarjeta nueva cuando cambian sus datos. */
+function pasarEstado(viejo, nuevo) {
+    const dv = viejo.querySelectorAll("details"), dn = nuevo.querySelectorAll("details");
+    dv.forEach((d, i) => { if (dn[i] && dn[i].className === d.className) dn[i].open = d.open; });
+    const tv = viejo.querySelectorAll("textarea"), tn = nuevo.querySelectorAll("textarea");
+    tv.forEach((t, i) => {
+        if (!tn[i] || !t.value) return;
+        tn[i].value = t.value;
+        const caja = tn[i].closest(".of-rechazo");
+        if (caja) caja.hidden = false;
+        if (document.activeElement === t) { tn[i].focus(); tn[i].setSelectionRange(t.selectionStart, t.selectionEnd); }
+    });
+    const vv = viejo.querySelector("video"), vn = nuevo.querySelector("video");
+    if (vv && vn && vv.currentSrc && vn.src === vv.src) { vn.currentTime = vv.currentTime; if (!vv.paused) vn.play().catch(() => {}); }
 }
 
 function tarjeta(ctx, p) {
@@ -453,9 +490,16 @@ function pintarCambios(ctx) {
     const lista = (ctx.cambios || []).filter(c => !c.propuestaId || !ids.has(c.propuestaId));
     ctx.cambiosTarea = lista;
     ctx.repintarCambios = () => pintarCambios(ctx);
+    // Lo abierto o escrito en una tarjeta de cambio se conserva al repintar (el motivo de un rechazo, el diff desplegado).
+    const antes = new Map([...cont.children].filter(n => n.dataset?.ofId).map(n => [n.dataset.ofId, n]));
     cont.innerHTML = "";
     const visibles = lista.filter(c => pasaFiltroTarea(ctx, c.estado));
-    visibles.slice(0, 15).forEach(c => cont.appendChild(tarjetaCambio(ctx, c)));
+    visibles.slice(0, 15).forEach(c => {
+        const nodo = tarjetaCambio(ctx, c);
+        nodo.dataset.ofId = c.id;
+        if (antes.has(c.id)) pasarEstado(antes.get(c.id), nodo);
+        cont.appendChild(nodo);
+    });
     ctx.cambiosVisibles = visibles.length;
     ctx.actualizarVacioTareas?.();
     const pend = lista.filter(c => c.estado === "cambio_listo").length;

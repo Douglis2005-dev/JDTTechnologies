@@ -19,7 +19,7 @@
  *
  * Firestore: Propuestas/{id}, OficinaLecciones/{id}, Oficina/produccion (contador del día).
  */
-import { chatConCadena } from "./oficina.js";
+import { chatConCadena, unirSistema } from "./oficina.js";
 import { firestore } from "./firestore.js";
 import { memoria, cadenaOrdenada, registrarLeccion, anotar } from "./desempeno.js";
 import { muestraLista, pedirCambio, avanzarDesarrollo, vigilarDesarrollo, revisarTendencias, revisarPruebasWeb, propuestasEn } from "./desarrollo.js";
@@ -27,7 +27,7 @@ import { atenderPedidos } from "./conversaciones.js";
 import { revisarPosicion } from "./posicionamiento.js";
 import { avisar } from "./avisos.js";
 import { esErrorDeCuota } from "./cuotas.js";
-import { normalizarInforme, textoInforme } from "./informe.mjs";
+import { normalizarInforme, textoInforme, tieneGraves } from "./informe.mjs";
 import { reglaVariedad, elegirConcepto, conceptoPorId, directivaConcepto, revisarVariedad, huella, elegirComponentes, directivaComponentes, revisarComponentes, huellaComponentes } from "./variedad.mjs";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
@@ -318,7 +318,7 @@ function herramientas(env, p, equipo, config, fs = null) {
             const ag = equipo[rol];
             const r = await chatConCadena(env, {
                 modelos: (await cadenaOrdenada(fs, ag, cadena(ag))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
-                sistema: [ag?.prompt || "", instruccionesArea(config, ag), await memoria(fs, ag), sistemaExtra, "Solo produces texto/JSON: no subes, publicas ni envías nada, y no tienes acceso a Google Drive ni a otros sistemas."].filter(Boolean).join("\n\n"),
+                sistema: unirSistema([ag?.prompt || "", instruccionesArea(config, ag), await memoria(fs, ag)], sistemaExtra, "Solo produces texto/JSON: no subes, publicas ni envías nada, y no tienes acceso a Google Drive ni a otros sistemas."),
                 mensajes: [{ role: "user", content: pedido }],
                 // Tope de intentos por etapa: el worker tiene ~50 peticiones por ejecución y, si se pasan, ni se guarda el error
                 // y la etapa se queda «trabajando» hasta que vence el candado (igual que el desarrollador en desarrollo.js).
@@ -429,7 +429,7 @@ Candidatos de Leo: ${JSON.stringify(t.candidatos).slice(0, 2500)}
 Temas propios para el BANNER (debe ser un tema DISTINTO al del Reel): ${t.ctx.temas.slice(0, 8).map(x => `${x.titulo} (${x.url})`).join(" | ")}
 Lecciones del dueño (cúmplelas): ${t.ctx.lecciones || "ninguna aún"}${notasTxt(t)}${aprende(t, "jefe")}
 
-Devuelve {"tema":{"titulo":"...","url":"...","servicio":"..."},"slug":"3-5 palabras en minúsculas con guiones","banner_tema":{"titulo":"...","url":"jdt:..."},"brief_guion":"instrucciones concretas para la guionista: ángulo, gancho de los primeros 2 segundos, formato narrativo, metáfora visual","brief_banner":"instrucciones para el diseñador"}`);
+Devuelve {"tema":{"titulo":"...","url":"...","servicio":"..."},"slug":"3-5 palabras en minúsculas con guiones","banner_tema":{"titulo":"...","url":"jdt:..."},"brief_guion":"instrucciones concretas para la guionista: ángulo, gancho de los primeros 2 segundos, formato narrativo, metáfora visual","brief_banner":"instrucciones para el diseñador SOBRE EL TEMA DEL BANNER (banner_tema), no sobre el del Reel"}`);
         plan.tema = limpiarTema(plan.tema); plan.banner_tema = limpiarTema(plan.banner_tema);
         t.plan = plan;
         Object.assign(h.extra, { tema: plan.tema || {}, tipo, banner_tema: plan.banner_tema || {} });   // la bandeja ya muestra el título
@@ -505,6 +505,7 @@ Devuelve {"guion": {...formato de arriba...}, "caption": "..."}`);
     async banner(h, p) {
         const t = p.trabajo;
         t.banner = await h.llamar("disenador", SIS_BANNER(), `Tema del banner: ${t.plan.banner_tema?.titulo}
+El banner trata SOLO de ese tema (es distinto al del Reel). Si el brief habla de otro tema, manda el tema del banner.
 Brief de Dana: ${t.plan.brief_banner}${notasTxt(t)}${aprende(t, "disenador")}
 Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
         h.termina("disenador", `Banner: ${(t.banner.banner || t.banner).titulo || "?"}`, "Banner entregado");
@@ -616,10 +617,25 @@ Devuelve {"decision": "aprobar" | "cambiar_camino", "motivo": "una o dos frases"
         const jefe = h.equipo["agente:" + rj.jefe], autor = h.equipo[rj.rolRehace || rj.rol];
         if (!jefe) { delete t.revJefe; return continuar(h, p, rj.cont); }
         const rol = "agente:" + jefe.id, info = QUE_JEFE[rj.que], { maxDevoluciones } = reglaJefes(h.config);
+        // Sin entrega no hay nada que aprobar: antes el jefe respondía «Aprobado: no hay entrega para evaluar» y la pieza seguía vacía.
+        // Se devuelve sola (sin gastar una llamada al modelo) a quien la tenía que hacer.
+        if (sinEntrega(t, rj.que)) {
+            const motivoVacio = `No llegó ${info.txt}: no hay nada que revisar`;
+            if (rj.historial.length >= maxDevoluciones) {
+                h.termina(rol, `${motivoVacio} y ya se devolvió ${rj.historial.length} veces.`, "Sin entrega", "error");
+                throw new Error(`${autor?.nombre || "El equipo"} no entregó ${info.txt} tras ${rj.historial.length} devoluciones.`);
+            }
+            rj.historial.push({ a: autor?.nombre || rj.rol, motivo: motivoVacio, correcciones: [`Entrega ${info.txt} completa`], enfoque: "" });
+            rj.rolRehace = rj.rolRehace || rj.rol;
+            h.termina(rol, `Devuelto a ${autor?.nombre || "quien lo hizo"}: ${motivoVacio}`, "Devolví la entrega");
+            h.empieza(rj.rolRehace, `Rehacer ${info.corto} (devuelto por ${jefe.nombre}, vez ${rj.historial.length})`);
+            return "rehacer_jefe";
+        }
         const gente = companerosDe(h.config, agentesDe(h.equipo), jefe);
         const antes = rj.historial.map((x, i) => `- devolución ${i + 1} a ${x.a}: ${x.motivo}${x.correcciones.length ? ` · ${x.correcciones.join(" | ")}` : ""}${x.enfoque ? ` · otro camino: ${x.enfoque}` : ""}`).join("\n");
         const r = await h.llamar(rol, `${reglasDeEntrega(rj.que, h.config)}\n\nRespondes SOLO JSON.`, `Eres ${jefe.nombre}, jefe del área. ${autor?.nombre || "Tu equipo"} te entregó ${info.txt}. Antes de que siga, revisa que cumpla lo que se pidió y las reglas de arriba.
-Tú NO la corriges: la apruebas o la devuelves. Devuélvela solo por algo que de verdad esté mal o falte y que quien la hizo PUEDA arreglar dentro de su entrega, con correcciones concretas (no por gustos). Cada devolución gasta cuota de los modelos: si lo esencial está bien, apruébala. Ignora «escenas_codigo», «hyperframes» y el «tipo» de las escenas animadas: los pone el sistema.
+Tú NO la corriges: la apruebas o la devuelves. Devuélvela solo por algo que de verdad esté mal o falte y que quien la hizo PUEDA arreglar dentro de su entrega, con correcciones concretas (no por gustos).
+NO inventes requisitos: pide solo lo que está en «Lo que se pidió», en las reglas de arriba o en las lecciones del dueño. Nada de colores, fondos, íconos, tamaños de letra, escenas o elementos que nadie pidió, y ningún color fuera de la paleta de las reglas. El estilo y las ideas visuales son decisión de quien hizo la entrega (tiene libertad creativa): no se devuelven. Cada devolución gasta cuota de los modelos: si lo esencial está bien, apruébala. Ignora «escenas_codigo», «hyperframes» y el «tipo» de las escenas animadas: los pone el sistema.
 QUÉ ENTRA EN ESTA ENTREGA: ${info.alcance}
 Las lecciones del dueño hablan de todo el video: aplica solo las que tocan a esta entrega.
 Si ya la devolviste y vuelve con el mismo problema, cambia de camino: pide otro enfoque y, si alguien de tu área lo haría mejor, asígnaselo.
@@ -910,6 +926,13 @@ function encargoDe(t, que) {
     return (base + (extra ? "\n" + extra : "")).slice(0, 4500);
 }
 /** La entrega, recortada a lo que el jefe necesita leer. */
+/** ¿La entrega llegó vacía? (p. ej. la animación sin HTML ni código, o un guion sin escenas). */
+export function sinEntrega(t, que) {
+    if (que === "guion") return !((t.guion?.guion || t.guion)?.escenas?.length);
+    if (que === "banner") return !t.banner || !Object.keys(t.banner.banner || t.banner).length;
+    const g = t.guion?.guion || t.guion;
+    return !String(g?.hyperframes || "").trim() && !Object.keys(g?.escenas_codigo || {}).length;
+}
 function entregaDe(t, que) {
     if (que === "guion") return vistaGuion(t.guion).slice(0, 5000);
     if (que === "banner") return JSON.stringify(t.banner).slice(0, 2000);
@@ -1262,6 +1285,19 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) return { error: "no existe" };
     if (p.clase === "cambio") return muestraLista(fs, p, { ok, resultado, commit, error, ejecucion }, env);
+    // Un video que salió pero con fallos graves en la inspección (voz que dice palabras que no están, voz cortada, sin audio)
+    // no llega a tu bandeja: se repara y se renderiza otra vez (la voz se vuelve a generar). Si no se arregla, llega marcado.
+    const infPrevio = ok ? normalizarInforme(resultado?.informe) : null;
+    if (ok && tieneGraves(infPrevio) && (p.renderReparaciones || 0) < 2
+        && (await fs.get("Oficina/config").catch(() => null))?.desarrollo?.informeBloquea !== false) {
+        const errores = infPrevio.graves.map(g => "inspección: " + g);
+        const reparada = await reparar(env, fs, p, errores);
+        const progreso = avance(p, { cerrar: { rol: "render", estado: "error", detalle: "La inspección del video encontró: " + errores.join(" | ") },
+            agregar: [...pasosReparacion(reparada, errores), GITHUB("scripts", "Validar de nuevo con los scripts")] });
+        await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", ejecucion, errores, progreso, renderReparaciones: (p.renderReparaciones || 0) + 1, actualizadaEn: new Date() });
+        await despachar(env, "oficina-validar", { ...p, ...reparada, id });
+        return { estado: "validando", reintento: true, motivo: "fallos graves en la inspección" };
+    }
     if (ok) {
         const raw = (rel) => `https://raw.githubusercontent.com/${REPO_CONTENIDO}/oficina-previas/previas/${id}/${rel}`;
         const voz = resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : `voz local${resultado.voz?.voz ? ` (${resultado.voz.voz})` : ""}`;
@@ -1628,7 +1664,7 @@ async function reparar(env, fs, p, errores) {
         salida._agentes = { ...(salida._agentes || {}), [rol]: ag?.nombre || rol };
         const r = await chatConCadena(env, {
             modelos: (await cadenaOrdenada(fs, ag, cadena(ag))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
-            sistema: [ag?.prompt || "", instruccionesArea(config, ag), await memoria(fs, ag), sistema].filter(Boolean).join("\n\n"), mensajes: [{ role: "user", content: pedido }], json: true, agente: ag?.id || rol, prioridad: "baja"   // reparar en bucle es lo que más cuota gasta
+            sistema: unirSistema([ag?.prompt || "", instruccionesArea(config, ag), await memoria(fs, ag)], sistema), mensajes: [{ role: "user", content: pedido }], json: true, agente: ag?.id || rol, prioridad: "baja"   // reparar en bucle es lo que más cuota gasta
         });
         salida._modelos[rol] = r.modelo;
         return leerJSON(r.texto);

@@ -20,7 +20,7 @@
  */
 import { memoria, cadenaOrdenada, registrarLeccion, anotar, leccionDeChat } from "./desempeno.js";
 import { firestore } from "./firestore.js";
-import { chatConCadena } from "./oficina.js";
+import { chatConCadena, unirSistema } from "./oficina.js";
 import { pedirCambio, pedirMuestra } from "./desarrollo.js";
 import { reposDelAgente } from "./repos.mjs";
 import { instruccionesArea, reglaJefes } from "./produccion.js";
@@ -121,7 +121,11 @@ export async function avanzarPedido(env, id, fs = firestore(env)) {
     // Cada toma lleva su propio sello: si esta ejecución se cortó o tardó más que el bloqueo y otra ya retomó el pedido,
     // la vieja no debe escribir una segunda respuesta (vigente() lo comprueba antes de guardar).
     const sello = Math.random().toString(36).slice(2, 10);
-    await fs.set(`${COL}/${id}`, { tomadoEn: new Date(), tomas, sello });
+    // Candado condicional: si otra ejecución (el cron o la página) tomó el pedido entre la lectura y esta escritura, se cede
+    // aquí mismo en vez de llamar a los modelos dos veces (antes las dos gastaban cuota y solo una guardaba).
+    const fsCand = fs.setSiNoCambio ? fs : null;
+    if (fsCand && !(await fsCand.setSiNoCambio(`${COL}/${id}`, { tomadoEn: new Date(), tomas, sello }, p._actualizado))) return { id, estado: "pendiente", fase: p.fase, ocupado: true };
+    if (!fsCand) await fs.set(`${COL}/${id}`, { tomadoEn: new Date(), tomas, sello });
     p.vigente = async () => (await fs.get(`${COL}/${id}`).catch(() => null))?.sello === sello;
     const of = await cargarOficina(fs);
     try {
@@ -302,7 +306,7 @@ async function modelo(env, of, agente, mensajes, { json = false, extra = "" } = 
     const catalogo = Array.isArray(of.config.modelos) ? of.config.modelos : [];
     const cadena = agente.modelos?.length ? agente.modelos : catalogo.map(m => m.id);
     const limites = Object.fromEntries(catalogo.map(m => [m.id, m.limiteDia || 0]));
-    const sistema = [agente.prompt || "", reglasGenerales(of), instruccionesArea(of.config, agente), await memoria(of.fs, agente), extra, estadoReal(of, agente)].filter(Boolean).join("\n\n");
+    const sistema = unirSistema([agente.prompt || "", reglasGenerales(of), instruccionesArea(of.config, agente), await memoria(of.fs, agente)], extra, estadoReal(of, agente));
     const orden = await cadenaOrdenada(of.fs, agente, cadena);
     return chatConCadena(env, { modelos: orden.map(id => ({ id, limiteDia: limites[id] || 0 })), sistema, mensajes, json, limiteMs: LIMITE_MODELO_MS, agente: agente.id, prioridad: "alta" });
 }

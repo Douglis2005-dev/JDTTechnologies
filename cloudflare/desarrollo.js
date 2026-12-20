@@ -20,7 +20,7 @@
  * mismas reglas de lectura que la bandeja). Oficina/desarrollo guarda el turno en curso.
  */
 import { normalizarInforme, tieneGraves } from "./informe.mjs";
-import { chatConCadena } from "./oficina.js";
+import { chatConCadena, unirSistema } from "./oficina.js";
 import { registrarLeccion, memoria, lineaDeError, anotar, cadenaOrdenada, puestoDe } from "./desempeno.js";
 import { firestore } from "./firestore.js";
 import { leerJSON, cadena, limiteDe, despacharPropuesta, instruccionesArea, reintentarPrevias, liderDe, reglaJefes } from "./produccion.js";
@@ -450,8 +450,10 @@ export async function avanzarDesarrollo(env, fs = firestore(env), abiertos = nul
         await soltar(fs, { paso: null, enCurso: "" });
         return { id, etapa, error: msg, final: true, cortado: true };
     }
+    // Candado condicional sobre Oficina/desarrollo: si otro turno lo tomó desde que se leyó, se cede (no se trabaja dos veces).
+    if (fs.setSiNoCambio) { if (!(await fs.setSiNoCambio("Oficina/desarrollo", { enCurso: id, paso: { etapa, en: new Date() } }, d._actualizado))) return { ocupado: etapa }; }
+    else await fs.set("Oficina/desarrollo", { enCurso: id, paso: { etapa, en: new Date() } });
     await fs.set(`Propuestas/${id}`, { tomasDev: tomas });
-    await fs.set("Oficina/desarrollo", { enCurso: id, paso: { etapa, en: new Date() } });
     if (c.destino === "repo") {
         // El acceso se puede quitar desde la página: se usa la configuración de ahora, no la de cuando se pidió.
         const vigente = await repoVigente(fs, c);
@@ -1159,7 +1161,7 @@ async function llamar(env, fs, dev, sistema, pedido, claves = []) {
     const config = (await fs.get("Oficina/config")) || {};
     const r = await chatConCadena(env, {
         modelos: (await cadenaOrdenada(fs, dev, cadena(dev))).map(id => ({ id, limiteDia: limiteDe(config, id) })),
-        sistema: [dev.prompt || "", instruccionesArea(config, dev), await memoria(fs, dev), sistema].filter(Boolean).join("\n\n"),
+        sistema: unirSistema([dev.prompt || "", instruccionesArea(config, dev), await memoria(fs, dev)], sistema),
         mensajes: [{ role: "user", content: pedido }],
         json: true, claves, limiteMs: LIMITE_ETAPA_MS, maxCaracteres: MAX_CODIGO + 20000, noRecortar: true, agente: dev.id, prioridad: "normal", maxLlamadas: MAX_LLAMADAS_TURNO
     });

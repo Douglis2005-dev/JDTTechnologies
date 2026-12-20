@@ -1246,9 +1246,18 @@ async function probarEnrutador(ctx) {
 function wireUI(ctx) {
     const $ = ctx.$;
     $("ofCerrarChat").addEventListener("click", () => cerrarChat(ctx));
+    // El mensaje es una caja de varias líneas (antes una sola línea de 2 000 caracteres): Enter envía, Mayús + Enter baja de línea
+    // y la caja crece hasta ~6 líneas, para poder dar instrucciones largas por partes.
+    const caja = $("ofInput");
+    const crecer = () => { caja.style.height = "auto"; caja.style.height = Math.min(caja.scrollHeight, 160) + "px"; };
+    caja.addEventListener("input", crecer);
+    caja.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("ofForm").requestSubmit(); }
+    });
     $("ofForm").addEventListener("submit", (e) => {
         e.preventDefault();
-        const t = $("ofInput").value; $("ofInput").value = "";
+        const t = caja.value; caja.value = ""; crecer();
+        if (!t.trim()) return;
         enviarMensaje(ctx, t);
     });
     $("ofEquipoForm").addEventListener("submit", (e) => {

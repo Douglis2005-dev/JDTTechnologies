@@ -572,7 +572,7 @@ export function crearEscena(canvas, { onClick } = {}) {
         // Etiqueta con el nombre
         g.font = "5px 'Inter', sans-serif"; g.textAlign = "center";
         const w = Math.ceil(g.measureText(a.nombre).width) + 6;
-        const ty = Math.round(p.y) + 3;
+        const ty = Math.round(p.y) + 3 + (p.bajarEtiqueta || 0);
         g.fillStyle = sel ? C.oro : "rgba(7,10,28,.72)";
         g.fillRect(Math.round(p.x - w / 2), ty, w, 7);
         g.fillStyle = sel ? C.oscuro : C.blanco;
@@ -628,7 +628,26 @@ export function crearEscena(canvas, { onClick } = {}) {
         g.fillStyle = v; g.fillRect(0, 0, W, H);
     }
 
+    let oculta = false;
+    /** Las etiquetas de nombre que se pisarían (gente parada junta) bajan un renglón hasta que no se tocan. */
+    function separarEtiquetas(lista) {
+        g.font = "5px 'Inter', sans-serif";
+        const puestas = [];
+        for (const p of [...lista].sort((a, b) => a.y - b.y || a.x - b.x)) {
+            const w = Math.ceil(g.measureText(p.a.nombre + (p.a.esJefe ? " ★" : "")).width) + 6;
+            const x0 = p.x - w / 2, x1 = p.x + w / 2;
+            let ty = Math.round(p.y) + 3, baja = 0;
+            while (baja < 24 && puestas.some(q => x0 < q.x1 + 1 && x1 > q.x0 - 1 && ty + baja < q.y1 + 1 && ty + baja + 7 > q.y0 - 1)) baja += 8;
+            p.bajarEtiqueta = baja;
+            puestas.push({ x0, x1, y0: ty + baja, y1: ty + baja + 7 });
+        }
+    }
+
     function cuadro() {
+        // Si la oficina no se ve (otra pestaña del admin u otra ventana), no se dibuja: antes seguía a ~60 cuadros por segundo
+        // y en el celular gastaba batería. Se mira de nuevo cada medio segundo.
+        if (document.hidden || !canvas.isConnected || canvas.offsetParent === null) { oculta = true; raf = setTimeout(() => { raf = requestAnimationFrame(cuadro); }, 500); return; }
+        if (oculta) { oculta = false; ajustar(); }   // al volver a verse, el tamaño puede haber cambiado
         t++;
         g.setTransform(escala, 0, 0, escala, 0, 0);
         g.imageSmoothingEnabled = false;
@@ -648,6 +667,7 @@ export function crearEscena(canvas, { onClick } = {}) {
         ].sort((a, b) => a.y - b.y);
         objetos.forEach(o => o.d());
         luz();
+        separarEtiquetas(lista);
         lista.sort((a, b) => (a.id === seleccionado) - (b.id === seleccionado)).forEach(encima);
         raf = requestAnimationFrame(cuadro);
     }
@@ -680,6 +700,6 @@ export function crearEscena(canvas, { onClick } = {}) {
         sincronizar, ajustar,
         seleccionar: (id) => { seleccionado = id; },
         reunion: (on) => { reunion = on; personas.forEach(p => ir(p, destino(p))); },
-        detener: () => cancelAnimationFrame(raf)
+        detener: () => { cancelAnimationFrame(raf); clearTimeout(raf); window.removeEventListener("resize", ajustar); }
     };
 }

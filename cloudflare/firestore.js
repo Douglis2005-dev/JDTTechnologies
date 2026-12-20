@@ -77,6 +77,8 @@ export function firestore(env, { memoConfig = 0 } = {}) {
             if (memo && memoCfg.valor !== undefined && Date.now() - memoCfg.t < memoConfig) return memoCfg.valor ? structuredClone(memoCfg.valor) : null;
             const d = await pedir(`${base}/${ruta}`);
             const valor = d ? { id: d.name.split("/").pop(), ...desdeCampos(d.fields || {}) } : null;
+            // Hora de la última escritura, para candados (setSiNoCambio). No enumerable: no se copia al guardar con {...doc}.
+            if (valor && d.updateTime) Object.defineProperty(valor, "_actualizado", { value: d.updateTime, enumerable: false });
             if (memo) { memoCfg.t = Date.now(); memoCfg.valor = valor; }
             return valor;
         },
@@ -152,6 +154,26 @@ export function firestore(env, { memoConfig = 0 } = {}) {
         async borrar(ruta) {
             const r = await fetch(`${base}/${ruta}`, { method: "DELETE", headers: { Authorization: "Bearer " + await token() } });
             if (!r.ok && r.status !== 404) throw new Error(`Firestore ${r.status}: no se pudo borrar ${ruta}`);
+        },
+        /** Suma n a un campo numérico en el servidor (atómico: dos ejecuciones a la vez no se pisan). Crea el documento si no existe. */
+        async incrementar(ruta, campo, n = 1) {
+            await pedir(`https://firestore.googleapis.com/v1/projects/${proyecto}/databases/${db}/documents:commit`, {
+                method: "POST",
+                body: JSON.stringify({ writes: [{ transform: { document: `${raiz}/${ruta}`,
+                    fieldTransforms: [{ fieldPath: "`" + campo.replace(/`/g, "\\`") + "`", increment: { integerValue: String(n) } }] } }] })
+            });
+        },
+        /** Toma un candado solo si el documento no cambió desde que se leyó (precondición updateTime). Devuelve false si otro se adelantó. */
+        async setSiNoCambio(ruta, datos, actualizado) {
+            if (!actualizado) { await this.set(ruta, datos); return true; }
+            const mask = Object.keys(datos).map(k => "updateMask.fieldPaths=" + encodeURIComponent("`" + k.replace(/`/g, "\\`") + "`")).join("&");
+            try {
+                await pedir(`${base}/${ruta}?${mask}&currentDocument.updateTime=${encodeURIComponent(actualizado)}`, { method: "PATCH", body: JSON.stringify({ fields: aCampos(datos) }) });
+                return true;
+            } catch (err) {
+                if (/Firestore (400|409|412)/.test(err.message) && /precondition|FAILED_PRECONDITION|does not match|update time/i.test(err.message)) return false;
+                throw err;
+            }
         },
         /** Varias actualizaciones en una sola petición: [{ ruta, datos }] */
         async lote(cambios) {

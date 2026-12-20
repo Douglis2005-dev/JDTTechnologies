@@ -26,12 +26,21 @@ const PAGINAS = [
 ];
 
 // Encabezados que antes ponía HomeController en /admin
+// X-Frame-Options / frame-ancestors: nadie puede meter el panel dentro de otra página (clickjacking sobre «Aprobar»).
 const ENCABEZADOS = `/admin
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-store
+  X-Frame-Options: DENY
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin
 /admin/*
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-store
+  X-Frame-Options: DENY
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin
 `;
 
 const leer = async (rel) => (await fs.readFile(path.join(PROYECTO, rel), "utf8")).replace(/^﻿/, "");

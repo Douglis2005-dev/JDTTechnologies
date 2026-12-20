@@ -41,6 +41,24 @@ const LIMITE_CHAT_MS = 75000;      // el chat del admin nunca espera más que es
 const ES_TEMPORAL = /HTTP (429|500|502|503|504)|tiempo de espera|high demand|overloaded|rate-limited/i;
 const MAX_MENSAJES = 20;
 const MAX_CARACTERES = 24000;
+export const MAX_SISTEMA = 16000;   // tope del prompt de sistema que se manda a un modelo
+
+/**
+ * Arma el prompt de sistema sin perder las reglas de la tarea. Antes se unía todo y se cortaba al final: lo que se perdía era
+ * justo lo último (formato de salida, prohibidos, colores), y las instrucciones largas del dueño tumbaban la tarea.
+ * Ahora `tarea` (y `cola`) van enteras y lo que se recorta, si hace falta, son las partes del dueño/área/lecciones.
+ */
+export function unirSistema(partes, tarea = "", cola = "", max = MAX_SISTEMA) {
+    const fijo = [tarea, cola].filter(Boolean).join("\n\n");
+    const libres = (partes || []).map(x => String(x || "").trim()).filter(Boolean);
+    const cupo = Math.max(1500, max - fijo.length - 70 * (libres.length + 1));   // 70: separadores y la nota de recorte
+    const total = libres.reduce((n, x) => n + x.length, 0);
+    const ajustadas = total <= cupo ? libres : libres.map(x => {
+        const n = Math.max(300, Math.floor(x.length * cupo / total));
+        return x.length <= n ? x : x.slice(0, n - 40).trimEnd() + "\n[…recortado para que quepan las reglas de la tarea…]";
+    });
+    return [...ajustadas, fijo].filter(Boolean).join("\n\n");
+}
 
 /**
  * Atiende las rutas de la oficina. "prefijo" es donde vive dentro del sitio (p. ej. "/api/oficina").
@@ -57,7 +75,7 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
             // Avisos de GitHub Actions (con secreto compartido, sin sesión de Firebase)
             const avisos = { "/validado": validado, "/previa-lista": previaLista, "/render-listo": renderListo, "/cambio-probado": cambioProbado, "/cambio-aplicado": cambioAplicado };
             if (request.method === "POST" && avisos[ruta]) {
-                if (!env.OFICINA_SECRETO || request.headers.get("X-Oficina-Secreto") !== env.OFICINA_SECRETO) throw conEstado("Secreto inválido", 401);
+                if (!env.OFICINA_SECRETO || !(await iguales(request.headers.get("X-Oficina-Secreto") || "", env.OFICINA_SECRETO))) throw conEstado("Secreto inválido", 401);
                 return responder(await avisos[ruta](env, await request.json()));
             }
 
@@ -65,7 +83,7 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
 
             if (ruta === "/posicion/revisar" && request.method === "POST") return responder(await revisarAhora(env, usuario.email));
             if (ruta === "/producir" && request.method === "POST") {
-                // No se produce aquí: el navegador no espera. El turno de cada 5 min la atiende (worker.js).
+                // No se produce aquí: el navegador no espera. El turno de cada minuto la atiende (worker.js).
                 return responder(await solicitarProduccion(env, usuario.email));
             }
             const accion = ruta.match(/^\/propuestas\/([A-Za-z0-9_-]+)\/(aprobar|rechazar|reintentar|borrar|pausar|continuar)$/);
@@ -169,7 +187,10 @@ async function chat(body, env) {
         .slice(-MAX_MENSAJES)
         .map(m => ({ role: m.role, content: m.content.slice(0, Math.min(body.maxCaracteres || MAX_CARACTERES, 250000)) }));   // el desarrollador manda scripts enteros
     if (!mensajes.length || mensajes[mensajes.length - 1].role !== "user") throw conEstado("El último mensaje debe ser del usuario", 400);
-    const sistema = String(body.sistema || "").slice(0, 12000) + (body.json ? "\n\nResponde únicamente con JSON válido, sin texto adicional." : "");
+    // Si aún así se pasa del tope, se recorta por el MEDIO: el principio (quién es) y el final (formato de salida) se conservan.
+    const crudo = String(body.sistema || "");
+    const sistema = (crudo.length <= MAX_SISTEMA ? crudo : crudo.slice(0, Math.floor(MAX_SISTEMA * 0.4)) + "\n[…recortado…]\n" + crudo.slice(-Math.floor(MAX_SISTEMA * 0.6) + 20))
+        + (body.json ? "\n\nResponde únicamente con JSON válido, sin texto adicional." : "");
 
     const intentos = [];
     const temporales = [];
@@ -345,7 +366,7 @@ async function llamar(cfg, clave, modelo, sistema, mensajes, json, timeout = TIM
     if (cfg.tipo === "cloudflare") {
         // Workers AI por binding: sin clave ni URL. Se corta por tiempo igual que los demás.
         const salida = await Promise.race([
-            clave.run(modelo, { messages: [...(sistema ? [{ role: "system", content: sistema }] : []), ...mensajes], max_tokens: 4096, ...(json ? { response_format: { type: "json_object" } } : {}) }),
+            clave.run(modelo, { messages: [...(sistema ? [{ role: "system", content: sistema }] : []), ...mensajes], max_tokens: 8192, ...(json ? { response_format: { type: "json_object" } } : {}) }),
             new Promise((_, no) => setTimeout(() => no(new Error("tiempo de espera agotado")), timeout))
         ]);
         const t = typeof salida === "string" ? salida : salida?.response ?? salida?.choices?.[0]?.message?.content;
@@ -354,7 +375,7 @@ async function llamar(cfg, clave, modelo, sistema, mensajes, json, timeout = TIM
     if (cfg.tipo === "anthropic") {
         const data = await pedir(timeout, "https://api.anthropic.com/v1/messages", {
             "x-api-key": clave, "anthropic-version": "2023-06-01"
-        }, { model: modelo, max_tokens: 2048, ...(sistema ? { system: sistema } : {}), messages: mensajes });
+        }, { model: modelo, max_tokens: 8192, ...(sistema ? { system: sistema } : {}), messages: mensajes });
         return texto(data?.content?.filter(b => b.type === "text").map(b => b.text).join(""));
     }
     throw new Error("tipo de proveedor no soportado");
@@ -418,7 +439,8 @@ async function sumarUso(env, id, fs) {
     await env.USO.put(k, String((parseInt(await env.USO.get(k), 10) || 0) + 1), { expirationTtl: 3 * 86400 });
 }
 async function leerUso(env) {
-    if (!env.USO) return {};
+    // Sin KV el uso vive en Firestore (OficinaUso/{día}): antes /uso devolvía vacío aunque sí se contaba.
+    if (!env.USO) { try { return env.FIREBASE_SERVICE_ACCOUNT ? await usoDelDia(firestore(env)) : {}; } catch { return {}; } }
     const pref = `uso:${hoy()}:`;
     const lista = await env.USO.list({ prefix: pref });
     const out = {};
@@ -455,9 +477,14 @@ async function verificarFirebase(request, env) {
     if (!payload.exp || payload.exp < ahora || payload.iat > ahora + 60) throw conEstado("Sesión vencida, vuelve a entrar", 401);
 
     if (!jwksCache.claves || Date.now() > jwksCache.vence) {
-        const r = await fetch("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com");
-        const maxAge = parseInt((r.headers.get("Cache-Control") || "").match(/max-age=(\d+)/)?.[1] || "3600", 10);
-        jwksCache = { claves: (await r.json()).keys, vence: Date.now() + maxAge * 1000 };
+        const r = await fetch("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com").catch(() => null);
+        const claves = r?.ok ? (await r.json().catch(() => ({}))).keys : null;
+        if (!Array.isArray(claves)) {
+            if (!jwksCache.claves) throw conEstado("No se pudieron leer las claves de Google para revisar tu sesión; intenta en un momento", 503);
+        } else {
+            const maxAge = parseInt((r.headers.get("Cache-Control") || "").match(/max-age=(\d+)/)?.[1] || "3600", 10);
+            jwksCache = { claves, vence: Date.now() + maxAge * 1000 };
+        }
     }
     const jwk = jwksCache.claves.find(k => k.kid === header.kid);
     if (!jwk) throw conEstado("Token inválido", 401);
@@ -468,7 +495,9 @@ async function verificarFirebase(request, env) {
     const permitidos = (env.ALLOWED_EMAILS || "").toLowerCase().split(",").map(s => s.trim()).filter(Boolean);
     const correo = String(payload.email || "").toLowerCase();
     if (!payload.email_verified && env.REQUIRE_VERIFIED === "true") throw conEstado("Correo sin verificar", 403);
-    if (permitidos.includes(correo)) return { uid: payload.user_id, email: correo };
+    // Entrar solo por el correo exige que esté verificado: si no, cualquiera que registre ese correo sin verificar entraría.
+    // Sin verificar, igual entra si su uid está en Admins (eso no depende del correo).
+    if (permitidos.includes(correo) && payload.email_verified === true) return { uid: payload.user_id, email: correo };
     // Mismo criterio que el panel /admin: el usuario debe tener su documento en la colección Admins.
     if (env.FIREBASE_SERVICE_ACCOUNT && await esAdmin(env, payload.user_id)) return { uid: payload.user_id, email: correo };
     throw conEstado(`Este usuario (${correo || payload.user_id}) no tiene acceso a la oficina: no está en la colección Admins`, 403);
@@ -488,6 +517,15 @@ async function esAdmin(env, uid) {
     const ok = !!doc && doc.activo !== false;
     adminsCache.set(uid, { ok, vence: Date.now() + 5 * 60 * 1000 });
     return ok;
+}
+
+/** Compara dos secretos sin filtrar por el tiempo de respuesta cuántos caracteres coinciden. */
+async function iguales(a, b) {
+    const h = async (x) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(x))));
+    const [x, y] = await Promise.all([h(a), h(b)]);
+    let dif = 0;
+    for (let i = 0; i < x.length; i++) dif |= x[i] ^ y[i];
+    return dif === 0;
 }
 
 function b64bytes(s) {

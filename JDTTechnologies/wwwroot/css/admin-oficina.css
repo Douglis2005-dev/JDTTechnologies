@@ -138,7 +138,8 @@
     padding: .3rem .3rem .3rem .85rem; border-radius: 14px; background: rgba(10, 14, 39, .7); border: 1px solid var(--of-linea);
 }
 .of-form:focus-within { border-color: var(--border-hover); }
-.of-form input { border: 0; background: none; color: var(--text); font: .95rem 'Inter', sans-serif; outline: none; min-width: 0; }
+.of-form input, .of-form textarea { border: 0; background: none; color: var(--text); font: .95rem 'Inter', sans-serif; outline: none; min-width: 0; }
+.of-form textarea { resize: none; max-height: 9.5em; line-height: 1.4; overflow-y: auto; align-self: center; }
 .of-enviar {
     width: 40px; height: 40px; border-radius: 11px; border: 0; cursor: pointer; display: grid; place-items: center;
     background: var(--accent); color: #0A0E27; transition: background .2s, box-shadow .2s;

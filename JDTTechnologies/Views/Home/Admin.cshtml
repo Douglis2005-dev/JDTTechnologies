@@ -178,7 +178,7 @@
                     <label class="adm-field"><span>Nombre</span><input type="text" id="ofaNombre" required maxlength="24"></label>
                     <label class="adm-field"><span>Rol</span><input type="text" id="ofaRol" maxlength="60" placeholder="Guionista, investigador…"></label>
                     <label class="adm-field"><span>Área</span><select id="ofaArea"></select><small class="adm-hint">Las áreas se crean en «Áreas». El líder contesta en el grupo del área.</small></label>
-                    <label class="adm-field adm-field-full"><span>Instrucciones (prompt del sistema)</span><textarea id="ofaPrompt" rows="4" maxlength="4000"></textarea></label>
+                    <label class="adm-field adm-field-full"><span>Instrucciones (prompt del sistema)</span><textarea id="ofaPrompt" rows="8" maxlength="8000"></textarea><small class="adm-hint">Hasta 8 000 caracteres. Si junto con las reglas de la tarea no cabe todo, se recorta tu texto, nunca las reglas.</small></label>
                     <label class="adm-field"><span>Labor (para sugerir modelos)</span><select id="ofaLabor"></select><small class="adm-hint">En «Automática» se deduce del rol. «Sugerir modelos por agente» elige según esto.</small></label>
                     <label class="adm-field adm-field-full"><span>Cuándo asignarle trabajo</span><input type="text" id="ofaCuando" maxlength="300" placeholder="Lo que el jefe lee al repartir: «errores de los scripts y cambios de código»"><small class="adm-hint">El jefe lo usa para decidir a quién le toca cada parte de una tarea de equipo.</small></label>
                     <fieldset class="adm-field adm-field-full of-asignables"><legend>Puede asignar trabajo a</legend><div id="ofaAsignables"></div><small class="adm-hint">Si es el jefe, solo reparte las tareas de equipo entre los que marques. Sin marcar ninguno, puede usar a todos.</small></fieldset>
@@ -915,7 +915,7 @@
                             </div>
                             <ul class="of-mensajes" id="ofMensajes" aria-live="polite"></ul>
                             <form class="of-form" id="ofForm">
-                                <input type="text" id="ofInput" maxlength="2000" placeholder="Escríbele…" autocomplete="off">
+                                <textarea id="ofInput" rows="1" maxlength="6000" placeholder="Escríbele… (Mayús + Enter: otra línea)" autocomplete="off"></textarea>
                                 <button type="submit" class="of-enviar" id="ofEnviar" aria-label="Enviar">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z" /></svg>
                                 </button>

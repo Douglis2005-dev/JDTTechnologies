@@ -37,6 +37,12 @@ export function esperaIndicada(msg) {
  */
 export function clasificarError(id, mensaje) {
     const msg = String(mensaje || "");
+    // Modelo que ya no existe (404) o que el proveedor tiene caído («DEGRADED»): se salta un buen rato en vez de gastar
+    // un intento en cada pedido (en las piezas se veía «tras 3 fallidos» casi en cada paso).
+    if (/HTTP 404/.test(msg) && /model_not_found|does not exist|not found|no endpoints/i.test(msg))
+        return [{ campo: claveCampo(id), id, hasta: new Date(Date.now() + 12 * 3600000).toISOString(), motivo: "el modelo no existe (quítalo del catálogo)" }];
+    if (/DEGRADED|temporarily unavailable|service unavailable/i.test(msg) && !/HTTP 429/.test(msg))
+        return [{ campo: claveCampo(id), id, hasta: new Date(Date.now() + 20 * 60000).toISOString(), motivo: "proveedor caído" }];
     if (!/HTTP 429|quota|rate.?limit|RESOURCE_EXHAUSTED/i.test(msg) || /HTTP 413|too large/i.test(msg)) return [];
     const proveedor = id.split(":")[0];
     const diaria = /per.?day|daily|RPD|TPD|requests per day|tokens per day|free-models-per-day|exceeded your current quota|PerDay|neurons|daily free allocation/i.test(msg);
@@ -124,7 +130,11 @@ export async function usoDelDia(fs) {
 export async function sumarUsoDia(fs, id) {
     const datos = await usoDelDia(fs), k = claveCampo(id);
     datos[k] = (datos[k] || 0) + 1;
-    if (fs) await fs.set(`OficinaUso/${usoCache.dia}`, { [k]: datos[k] }).catch(() => {});
+    if (!fs) return;
+    // Suma atómica en Firestore: antes cada ejecución escribía SU total (con hasta 20 s de atraso) y el cron y el chat se pisaban,
+    // así que el uso se contaba de menos y los límites diarios y el modo ahorro frenaban tarde.
+    if (fs.incrementar) await fs.incrementar(`OficinaUso/${usoCache.dia}`, k, 1).catch(() => {});
+    else await fs.set(`OficinaUso/${usoCache.dia}`, { [k]: datos[k] }).catch(() => {});
 }
 export const usoDeCampo = (datos, id) => datos?.[claveCampo(id)] || 0;
 
