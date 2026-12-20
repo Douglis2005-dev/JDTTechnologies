@@ -619,7 +619,9 @@ Devuelve {"decision": "aprobar" | "cambiar_camino", "motivo": "una o dos frases"
         const gente = companerosDe(h.config, agentesDe(h.equipo), jefe);
         const antes = rj.historial.map((x, i) => `- devolución ${i + 1} a ${x.a}: ${x.motivo}${x.correcciones.length ? ` · ${x.correcciones.join(" | ")}` : ""}${x.enfoque ? ` · otro camino: ${x.enfoque}` : ""}`).join("\n");
         const r = await h.llamar(rol, `${reglasDeEntrega(rj.que, h.config)}\n\nRespondes SOLO JSON.`, `Eres ${jefe.nombre}, jefe del área. ${autor?.nombre || "Tu equipo"} te entregó ${info.txt}. Antes de que siga, revisa que cumpla lo que se pidió y las reglas de arriba.
-Tú NO la corriges: la apruebas o la devuelves. Devuélvela solo por algo que de verdad esté mal o falte, con correcciones concretas (no por gustos). Ignora «escenas_codigo», «hyperframes» y el «tipo» de las escenas animadas: los pone el sistema.
+Tú NO la corriges: la apruebas o la devuelves. Devuélvela solo por algo que de verdad esté mal o falte y que quien la hizo PUEDA arreglar dentro de su entrega, con correcciones concretas (no por gustos). Cada devolución gasta cuota de los modelos: si lo esencial está bien, apruébala. Ignora «escenas_codigo», «hyperframes» y el «tipo» de las escenas animadas: los pone el sistema.
+QUÉ ENTRA EN ESTA ENTREGA: ${info.alcance}
+Las lecciones del dueño hablan de todo el video: aplica solo las que tocan a esta entrega.
 Si ya la devolviste y vuelve con el mismo problema, cambia de camino: pide otro enfoque y, si alguien de tu área lo haría mejor, asígnaselo.
 Lo que se pidió: ${encargoDe(t, rj.que)}
 Lecciones del dueño: ${t.ctx?.lecciones || "ninguna"}
@@ -864,9 +866,12 @@ export function reglaJefes(config) {
     return { activa, maxDevoluciones: activa ? n(c.maxDevoluciones, JEFES_BASE.maxDevoluciones, 0, 5) : 0, intervenirCada: activa ? n(c.intervenirCada, JEFES_BASE.intervenirCada, 0, 10) : 0 };
 }
 const QUE_JEFE = {
-    guion: { txt: "el guion y el caption del Reel", corto: "el guion" },
-    animacion: { txt: "la animación del Reel (el código de las escenas)", corto: "la animación" },
-    banner: { txt: "el banner y su caption", corto: "el banner" }
+    guion: { txt: "el guion y el caption del Reel", corto: "el guion",
+        alcance: "El guion es solo texto (JSON con escenas: qué se ve, voz y texto en pantalla) y el caption. NO tiene HTML, CSS, colores, fondos, tamaños ni logo: eso lo hace la animadora. El cierre (logo, «Hablemos de tu proyecto», @technologicsjdt) lo pone el sistema. Juzga el mensaje: gancho, claridad, beneficio, que siga el brief y el formato." },
+    animacion: { txt: "la animación del Reel (el código de las escenas)", corto: "la animación",
+        alcance: "Juzga solo las escenas que pide el guion (todas menos el cierre). La escena de cierre con el logo y el llamado a la acción la AÑADE EL SISTEMA después: no la pidas. No pidas imágenes ni archivos (no hay assets/logo.png): solo HTML, CSS, SVG y el KIT. Juzga legibilidad, contraste, que nada se encime, movimiento y que cada escena muestre lo que dice el guion." },
+    banner: { txt: "el banner y su caption", corto: "el banner",
+        alcance: "El banner solo tiene los campos del formato de arriba; NO inventes campos (logo, fondo, color, margen, servicio...): los colores, el logo y el diseño los pone la plantilla. El icono debe ser uno de la lista permitida. Juzga el texto: título, puntos, CTA, caption y que respete los límites." }
 };
 /** Lista de agentes activos del equipo cargado (cada uno está como «agente:<id>»). */
 const agentesDe = (equipo) => Object.entries(equipo || {}).filter(([k]) => k.startsWith("agente:")).map(([, a]) => a);
