@@ -12,7 +12,7 @@ import { chatConCadena } from "./oficina.js";
 export const NOTA_MINIMA_VISUAL = 6;
 const MAX_IMAGEN = 1500000;
 const LIMITE_MS = 60000;
-const RESPALDO = "gemini:gemini-3.8-flash";
+const RESPALDO = ["gemini:gemini-3.8-flash", "gemini:gemini-3.5-flash-lite"];   // el segundo tiene mucha más cuota: sin él, la revisión se quedaba sin hacer
 const txt = (v, n) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 
 export const revisorVisualActivo = (config) => config?.revisorVisual?.activa !== false;
@@ -79,7 +79,7 @@ export async function revisarVisual(env, p, urlHoja, config, revisor, { leerJSON
     if (!urlHoja || !revisorVisualActivo(config)) return null;
     try {
         const datos = await bajarImagen(urlHoja);
-        const conVision = [...new Set([...(revisor?.modelos || []).filter(id => String(id).startsWith("gemini:")), RESPALDO])].slice(0, 3);
+        const conVision = [...new Set([...(revisor?.modelos || []).filter(id => String(id).startsWith("gemini:")), ...RESPALDO])].slice(0, 3);
         const r = await pedir(env, {
             modelos: conVision.map(id => ({ id, limiteDia: limiteDe(config, id) })), soloEstos: true,
             sistema: SISTEMA, mensajes: [{ role: "user", content: pedidoVisual(p) }], imagenes: [{ mime: "image/jpeg", datos }],

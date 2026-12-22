@@ -1,7 +1,7 @@
 // Pruebas de la receta de JDT Estudio: node --test cloudflare/estudio.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CATALOGO, COMPONENTES_ESTUDIO, componenteDe, normalizarReceta, modoReceta, huellaReceta, directivaReceta, revisarReceta, SIS_ANIMADOR_ESTUDIO } from "./estudio.mjs";
+import { CATALOGO, COMPONENTES_ESTUDIO, componenteDe, normalizarReceta, modoReceta, huellaReceta, directivaReceta, revisarReceta, SIS_ANIMADOR_ESTUDIO, copiaDelEjemplo, pedidosValidosReceta } from "./estudio.mjs";
 import { motorAnimador, motorDePieza, leerAnimacion, aplicarAnimacion, sinCodigo, vistaGuion, conservarCodigo, sinEntrega, propuestaParaGithub } from "./produccion.js";
 import { KIT_COMPONENTES, elegirComponentes, reglaVariedad } from "./variedad.mjs";
 
@@ -74,4 +74,20 @@ test("la receta viaja con la pieza y no estorba a los demás agentes", () => {
     const c = conservarCodigo({ escenas: [{ voz: "Otra voz" }] }, g);
     assert.equal(c.escenas.length, 4); assert.equal(c.escenas[0].voz, "Otra voz"); assert.deepEqual(c.estudio, g.estudio);
     assert.deepEqual(propuestaParaGithub({ id: "x", guion: g }).guion.estudio, g.estudio);
+});
+
+test("lo que ya comprobó el código no se le devuelve a Lia (casos reales de la primera pieza)", () => {
+    const r = pedidosValidosReceta(["Reemplazar el componente 'repartidor' en la segunda escena por uno válido del catálogo (como 'mapa' o 'terminal').",
+        "Eliminar la superposición en la cuarta escena separando el personaje del componente kit en distintas escenas o ajustando la disposición.",
+        "La escena 2 habla de datos perdidos y muestra un mapa de entregas: cambia lo que se ve.", "Muestra a Vale tranquila en la última escena."]);
+    assert.equal(r.descartadas.length, 2);
+    assert.deepEqual(r.validas.map(x => x.slice(0, 10)), ["La escena ", "Muestra a "]);
+});
+
+test("dejar los datos del ejemplo se corrige antes de entregar", () => {
+    const mapa = JSON.parse(CATALOGO.mapa[1]);
+    const est = { escenas: [{ kit: { componente: "mapa", datos: { ...mapa } } }, { kit: { componente: "terminal", datos: { comando: "ordenar facturas", logs: ["Leyendo"] } } }] };
+    assert.deepEqual(copiaDelEjemplo(est), ["mapa"]);
+    assert.match(revisarReceta(est, null).join(), /datos del ejemplo/);
+    assert.deepEqual(copiaDelEjemplo({ escenas: [{ kit: "mapa" }, { personajes: ["leo"] }] }), []);
 });

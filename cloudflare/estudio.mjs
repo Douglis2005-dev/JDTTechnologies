@@ -111,9 +111,32 @@ export function revisarReceta(estudio, sel) {
     const malos = [...new Set(usados.filter(c => sel?.prohibidos?.includes(c)))];
     if (malos.length) errores.push(`${malos.join(", ")} salió en los últimos videos: cámbialo por otro componente o cuenta esa escena con un personaje`);
     const doble = usados.find((c, i) => usados.indexOf(c) !== i);
+    for (const c of copiaDelEjemplo(estudio)) errores.push(`en «${c}» dejaste los datos del ejemplo: escribe los de esta pieza, con palabras de la voz de esa escena`);
     if (doble) errores.push(`«${doble}» sale en dos escenas: cada componente va una sola vez`);
     return errores;
 }
+
+/** Componentes cuyos datos son los del ejemplo, sin cambiar nada: el video mostraría textos de otra pieza («Tu cliente · En camino»). */
+export function copiaDelEjemplo(estudio) {
+    const orden = (v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, orden(v[k])])) : Array.isArray(v) ? v.map(orden) : v);
+    return (estudio?.escenas || []).map(f => [componenteDe(f), f?.kit?.datos]).filter(([c, d]) => CATALOGO[c] && d && Object.keys(d).length && JSON.stringify(orden(d)) === JSON.stringify(orden(JSON.parse(CATALOGO[c][1])))).map(([c]) => c);
+}
+
+/**
+ * Al jefe que revisa una receta: lo que ya comprobó el código no se devuelve. En la primera pieza la rechazó porque «repartidor no
+ * está en el catálogo» (sí está) y porque personaje y componente «se superponen» (es el modo de los dos juntos).
+ */
+export function pedidosValidosReceta(pedidos) {
+    const validas = [], descartadas = [];
+    for (const p of pedidos || []) {
+        const t = plano(p), nombra = COMPONENTES_ESTUDIO.some(c => new RegExp(`\\b${c.toLowerCase()}\\b`).test(t));
+        const falso = /super?pos|encim|solap|colision|coordenad|\btop\b|\bpx\b|contraste|legibilidad|tamano de (la )?(letra|fuente)|tipografi/.test(t) ? "la posición, los tamaños y los colores los pone el sistema"
+            : nombra && /no (esta|existe|es valid|figura|aparece)|inexistente|invalid|por uno valido|catalogo/.test(t) ? "ese componente sí está en el catálogo" : "";
+        if (falso) descartadas.push(`«${String(p).slice(0, 80)}» (${falso})`); else validas.push(p);
+    }
+    return { validas, descartadas };
+}
+export const PARA_EL_JEFE = `ESTA ENTREGA ES UNA RECETA DE JDT ESTUDIO Y EL CÓDIGO YA LA COMPROBÓ: todos sus componentes existen, los datos están completos y nada se encima (cuando hay personaje y componente en la misma ficha, el sistema pone el componente arriba y el personaje abajo). NO la devuelvas por eso ni por tamaños, colores o posiciones. Juzga solo la historia: ¿lo que se ve en cada escena corresponde a lo que dice su voz?, ¿el problema se entiende al empezar?, ¿al final se ve la solución o el alivio?`;
 
 export const DEVUELVE_RECETA = `Devuelve {"estudio": {"escenas": [una ficha por escena del guion, sin contar el cierre, en el mismo orden]}}.`;
 
@@ -145,6 +168,8 @@ Iconos: moneda grafica campana documento check alerta candado usuario chat rayo 
 
 PASO 3. Antes de entregar, comprueba:
 - La escena 1 muestra el PROBLEMA desde el primer segundo, y al final se ve el alivio o el sistema funcionando.
+- Lo que se ve en cada escena es lo que dice SU voz (si habla de datos perdidos, no pongas un mapa de entregas). Los textos del ejemplo se cambian siempre.
+- Si abriste con un personaje, que vuelva al final, ya tranquilo o celebrando.
 - Cada escena se ve distinta: cambia de personaje, lugar, plano o componente. El protagonista no hace siempre lo mismo.
 - En pantalla no hay cifras que la voz no diga, ni promesas de resultado, ni marcas de terceros (salvo Excel, correo y WhatsApp).
 - Hay una ficha por escena; el cierre NO lleva ficha.

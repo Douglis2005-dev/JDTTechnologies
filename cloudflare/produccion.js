@@ -30,7 +30,7 @@ import { esErrorDeCuota } from "./cuotas.js";
 import { normalizarInforme, textoInforme, tieneGraves } from "./informe.mjs";
 import { VOZ_MIN, VOZ_MAX, REGLAS_FIJAS, largoVoz, pedidoVoz, filtrarPedidos, datosMedidos, planCoherente } from "./reglas-pieza.js";
 import { revisarVisual, visualBloquea, erroresVisuales } from "./revisor-visual.js";
-import { normalizarReceta, directivaReceta, revisarReceta, huellaReceta, DEVUELVE_RECETA, SIS_ANIMADOR_ESTUDIO } from "./estudio.mjs";
+import { normalizarReceta, directivaReceta, revisarReceta, huellaReceta, pedidosValidosReceta, PARA_EL_JEFE, DEVUELVE_RECETA, SIS_ANIMADOR_ESTUDIO } from "./estudio.mjs";
 import { reglaVariedad, elegirConcepto, conceptoPorId, directivaConcepto, revisarVariedad, huella, elegirComponentes, directivaComponentes, revisarComponentes, huellaComponentes } from "./variedad.mjs";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
@@ -684,8 +684,10 @@ ${entregaDe(t, rj.que)}
 ${rj.que === "guion" ? datosMedidos(t.guion) + "\n" : ""}Devuelve {"veredicto": "aprobado" | "devuelto", "motivo": "una frase", "correcciones": ["máx. 3, concretas"], "enfoque": "otro camino si el anterior no funcionó, o \\"\\"", "asignar_a": "id de quien lo rehace"}`);
         let motivo = String(r?.motivo || "").trim().slice(0, 400);
         const pedidas = (Array.isArray(r?.correcciones) ? r.correcciones : []).map(s => String(s).trim()).filter(Boolean).slice(0, 3);
-        // En la animación no se filtra: ahí los pedidos son visuales. Si todo lo pedido era falso o imposible, la entrega sigue.
-        const filtro = rj.que === "animacion" ? { validas: pedidas, descartadas: [] } : filtrarPedidos(pedidas.length ? pedidas : [motivo], t.guion, rj.que);
+        // En la animación en HTML no se filtra: ahí los pedidos son visuales. En la receta sí: lo que ya comprobó el código no se devuelve.
+        // Si todo lo pedido era falso o imposible, la entrega sigue.
+        const esReceta = rj.que === "animacion" && motorDePieza(t.guion?.guion || t.guion, h.config) === "estudio";
+        const filtro = esReceta ? pedidosValidosReceta(pedidas.length ? pedidas : [motivo]) : rj.que === "animacion" ? { validas: pedidas, descartadas: [] } : filtrarPedidos(pedidas.length ? pedidas : [motivo], t.guion, rj.que);
         const correcciones = pedidas.length ? filtro.validas : [];
         const devuelto = String(r?.veredicto || "").toLowerCase().startsWith("devuel") && filtro.validas.length > 0;
         const descartado = filtro.descartadas.length ? ` · descartado: ${filtro.descartadas.join(" | ")}` : "";
@@ -694,6 +696,10 @@ ${rj.que === "guion" ? datosMedidos(t.guion) + "\n" : ""}Devuelve {"veredicto": 
         if (devuelto && rj.que !== "animacion") {
             if (filtrarPedidos([motivo], t.guion, rj.que).descartadas.length) motivo = filtro.validas[0].slice(0, 400);
             if (enfoque) enfoque = filtrarPedidos([enfoque], t.guion, rj.que).validas[0] || "";
+        }
+        if (devuelto && esReceta) {
+            if (pedidosValidosReceta([motivo]).descartadas.length) motivo = String(filtro.validas[0]).slice(0, 400);
+            if (enfoque && pedidosValidosReceta([enfoque]).descartadas.length) enfoque = "";
         }
         if (!devuelto || rj.historial.length >= maxDevoluciones) {
             // Aprobado, o se agotaron las devoluciones: sigue y lo pendiente le llega al revisor como nota (la pieza nunca se descarta).
@@ -987,7 +993,8 @@ function entregaDe(t, que) {
 function reglasDeEntrega(que, config, g) {
     if (que === "guion") return `${FORMATO_GUION}\n\n${REGLAS_CAPTION}`;
     if (que === "banner") return `${FORMATO_BANNER}\n\n${REGLAS_CAPTION}`;
-    return SIS_ANIMADOR_M(motorDePieza(g, config));
+    const motor = motorDePieza(g, config);
+    return SIS_ANIMADOR_M(motor) + (motor === "estudio" ? `\n\n${PARA_EL_JEFE}` : "");
 }
 /** Al terminar una entrega: si el área del autor tiene jefe (y no es él mismo), pasa por su revisión antes de seguir. */
 function alJefe(h, p, que, rol, cont) {
