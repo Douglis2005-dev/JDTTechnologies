@@ -28,6 +28,7 @@ import { revisarPosicion } from "./posicionamiento.js";
 import { avisar } from "./avisos.js";
 import { esErrorDeCuota } from "./cuotas.js";
 import { normalizarInforme, textoInforme, tieneGraves } from "./informe.mjs";
+import { revisarVisual, visualBloquea, erroresVisuales } from "./revisor-visual.js";
 import { reglaVariedad, elegirConcepto, conceptoPorId, directivaConcepto, revisarVariedad, huella, elegirComponentes, directivaComponentes, revisarComponentes, huellaComponentes } from "./variedad.mjs";
 
 const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
@@ -187,19 +188,21 @@ Cada escena (menos el cierre) es {"escena": "...", "voz": "...", "texto": "..."}
 - "escena": qué se ve y cómo se mueve, concreto y filmable por código (HTML + GSAP: interfaces que se usan, cámara 3D, morphs, partículas): qué elementos hay (formas, iconos, texto, líneas, tarjetas, gráficas), cómo entran, qué animación o metáfora visual los mueve, cómo termina para pasar a la siguiente (de 40 a 400 caracteres). Cada escena con una composición distinta y pensada para ESTE tema; evita la pantalla "texto centrado".
 - "voz": lo que dice la locución en esa escena, sin etiquetas entre corchetes.
 - "texto" (opcional): texto que aparece en pantalla, máx. 8 palabras, 1-3 palabras clave entre *asteriscos*.
+GANCHO (escena 1, máx. 3 s): el problema se VE desde el primer segundo, con un objeto reconocible en estado de fallo (el chat con mensajes sin responder, la hoja con el error, el cuaderno tachado), no solo un titular. La voz arranca con una situación concreta del dueño («Son las 9 y todavía cuadras el Excel»), nunca con frases gastadas: «¿Cansado de…?», «Deja atrás…», «¿Pierdes dinero…?».
 NO pongas "tipo" en las escenas (solo en el cierre), no uses nombres de plantillas (terminal, contador, marquesina, etc.) ni campos inventados.
 La locución completa (todas las "voz" unidas) debe tener ENTRE 220 Y 340 caracteres. Español de Colombia, cercano, frases cortas, exclamaciones, que duela o dé risa; nada de folleto.
 PRODUCCIÓN: efectos fuertes (glitch, vibraciones) solo en UN momento; mezcla ritmos (una escena rápida, otra pausada). Colores de la marca: solo amarillo, dorado, blanco, gris, azul, superficie, borde, fondo.
-PROHIBIDO: cifras inventadas, marcas de terceros (salvo Excel, correo, WhatsApp), nombrar GitHub o herramientas de la fuente.`;
+PROHIBIDO: garantías («sin errores», «cero errores», «garantizado», «100 %», «resultados inmediatos»), cifras inventadas, marcas de terceros (salvo Excel, correo, WhatsApp), nombrar GitHub o herramientas de la fuente.`;
 
 const FORMATO_BANNER = `FORMATO DEL BANNER (JSON, post 1080x1350, CONSEJO GUARDABLE):
 {"titulo": "máx. 10 palabras, gancho práctico, 1-3 palabras clave entre *asteriscos*",
  "subtitulo": "opcional, máx. 14 palabras",
  "puntos": ["2 o 3 consejos accionables de máx. 32 caracteres cada uno (no beneficios de JDT)"],
  "cta": "Hablemos de tu proyecto", "icono": "uno de la lista (opcional)", "etiqueta": "CONSEJO (1-2 palabras en mayúsculas, sin cifras, opcional)"}
+El título nombra el tema asignado con sus palabras. PROHIBIDO: garantías («sin errores», «cero errores», «garantizado», «100 %»).
 ICONOS válidos: ${ICONOS.join(", ")}.`;
 
-const REGLAS_CAPTION = `CAPTION de Instagram: máx. 600 caracteres; gancho, 2-3 frases de valor, llamado a la acción, @technologicsjdt y entre 3 y 5 hashtags (NUNCA más de 5): específicos del servicio o del nicho (#SoftwareAMedida, #InventarioPyme, #AppsParaRestaurantes...), al menos uno local (#Bogota o #SoftwareBogota) y ninguno genérico (#TransformacionDigital, #Tecnologia, #Reels, #Viral, #IA...).`;
+const REGLAS_CAPTION = `CAPTION de Instagram: máx. 600 caracteres; gancho, 2-3 frases de valor, llamado a la acción, @technologicsjdt y entre 3 y 5 hashtags (NUNCA más de 5): específicos del servicio o del nicho (#SoftwareAMedida, #AutomatizacionDeProcesos; #InventarioPyme o #AppsParaRestaurantes SOLO si la pieza habla de inventario o de restaurantes), al menos uno local (#Bogota o #SoftwareBogota) y ninguno genérico (#TransformacionDigital, #Tecnologia, #Reels, #Viral, #IA...).`;
 
 /* ============================================
    API
@@ -358,6 +361,7 @@ CONTRATO (si no se cumple, los scripts lo rechazan):
 1. Documento completo <!doctype html><html lang="es"><head><style>...</style></head><body>...</body></html>, máximo ${MAX_HTML} caracteres.
 2. Lo PRIMERO del <body> es el raíz <div id="root" data-composition-id="main"> (sin tiempos). Dentro, un contenedor vacío o con tus elementos por escena del guion MENOS el cierre: <div data-escena="1" id="e1"></div>, "2", ... (el sistema les pone los tiempos de la voz).
 3. Al final del body un <script>: const tl = gsap.timeline({ paused: true }); const E = JDT.escenas; ... window.__timelines["main"] = tl; TODO se anima con tl.to/tl.from/tl.fromTo/tl.set (gsap.to suelto NO se mueve en el video). Segundos: E[i].inicio y E[i].duracion (i desde 0); termina cada escena antes de E[i].inicio + E[i].duracion - .3.
+SEGUNDO DE ENTRADA: en todos los componentes «t» es un número (E[i].inicio + .2) y va en el lugar que muestra la lista; si lo olvidas, el componente NUNCA aparece y la escena queda vacía. En la escena 1 el componente que muestra el problema entra en E[0].inicio.
 KIT (ya cargado, úsalo SIEMPRE: arma componentes premium con una línea; n = número de escena):
 KIT.fondo(tl) fondo vivo (primero) · KIT.titular(tl, n, "texto *clave*", t, {top:250, tam:120}) titular que se ajusta solo
 KIT.telefono(tl, n, t, {app:"Cobros", filas:[["Cliente 01","Pendiente"],["Cliente 02","ok:Pagado"]], top:560}) → {el, pantalla, filas}
@@ -1300,6 +1304,24 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
     }
     if (ok) {
         const raw = (rel) => `https://raw.githubusercontent.com/${REPO_CONTENIDO}/oficina-previas/previas/${id}/${rel}`;
+        // Revisor visual: alguien mira el video y el banner terminados antes que tú (Tomás solo lee el guion).
+        const [config, equipo] = await Promise.all([fs.get("Oficina/config").then(c => c || {}).catch(() => ({})), cargarEquipo(fs).catch(() => ({}))]);
+        const porCommit = (rel) => /^[0-9a-f]{40}$/.test(String(commit || "")) ? `https://raw.githubusercontent.com/${REPO_CONTENIDO}/${commit}/previas/${id}/${rel}` : raw(rel);   // raw/<rama> puede servir la hoja anterior unos minutos
+        const visual = await revisarVisual(env, p, normalizarInforme(resultado?.informe, porCommit)?.revision, config, equipo.revisor, { leerJSON, limiteDe });
+        if (visualBloquea(visual) && (p.renderReparaciones || 0) < 2) {
+            const errores = erroresVisuales(visual);
+            try {
+                const reparada = await reparar(env, fs, p, errores);
+                const progreso = avance(p, { cerrar: { rol: "render", estado: "error", detalle: `El revisor visual le puso ${visual.nota}/10: ` + errores.join(" | ") },
+                    agregar: [...pasosReparacion(reparada, errores), GITHUB("scripts", "Validar de nuevo con los scripts")] });
+                await fs.set(`Propuestas/${id}`, { ...reparada, estado: "validando", ejecucion, errores, progreso, renderReparaciones: (p.renderReparaciones || 0) + 1, actualizadaEn: new Date() });
+                await despachar(env, "oficina-validar", { ...p, ...reparada, id });
+                return { estado: "validando", reintento: true, motivo: "fallos en la revisión visual" };
+            } catch (err) {
+                // Sin cupo para corregir: la pieza no se pierde, llega a tu bandeja con lo que el revisor vio.
+                console.warn("[producción] no pude corregir lo visual:", err.message);
+            }
+        }
         const voz = resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : `voz local${resultado.voz?.voz ? ` (${resultado.voz.voz})` : ""}`;
         const progreso = avance(p, { cerrar: { rol: "render", estado: "hecho", detalle: `Video de ${Math.round(resultado.duracion_s || 0)} s con ${voz}; banner estilo ${resultado.estilo_banner || "por defecto"}` },
             agregar: [{ rol: "dueño", agente: "Tú", paso: "Ver la muestra y aprobar o rechazar", estado: "trabajando" }] });
@@ -1310,12 +1332,13 @@ export async function previaLista(env, { id, ok, resultado, commit, error, ejecu
                 video: raw(resultado.video), banner: raw(resultado.banner), guion: raw(resultado.guion),
                 voz: resultado.voz?.motor === "elevenlabs" ? `ElevenLabs (${resultado.voz.voz})` : `voz local${resultado.voz?.voz ? ` (${resultado.voz.voz})` : ""}`,
                 duracion: resultado.duracion_s || null, estiloBanner: resultado.estilo_banner || "",
-                informe: normalizarInforme(resultado.informe, raw)
+                informe: normalizarInforme(resultado.informe, raw), visual: visual || null
             },
             listaEn: new Date()
         });
         await moverEquipo(fs, "jefe", "esperando", "Propuesta lista para tu aprobación");
-        await avisar(env, { titulo: "Propuesta lista para aprobar", cuerpo: `${p.tema?.titulo || "Nuevo Reel y banner"}: mira el video y el banner de muestra.`, etiqueta: `propuesta-${id}` }, fs);
+        await avisar(env, { titulo: visualBloquea(visual) ? "Propuesta con fallos visuales" : "Propuesta lista para aprobar", cuerpo: visualBloquea(visual)
+            ? `${p.tema?.titulo || "Nuevo Reel y banner"}: el revisor visual le puso ${visual.nota}/10 y no se alcanzó a corregir.` : `${p.tema?.titulo || "Nuevo Reel y banner"}: mira el video y el banner de muestra.`, etiqueta: `propuesta-${id}` }, fs);
         return { estado: "pendiente" };
     }
     // Un script que se cae (TypeError, ImportError…) no es culpa del guion: va directo al desarrollador en vez de

@@ -532,6 +532,23 @@ function nodoInforme(inf) {
     return d;
 }
 
+/** Lo que vio el revisor visual en el video y el banner terminados. */
+function nodoVisual(v) {
+    if (v.sinRevisar) return el("p", "of-informe-item of-informe-aviso", "👁 Sin revisión visual: " + v.sinRevisar);
+    const d = document.createElement("details");
+    d.className = "of-informe";
+    const graves = (v.problemas || []).filter(x => x.grave).length;
+    d.open = graves > 0;
+    const s = document.createElement("summary");
+    s.textContent = `Revisión visual · ${v.nota}/10 · ` + (graves ? `${graves} fallo${graves > 1 ? "s" : ""} grave${graves > 1 ? "s" : ""}` : "sin fallos graves");
+    if (graves) s.classList.add("of-informe-grave");
+    d.appendChild(s);
+    for (const x of v.problemas || []) d.appendChild(el("p", "of-informe-item " + (x.grave ? "of-informe-grave" : "of-informe-aviso"),
+        `${x.grave ? "⛔" : "⚠"} ${x.pieza === "banner" ? "Banner" : x.escena ? "Escena " + x.escena : "Reel"}: ${x.que}`));
+    if (v.bien) d.appendChild(el("p", "of-informe-nota", "Lo mejor: " + v.bien));
+    return d;
+}
+
 function nodoMuestra(m, titulo = "") {
     const caja = el("div", "of-muestra-caja");
     if (titulo) caja.appendChild(el("p", "of-muestra-titulo", titulo));
@@ -559,6 +576,7 @@ function nodoMuestra(m, titulo = "") {
         audio.addEventListener("error", () => figA.appendChild(enlace("Abrir el audio en otra pestaña", m.audio)));
         caja.appendChild(figA);
     }
+    if (m.visual) caja.appendChild(nodoVisual(m.visual));
     if (m.informe?.resumen) caja.appendChild(nodoInforme(m.informe));
     return caja;
 }

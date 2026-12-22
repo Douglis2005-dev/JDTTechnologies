@@ -158,7 +158,7 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
             if (pedido && request.method === "POST") return responder(await avanzar(pedido[1]));
             if (ruta === "/chat" && request.method === "POST") {
                 const body = await request.json();
-                return responder(await chat({ ...body, maxCaracteres: undefined, limiteMs: LIMITE_CHAT_MS }, env));
+                return responder(await chat({ ...body, imagenes: undefined, maxCaracteres: undefined, limiteMs: LIMITE_CHAT_MS }, env));
             }
             return responder({ error: "Ruta no encontrada" }, 404);
         } catch (err) {
@@ -182,6 +182,10 @@ async function chat(body, env) {
     const { cuotas, catalogo, ahorro } = await leerEstado(fsCuotas).catch(() => ({ cuotas: {}, catalogo: [], ahorro: null }));
     await frenarPorAhorro(env, body, ahorro, catalogo, fsCuotas);
     if (body.soloEstos !== true) modelos = cadenaCompleta(modelos, catalogo, cuotas);
+    // Con imágenes (revisor visual) solo sirven los proveedores a los que sabemos mandárselas: hoy, Gemini.
+    const imagenes = (Array.isArray(body.imagenes) ? body.imagenes : []).filter(i => i?.datos && /^image\//.test(i.mime || "")).slice(0, 4);
+    if (imagenes.length) modelos = modelos.filter(m => m.id.startsWith("gemini:"));
+    if (!modelos.length) throw conEstado("Ninguno de los modelos indicados puede ver imágenes", 400);
     let mensajes = (body.mensajes || [])
         .filter(m => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
         .slice(-MAX_MENSAJES)
@@ -232,7 +236,7 @@ async function chat(body, env) {
             const tokens = (sistema.length + mensajes.reduce((n, m) => n + m.content.length, 0)) / 3.2;
             const recortable = body.noRecortar !== true;   // el código que el desarrollador edita no se recorta: va a otro modelo
             const previo = recortable && tope && tokens > tope * 0.8 ? achicar(sistema, mensajes, Math.max(0.15, (tope * 0.8) / tokens)) : { sistema, mensajes };
-            try { texto = await llamar(cfg, env[cfg.clave], modelo, previo.sistema, previo.mensajes, !!body.json, espera()); }
+            try { texto = await llamar(cfg, env[cfg.clave], modelo, previo.sistema, previo.mensajes, !!body.json, espera(), imagenes); }
             catch (err) {
                 // «Request too large» (Groq gratis: ~8 000 tokens por minuto por pedido): se recorta el pedido a lo
                 // que cabe y se repite UNA vez en ese mismo modelo, en vez de perderlo para todos los chats largos.
@@ -241,7 +245,7 @@ async function chat(body, env) {
                 if (f && lim0) await anotarTope(fsCuotas, id, +lim0[1]);
                 if (!f || !recortable || queda() < 10000 || !otraLlamada()) throw err;
                 const chico = achicar(sistema, mensajes, f);
-                texto = await llamar(cfg, env[cfg.clave], modelo, chico.sistema, chico.mensajes, !!body.json, espera());
+                texto = await llamar(cfg, env[cfg.clave], modelo, chico.sistema, chico.mensajes, !!body.json, espera(), imagenes);
             }
             validarRespuesta(texto, body);
             await sumarUso(env, id, fsCuotas);
@@ -265,7 +269,7 @@ async function chat(body, env) {
         for (const { cfg, id, modelo } of temporales) {
             if (queda() < 10000 || !otraLlamada()) break;
             try {
-                const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json, espera());
+                const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json, espera(), imagenes);
                 validarRespuesta(texto, body);
                 await sumarUso(env, id, fsCuotas);
                 return { texto, modelo: id, intentos };
@@ -318,7 +322,7 @@ export function validarRespuesta(texto, body) {
     if (claves.length && !claves.some(k => limpio.includes(`"${k}"`))) throw new Error(`el JSON no trae ${claves.map(k => `«${k}»`).join(" ni ")}`);
 }
 
-async function llamar(cfg, clave, modelo, sistema, mensajes, json, timeout = TIMEOUT_MS) {
+async function llamar(cfg, clave, modelo, sistema, mensajes, json, timeout = TIMEOUT_MS, imagenes = []) {
     if (cfg.tipo === "openai") {
         const inicio = Date.now();
         // GPT-OSS razona antes de responder: con poco presupuesto gasta todo pensando y devuelve el texto vacío.
@@ -358,7 +362,8 @@ async function llamar(cfg, clave, modelo, sistema, mensajes, json, timeout = TIM
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelo)}:generateContent`;
         const data = await pedir(timeout, url, { "x-goog-api-key": clave }, {
             ...(sistema ? { systemInstruction: { parts: [{ text: sistema }] } } : {}),
-            contents: mensajes.map(m => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
+            contents: mensajes.map((m, i) => ({ role: m.role === "assistant" ? "model" : "user",
+                parts: [{ text: m.content }, ...(i === mensajes.length - 1 ? imagenes.map(x => ({ inlineData: { mimeType: x.mime, data: x.datos } })) : [])] })),
             ...(json ? { generationConfig: { responseMimeType: "application/json" } } : {})
         });
         return texto(data?.candidates?.[0]?.content?.parts?.map(p => p.text).join(""));

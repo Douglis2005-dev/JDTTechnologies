@@ -953,6 +953,7 @@ function abrirHorario(ctx) {
     $("ofhVueltas").value = h.maxVueltasNota ?? HORARIO_BASE.maxVueltasNota;
     $("ofhVueltasDev").value = ctx.config?.desarrollo?.maxVueltas ?? 0;
     $("ofhInformeBloquea").checked = ctx.config?.desarrollo?.informeBloquea !== false;
+    $("ofhVisualActiva").checked = ctx.config?.revisorVisual?.activa !== false;
     const jf = ctx.config?.jefes || {};
     $("ofhJefesActiva").checked = jf.activa !== false;
     $("ofhJefesMax").value = jf.maxDevoluciones ?? 2;
@@ -1023,7 +1024,7 @@ async function guardarHorario(ctx) {
         const maxVueltas = Math.max(0, Math.min(40, Math.floor(Number($("ofhVueltasDev").value)) || 0));
         const entero = (id, def, min, max) => { const n = Math.floor(Number($(id).value)); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : def; };
         const jefes = { activa: $("ofhJefesActiva").checked, maxDevoluciones: entero("ofhJefesMax", 2, 0, 5), intervenirCada: entero("ofhJefesCada", 3, 0, 10) };
-        await guardarConfig(ctx, { ...ctx.config, produccion, jefes, desarrollo: { ...(ctx.config?.desarrollo || {}), maxVueltas, informeBloquea: $("ofhInformeBloquea").checked } });
+        await guardarConfig(ctx, { ...ctx.config, produccion, jefes, revisorVisual: { ...(ctx.config?.revisorVisual || {}), activa: $("ofhVisualActiva").checked }, desarrollo: { ...(ctx.config?.desarrollo || {}), maxVueltas, informeBloquea: $("ofhInformeBloquea").checked } });
         pintarResumenHorario(ctx);
         $("oficinaHorarioDialog").close();
     } catch (err) { ctx.setMsg($("ofhMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }

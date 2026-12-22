@@ -168,6 +168,16 @@ oficina escribiendo en `Agentes/{id}` los campos `estado` (`libre`, `trabajando`
 ---
 Primer despliegue automático desde GitHub: 2026-11-29.
 
+## Revisor visual (`revisor-visual.js`)
+
+Tomás califica el guion escrito; este paso mira la pieza ya renderizada. `jdt-contenido` arma una hoja con tres cuadros por
+escena y el banner (`borradores/<base>.revision.jpg`) y, al llegar la vista previa, un modelo Gemini con visión la revisa:
+
+- Fallos graves (escena vacía, gancho sin problema, texto encimado o ilegible, cifras inventadas, ortografía, banner fuera de tema)
+  o nota menor que 6: la pieza vuelve a Lia o al diseñador y se renderiza otra vez (máx. 2, junto con la inspección de voz).
+- Si no se arregla, llega a la bandeja con sus fallos a la vista. Si ningún modelo con visión responde, llega marcada «Sin revisión visual».
+- Gasta 1 llamada a Gemini por vista previa. Se apaga en «Horario» (`Oficina/config.revisorVisual.activa`).
+
 ## Agente desarrollador (cambios de código de jdt-contenido)
 
 `desarrollo.js`. Un agente con rol «Desarrollador de software» (o id `desarrollador`) da soporte a los scripts:

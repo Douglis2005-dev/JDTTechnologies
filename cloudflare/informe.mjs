@@ -14,6 +14,7 @@ export function normalizarInforme(inf, raw = () => "") {
         graves: lista(inf.graves, 8, 300),
         avisos: lista(inf.avisos, 12, 300),
         hoja: /^borradores\/[\w.-]+\.hoja\.jpg$/.test(String(inf.hoja || "")) ? raw(inf.hoja) : "",
+        revision: /^borradores\/[\w.-]+\.revision\.jpg$/.test(String(inf.revision || "")) ? raw(inf.revision) : "",
         coincide: num(inf.coincide_con_guion),
         audio: { duracion: num(a.duracion_s), palabrasPorMin: num(a.palabras_por_min), pausas: num(a.pausas), pausaMayor: num(a.pausa_mas_larga_s),
             tonoSt: num(a.tono?.variacion_st) }
