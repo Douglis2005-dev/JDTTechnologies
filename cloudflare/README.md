@@ -178,6 +178,16 @@ escena y el banner (`borradores/<base>.revision.jpg`) y, al llegar la vista prev
 - Si no se arregla, llega a la bandeja con sus fallos a la vista. Si ningún modelo con visión responde, llega marcada «Sin revisión visual».
 - Gasta 1 llamada a Gemini por vista previa. Se apaga en «Horario» (`Oficina/config.revisorVisual.activa`).
 
+## Reglas fijas de la pieza (`reglas-pieza.js`)
+
+El largo de la voz (220 a 340), las marcas de terceros y el cierre («Hablemos de tu proyecto») se comprueban con código:
+
+- El plan del jefe se limpia: los nombres de productos de IA pasan a «la inteligencia artificial» y se quita la frase que pida otro cierre.
+- Los jefes y Tomás reciben el largo ya medido. Sus pedidos falsos (voz que sí cumple) o imposibles (nombrar marcas, otro cierre)
+  se descartan y quedan anotados en el progreso como «descartado».
+- Si Tomás bajó la nota solo por pedidos así, califica una vez más en lugar de gastar una vuelta de correcciones.
+- La lista de marcas y el rango son copia de `sincronia.py` y `oficina_render.py` (jdt-contenido): si cambian allá, cambia aquí.
+
 ## Agente desarrollador (cambios de código de jdt-contenido)
 
 `desarrollo.js`. Un agente con rol «Desarrollador de software» (o id `desarrollador`) da soporte a los scripts:

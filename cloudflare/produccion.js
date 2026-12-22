@@ -28,6 +28,7 @@ import { revisarPosicion } from "./posicionamiento.js";
 import { avisar } from "./avisos.js";
 import { esErrorDeCuota } from "./cuotas.js";
 import { normalizarInforme, textoInforme, tieneGraves } from "./informe.mjs";
+import { VOZ_MIN, VOZ_MAX, REGLAS_FIJAS, largoVoz, pedidoVoz, filtrarPedidos, datosMedidos, planCoherente } from "./reglas-pieza.js";
 import { revisarVisual, visualBloquea, erroresVisuales } from "./revisor-visual.js";
 import { reglaVariedad, elegirConcepto, conceptoPorId, directivaConcepto, revisarVariedad, huella, elegirComponentes, directivaComponentes, revisarComponentes, huellaComponentes } from "./variedad.mjs";
 
@@ -35,7 +36,7 @@ const REPO_CONTENIDO = "Douglis2005-dev/jdt-contenido";
 const RAW = `https://raw.githubusercontent.com/${REPO_CONTENIDO}/main/`;
 const MAX_REPARACIONES = 4;   // vueltas de corrección cuando los scripts de GitHub rechazan la pieza
 const MAX_MISMO_ERROR = 2;    // si la corrección devuelve exactamente los mismos errores, se corta el bucle
-const VOZ_MIN = 220, VOZ_MAX = 340;   // mismo rango que oficina_render.revisar_propuesta
+export { largoVoz, pedidoVoz };   // se miden en reglas-pieza.js
 
 const MODELOS_RESPALDO = [
     "gemini:gemini-3.8-flash",
@@ -192,7 +193,8 @@ GANCHO (escena 1, máx. 3 s): el problema se VE desde el primer segundo, con un 
 NO pongas "tipo" en las escenas (solo en el cierre), no uses nombres de plantillas (terminal, contador, marquesina, etc.) ni campos inventados.
 La locución completa (todas las "voz" unidas) debe tener ENTRE 220 Y 340 caracteres. Español de Colombia, cercano, frases cortas, exclamaciones, que duela o dé risa; nada de folleto.
 PRODUCCIÓN: efectos fuertes (glitch, vibraciones) solo en UN momento; mezcla ritmos (una escena rápida, otra pausada). Colores de la marca: solo amarillo, dorado, blanco, gris, azul, superficie, borde, fondo.
-PROHIBIDO: garantías («sin errores», «cero errores», «garantizado», «100 %», «resultados inmediatos»), cifras inventadas, marcas de terceros (salvo Excel, correo, WhatsApp), nombrar GitHub o herramientas de la fuente.`;
+PROHIBIDO: garantías («sin errores», «cero errores», «garantizado», «100 %», «resultados inmediatos»), cifras inventadas, marcas de terceros (salvo Excel, correo, WhatsApp), nombrar GitHub o herramientas de la fuente.
+${REGLAS_FIJAS}`;
 
 const FORMATO_BANNER = `FORMATO DEL BANNER (JSON, post 1080x1350, CONSEJO GUARDABLE):
 {"titulo": "máx. 10 palabras, gancho práctico, 1-3 palabras clave entre *asteriscos*",
@@ -200,6 +202,7 @@ const FORMATO_BANNER = `FORMATO DEL BANNER (JSON, post 1080x1350, CONSEJO GUARDA
  "puntos": ["2 o 3 consejos accionables de máx. 32 caracteres cada uno (no beneficios de JDT)"],
  "cta": "Hablemos de tu proyecto", "icono": "uno de la lista (opcional)", "etiqueta": "CONSEJO (1-2 palabras en mayúsculas, sin cifras, opcional)"}
 El título nombra el tema asignado con sus palabras. PROHIBIDO: garantías («sin errores», «cero errores», «garantizado», «100 %»).
+${REGLAS_FIJAS}
 ICONOS válidos: ${ICONOS.join(", ")}.`;
 
 const REGLAS_CAPTION = `CAPTION de Instagram: máx. 600 caracteres; gancho, 2-3 frases de valor, llamado a la acción, @technologicsjdt y entre 3 y 5 hashtags (NUNCA más de 5): específicos del servicio o del nicho (#SoftwareAMedida, #AutomatizacionDeProcesos; #InventarioPyme o #AppsParaRestaurantes SOLO si la pieza habla de inventario o de restaurantes), al menos uno local (#Bogota o #SoftwareBogota) y ninguno genérico (#TransformacionDigital, #Tecnologia, #Reels, #Viral, #IA...).`;
@@ -428,13 +431,15 @@ Devuelve {"candidatos":[{"titulo":"...","url":"jdt:slug o https://...","servicio
     // 2) Dana: tema, tipo, banner y brief
     async planear(h, p) {
         const t = p.trabajo, tipo = t.ctx.tipo;
-        const plan = await h.llamar("jefe", "Respondes SOLO JSON.", `Hoy toca una pieza de tipo "${tipo}": ${MEZCLA[tipo].que}
+        let plan = await h.llamar("jefe", "Respondes SOLO JSON.", `Hoy toca una pieza de tipo "${tipo}": ${MEZCLA[tipo].que}
 Candidatos de Leo: ${JSON.stringify(t.candidatos).slice(0, 2500)}
 Temas propios para el BANNER (debe ser un tema DISTINTO al del Reel): ${t.ctx.temas.slice(0, 8).map(x => `${x.titulo} (${x.url})`).join(" | ")}
 Lecciones del dueño (cúmplelas): ${t.ctx.lecciones || "ninguna aún"}${notasTxt(t)}${aprende(t, "jefe")}
+${REGLAS_FIJAS}
 
 Devuelve {"tema":{"titulo":"...","url":"...","servicio":"..."},"slug":"3-5 palabras en minúsculas con guiones","banner_tema":{"titulo":"...","url":"jdt:..."},"brief_guion":"instrucciones concretas para la guionista: ángulo, gancho de los primeros 2 segundos, formato narrativo, metáfora visual","brief_banner":"instrucciones para el diseñador SOBRE EL TEMA DEL BANNER (banner_tema), no sobre el del Reel"}`);
         plan.tema = limpiarTema(plan.tema); plan.banner_tema = limpiarTema(plan.banner_tema);
+        plan = planCoherente(plan);   // ni marcas de terceros ni un cierre distinto: los scripts lo rechazan
         t.plan = plan;
         Object.assign(h.extra, { tema: plan.tema || {}, tipo, banner_tema: plan.banner_tema || {} });   // la bandeja ya muestra el título
         h.termina("jefe", `Tema: ${plan.tema?.titulo || "?"} · tipo ${tipo} · banner: ${plan.banner_tema?.titulo || "?"}. Brief: ${plan.brief_guion || ""}`, `Tema: ${recortar(plan.tema?.titulo, 30)}`);
@@ -524,11 +529,26 @@ Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
 Lecciones del dueño: ${t.ctx.lecciones || "ninguna"}${notasTxt(t, "Notas de otros agentes del flujo (tenlas en cuenta al calificar y pedir correcciones)")}${aprende(t, "revisor")}${t.guiaRevisor ? `\nTU JEFE (${t.guiaRevisor.jefe}) REVISÓ TUS CALIFICACIONES Y TE PIDIÓ ESTO (cúmplelo): ${t.guiaRevisor.texto}` : ""}
 REEL: ${vistaGuion(t.guion).slice(0, 5000)}
 BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
+${datosMedidos(t.guion)}${t.pedidosFalsos ? `\nTU CALIFICACIÓN ANTERIOR SE BASÓ EN PEDIDOS QUE NO PROCEDEN: ${t.pedidosFalsos}. Califica de nuevo sin tenerlos en cuenta.` : ""}
 Devuelve {"nota": 1-10, "fuertes": ["..."], "correcciones_guion": ["máx. 3, concretas"], "correcciones_banner": ["máx. 2"]}`);
-        const notaTxt = `Nota ${rev.nota}/10` + (rev.correcciones_guion?.length ? ` · pide: ${rev.correcciones_guion.join(" | ")}` : "") + (rev.fuertes?.length ? ` · bien: ${rev.fuertes.join(" | ")}` : "");
+        // Se descartan los pedidos falsos (voz que sí cumple) o que los scripts rechazan (marcas, otro cierre).
+        const fg = filtrarPedidos(rev.correcciones_guion, t.guion), fb = filtrarPedidos(rev.correcciones_banner, t.guion, "banner");
+        const falsos = [...fg.descartadas, ...fb.descartadas];
+        rev.correcciones_guion = fg.validas; rev.correcciones_banner = fb.validas;
+        const notaTxt = `Nota ${rev.nota}/10` + (rev.correcciones_guion?.length ? ` · pide: ${rev.correcciones_guion.join(" | ")}` : "") + (rev.fuertes?.length ? ` · bien: ${rev.fuertes.join(" | ")}` : "")
+            + (falsos.length ? ` · descartado: ${falsos.join(" | ")}` : "");
         const { minima, vueltas } = reglaNota(h.config);
         const nota = Number(rev.nota);
         const aprobada = Number.isFinite(nota) && nota >= minima;
+        // Bajó la nota SOLO por pedidos falsos: se vuelve a calificar una vez en lugar de gastar una vuelta de correcciones.
+        const recalificar = !aprobada && falsos.length && !fg.validas.length && !fb.validas.length && t.recalificada !== vuelta;
+        delete t.pedidosFalsos;
+        if (recalificar) {
+            t.recalificada = vuelta; t.pedidosFalsos = falsos.join(" | ").slice(0, 900);
+            h.termina("revisor", notaTxt, `Nota ${rev.nota}: pidió algo que no procede`);
+            h.empieza("revisor", "Calificar de nuevo con los datos medidos");
+            return "revisar";
+        }
         // Historial corto de las calificaciones: lo lee el jefe de calidad cuando la pieza no sale del bucle.
         t.historialNotas = [...(t.historialNotas || []), { vuelta, nota: rev.nota, guion: rev.correcciones_guion || [], banner: rev.correcciones_banner || [] }].slice(-6);
         if (aprobada) {
@@ -574,6 +594,7 @@ ${historial || "(sin historial)"}
 Lecciones del dueño: ${t.ctx?.lecciones || "ninguna"}
 REEL: ${vistaGuion(t.guion).slice(0, 5000)}
 BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
+${datosMedidos(t.guion)}
 Devuelve {"decision": "aprobar" | "cambiar_camino", "motivo": "una o dos frases", "correcciones_guion": ["máx. 3"], "correcciones_banner": ["máx. 2"], "al_revisor": "qué debe dejar de pedir o cómo calificar"}`);
         const motivo = String(r?.motivo || "").trim().slice(0, 500);
         const lista = (x, n) => (Array.isArray(x) ? x : []).map(s => String(s).trim()).filter(Boolean).slice(0, n);
@@ -585,7 +606,7 @@ Devuelve {"decision": "aprobar" | "cambiar_camino", "motivo": "una o dos frases"
             h.termina(rol, `Aprobó la pieza con nota ${rev.nota}/10: ${motivo}`, "Aprobé la pieza");
             return h.siguiente("revisar");
         }
-        const cg = lista(r?.correcciones_guion, 3), cb = lista(r?.correcciones_banner, 2);
+        const cg = filtrarPedidos(lista(r?.correcciones_guion, 3), t.guion).validas, cb = filtrarPedidos(lista(r?.correcciones_banner, 2), t.guion, "banner").validas;
         if (cg.length || cb.length) Object.assign(rev, { correcciones_guion: cg, correcciones_banner: cb });
         const guia = String(r?.al_revisor || "").trim().slice(0, 600);
         if (guia) {
@@ -649,25 +670,34 @@ ${antes ? `Lo que ya devolviste:\n${antes}\n` : ""}Tu área (quién puede rehace
 ${gente.map(a => `- ${a.id}: ${a.nombre}, ${a.rol}`).join("\n") || "- (solo quien lo hizo)"}
 Lo que entregó:
 ${entregaDe(t, rj.que)}
-Devuelve {"veredicto": "aprobado" | "devuelto", "motivo": "una frase", "correcciones": ["máx. 3, concretas"], "enfoque": "otro camino si el anterior no funcionó, o \\"\\"", "asignar_a": "id de quien lo rehace"}`);
-        const motivo = String(r?.motivo || "").trim().slice(0, 400);
-        const correcciones = (Array.isArray(r?.correcciones) ? r.correcciones : []).map(s => String(s).trim()).filter(Boolean).slice(0, 3);
-        const devuelto = String(r?.veredicto || "").toLowerCase().startsWith("devuel") && (correcciones.length || motivo);
+${rj.que === "guion" ? datosMedidos(t.guion) + "\n" : ""}Devuelve {"veredicto": "aprobado" | "devuelto", "motivo": "una frase", "correcciones": ["máx. 3, concretas"], "enfoque": "otro camino si el anterior no funcionó, o \\"\\"", "asignar_a": "id de quien lo rehace"}`);
+        let motivo = String(r?.motivo || "").trim().slice(0, 400);
+        const pedidas = (Array.isArray(r?.correcciones) ? r.correcciones : []).map(s => String(s).trim()).filter(Boolean).slice(0, 3);
+        // En la animación no se filtra: ahí los pedidos son visuales. Si todo lo pedido era falso o imposible, la entrega sigue.
+        const filtro = rj.que === "animacion" ? { validas: pedidas, descartadas: [] } : filtrarPedidos(pedidas.length ? pedidas : [motivo], t.guion, rj.que);
+        const correcciones = pedidas.length ? filtro.validas : [];
+        const devuelto = String(r?.veredicto || "").toLowerCase().startsWith("devuel") && filtro.validas.length > 0;
+        const descartado = filtro.descartadas.length ? ` · descartado: ${filtro.descartadas.join(" | ")}` : "";
+        // El motivo también llega a quien corrige y queda como lección: si repite un pedido descartado, se usa lo que sí hay que hacer.
+        let enfoque = String(r?.enfoque || "").trim().slice(0, 500);
+        if (devuelto && rj.que !== "animacion") {
+            if (filtrarPedidos([motivo], t.guion, rj.que).descartadas.length) motivo = filtro.validas[0].slice(0, 400);
+            if (enfoque) enfoque = filtrarPedidos([enfoque], t.guion, rj.que).validas[0] || "";
+        }
         if (!devuelto || rj.historial.length >= maxDevoluciones) {
             // Aprobado, o se agotaron las devoluciones: sigue y lo pendiente le llega al revisor como nota (la pieza nunca se descarta).
             // Una sola nota por jefe (la última): así no se repite la misma observación en cada vuelta.
             if (devuelto) t.notas = [...(t.notas || []).filter(x => x.agente !== jefe.nombre), { agente: jefe.nombre, notas: [motivo, ...correcciones].filter(Boolean).slice(0, 4) }];
-            h.termina(rol, devuelto ? `Sigue sin convencerle tras ${rj.historial.length} devoluciones: ${motivo}. Pasa con esa nota para el revisor.` : `Aprobado${motivo ? ": " + motivo : ""}`, devuelto ? "Pasa con observaciones" : "Aprobado");
+            h.termina(rol, devuelto ? `Sigue sin convencerle tras ${rj.historial.length} devoluciones: ${motivo}. Pasa con esa nota para el revisor.` : `Aprobado${descartado || (motivo ? ": " + motivo : "")}`, devuelto ? "Pasa con observaciones" : "Aprobado");
             delete t.revJefe;
             return continuar(h, p, rj.cont);
         }
         const elegido = gente.find(a => a.id === String(r?.asignar_a || "").trim()) || autor;
         const rolRehace = rolDe(h.equipo, elegido, rj.rol);
-        const enfoque = String(r?.enfoque || "").trim().slice(0, 500);
         rj.historial.push({ a: elegido?.nombre || rolRehace, motivo, correcciones, enfoque });
         rj.rolRehace = rolRehace;
         if (autor) await registrarLeccion(fs, { puesto: autor, texto: motivo || correcciones[0], origen: `su jefe (${jefe.nombre})`, ref: p.id }).catch(() => {});
-        h.termina(rol, `Devuelto a ${elegido?.nombre || "quien lo hizo"}: ${motivo}${correcciones.length ? ` · ${correcciones.join(" | ")}` : ""}${enfoque ? ` · otro camino: ${enfoque}` : ""}`, "Devolví la entrega");
+        h.termina(rol, `Devuelto a ${elegido?.nombre || "quien lo hizo"}: ${motivo}${correcciones.length ? ` · ${correcciones.join(" | ")}` : ""}${enfoque ? ` · otro camino: ${enfoque}` : ""}${descartado}`, "Devolví la entrega");
         h.empieza(rolRehace, `Rehacer ${info.corto} (devuelto por ${jefe.nombre}, vez ${rj.historial.length})`);
         return "rehacer_jefe";
     },
@@ -1743,20 +1773,6 @@ async function reparar(env, fs, p, errores) {
         await moverEquipo(fs, "disenador", "libre", "Banner corregido");
     }
     return salida;
-}
-
-/** Largo de la locución igual que el validador de Python: todas las voces unidas con espacio. */
-export function largoVoz(guion) {
-    const escenas = (guion?.guion || guion)?.escenas || [];
-    return escenas.map(e => String(e?.voz ?? "")).join(" ").replace(/\s+/g, " ").length;
-}
-/** Pedido exacto para la guionista cuando la voz se sale del rango (con el conteo por escena). */
-export function pedidoVoz(guion) {
-    const escenas = (guion?.guion || guion)?.escenas || [];
-    const largo = largoVoz(guion), sobra = largo > VOZ_MAX;
-    const por = escenas.map((e, i) => `${i + 1}: ${String(e?.voz ?? "").length}`).join(", ");
-    return `voz: la locución completa tiene ${largo} caracteres; debe tener entre ${VOZ_MIN} y ${VOZ_MAX}. `
-        + `${sobra ? "Quita" : "Agrega"} unos ${sobra ? largo - 300 : 260 - largo} caracteres para quedar cerca de ${sobra ? 300 : 260} (caracteres por escena: ${por}). Cambia solo los textos de "voz".`;
 }
 
 /** Pasos de progreso de una reparación (y quita los campos internos de la salida). */
