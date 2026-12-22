@@ -12,6 +12,7 @@
  *
  * Rutas (bajo /api/oficina):
  *   GET  /salud  -> { ok, proveedores: [...] }   (proveedores que tienen clave)
+ *   GET  /modelos/estado -> { conClave, info: { id: { existe, contexto, topeTokens } }, aciertos }  (para repartir modelos; no gasta cuota)
  *   GET  /uso    -> { fecha, uso: { "proveedor:modelo": n } }   (requiere KV "USO")
  *   POST /avisos/prueba -> manda una notificación push de prueba (avisos.js)
  *   POST /pedidos, /pedidos/:id/seguir -> chats, grupos y tareas de equipo procesados aquí (conversaciones.js)
@@ -22,9 +23,10 @@
 import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion, reintentarPropuesta, borrarPropuesta, pausarPropuesta, continuarPropuesta } from "./produccion.js";
 import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pausarCambio, continuarCambio, pedirMuestra, cambioProbado, cambioAplicado, probarRepo } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
-import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope, decidirAhorro, usoDelDia, sumarUsoDia, usoDeCampo } from "./cuotas.js";
+import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope, decidirAhorro, usoDelDia, sumarUsoDia, usoDeCampo, ordenarConReparto, repartoActivo } from "./cuotas.js";
 import { liberarPedido, crearPedido, avanzarPedido, pausarTarea, continuarTarea, reanudarTarea } from "./conversaciones.js";
 import { avisar } from "./avisos.js";
+import { puestoDe } from "./desempeno.js";
 import { revisarAhora } from "./posicionamiento.js";
 
 const PROVEEDORES = {
@@ -134,6 +136,7 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
             if (ruta === "/salud" && request.method === "GET") {
                 return responder({ ok: true, usuario: usuario.email, proveedores: Object.keys(PROVEEDORES).filter(p => env[PROVEEDORES[p].clave]) });
             }
+            if (ruta === "/modelos/estado" && request.method === "GET") return responder(await estadoModelos(env));
             if (ruta === "/uso" && request.method === "GET") {
                 return responder({ fecha: hoy(), uso: await leerUso(env) });
             }
@@ -179,9 +182,13 @@ async function chat(body, env) {
     // y los que ya se sabe que están sin cupo se saltan sin gastar tiempo (Oficina/cuotas).
     let fsCuotas = null;
     try { fsCuotas = env.__fsPruebas || (env.FIREBASE_SERVICE_ACCOUNT ? firestore(env) : null); } catch { fsCuotas = null; }
-    const { cuotas, catalogo, ahorro } = await leerEstado(fsCuotas).catch(() => ({ cuotas: {}, catalogo: [], ahorro: null }));
+    const { cuotas, catalogo, ahorro, reparto } = await leerEstado(fsCuotas).catch(() => ({ cuotas: {}, catalogo: [], ahorro: null }));
     await frenarPorAhorro(env, body, ahorro, catalogo, fsCuotas);
-    if (body.soloEstos !== true) modelos = cadenaCompleta(modelos, catalogo, cuotas);
+    if (body.soloEstos !== true) {
+        // Con reparto, cada agente gasta primero SU modelo; sin reparto (o en llamadas sin agente) sigue la cadena de siempre.
+        if (repartoActivo(reparto) && body.agente) modelos = ordenarConReparto(modelos, catalogo, reparto, String(body.agente), await usoDelDia(fsCuotas).catch(() => ({})));
+        else modelos = cadenaCompleta(modelos, catalogo, cuotas);
+    }
     // Con imágenes (revisor visual) solo sirven los proveedores a los que sabemos mandárselas: hoy, Gemini.
     const imagenes = (Array.isArray(body.imagenes) ? body.imagenes : []).filter(i => i?.datos && /^image\//.test(i.mime || "")).slice(0, 4);
     if (imagenes.length) modelos = modelos.filter(m => m.id.startsWith("gemini:"));
@@ -289,6 +296,46 @@ async function chat(body, env) {
         + intentos.map(i => `${i.modelo}: ${i.error}`).join(" · "), sinTiempo ? 504 : 502);
     e.intentos = intentos;
     throw e;
+}
+
+/**
+ * Lo que se sabe HOY de los modelos del catálogo, para repartirlos: si el proveedor todavía los ofrece, cuánto texto aceptan y
+ * cómo le ha ido a cada agente con ellos. Solo consulta listas (no llama a ningún modelo), así que no gasta cuota.
+ */
+export async function estadoModelos(env, pedirLista = listaDeProveedor) {
+    let fs = null;
+    try { fs = env.__fsPruebas || (env.FIREBASE_SERVICE_ACCOUNT ? firestore(env) : null); } catch { fs = null; }
+    const conClave = Object.keys(PROVEEDORES).filter(p => env[PROVEEDORES[p].clave]);
+    const { cuotas, catalogo } = await leerEstado(fs).catch(() => ({ cuotas: {}, catalogo: [] }));
+    const listas = Object.fromEntries(await Promise.all(["groq", "gemini"].filter(p => conClave.includes(p)).map(async p => [p, await pedirLista(p, env[PROVEEDORES[p].clave]).catch(() => null)])));
+    const info = {};
+    for (const { id } of catalogo) {
+        const p = id.split(":")[0], lista = listas[p], en = lista?.[id.slice(p.length + 1)], x = {};
+        if (lista) { x.existe = !!en; if (en?.contexto) x.contexto = en.contexto; }
+        const falla = Object.values(cuotas || {}).find(c => c?.id === id && /no existe/.test(c.motivo || "") && new Date(c.hasta) > new Date());
+        if (falla) x.existe = false;
+        const tope = topeTokens(cuotas, id);
+        if (tope) x.topeTokens = tope;
+        if (Object.keys(x).length) info[id] = x;
+    }
+    const aciertos = {};
+    if (fs?.list) {
+        const [agentes, hojas] = await Promise.all([fs.list("Agentes", { campos: ["rol", "puesto"] }).catch(() => []), fs.list("OficinaDesempeno").catch(() => [])]);
+        for (const a of agentes || []) {
+            const h = (hojas || []).find(d => d.id === "p-" + puestoDe(a));
+            for (const m of Object.values(h?.modelos || {})) if (m.intentos >= 5) (aciertos[a.id] ||= {})[m.id] = (m.aciertos + 1) / (m.intentos + 2);
+        }
+    }
+    return { conClave, info, aciertos };
+}
+async function listaDeProveedor(p, clave) {
+    const r = p === "groq"
+        ? await fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: "Bearer " + clave }, signal: AbortSignal.timeout(8000) })
+        : await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", { headers: { "x-goog-api-key": clave }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return null;
+    const d = await r.json(), l = p === "groq" ? (d.data || []).filter(m => m.active !== false).map(m => [m.id, { contexto: m.context_window || 0 }])
+        : (d.models || []).map(m => [String(m.name).replace(/^models\//, ""), { contexto: m.inputTokenLimit || 0 }]);
+    return l.length ? Object.fromEntries(l) : null;
 }
 
 /** Modo ahorro: antes de gastar una llamada se mira cuánto de la cuota gratuita de hoy ya se usó (ver cuotas.js). */

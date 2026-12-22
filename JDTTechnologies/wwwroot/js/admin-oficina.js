@@ -31,6 +31,7 @@ import { iniciarAvisos } from "./admin-oficina-avisos.js";
 import { iniciarRepos } from "./admin-oficina-repos.js";
 import { iniciarPosicion } from "./admin-oficina-posicion.js";
 import { iniciarModelos, lineaModelo, leerLinea, laborDe, LABORES, NOMBRE_LABOR } from "./admin-oficina-modelos.js";
+import { repartoDe } from "./admin-oficina-reparto.js";
 import { REGLAS_OFICINA, REGLAS_DESARROLLADOR, HORARIO_BASE, AREAS_BASE } from "./admin-oficina-textos.js";
 
 const COL_AGENTES = "Agentes";
@@ -298,7 +299,7 @@ async function llamarModelo(ctx, agente, mensajes, { json = false, extra = "" } 
         body: JSON.stringify({
             modelos: cadena.map(id => ({ id, limiteDia: limites[id] || 0 })),
             sistema: `${agente.prompt || ""}\n\n${reglas(ctx).generales}${instruccionesArea(ctx, agente)}${extra ? "\n\n" + extra : ""}\n\n${estadoReal(ctx, agente)}`.trim(),
-            mensajes, json
+            mensajes, json, agente: agente.id
         })
     }), 90000);
     const data = await resp.json().catch(() => ({}));
@@ -353,9 +354,9 @@ function pintarEnrutador(ctx, texto) {
     el.title = `${n} modelos en el catálogo`;
 }
 
-async function salud(ctx, endpoint) {
+async function salud(ctx, endpoint, ruta = "/salud") {
     const token = await ctx.currentUser.getIdToken();
-    const r = await ctx.withTimeout(fetch(endpoint.replace(/\/$/, "") + "/salud", { headers: { Authorization: "Bearer " + token } }));
+    const r = await ctx.withTimeout(fetch(endpoint.replace(/\/$/, "") + ruta, { headers: { Authorization: "Bearer " + token } }));
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
     return d;
@@ -809,7 +810,8 @@ function abrirEditor(ctx, id) {
         li.innerHTML = `<label><input type="checkbox" ${(a.modelos || []).includes(mid) ? "checked" : ""}> <span></span></label>
             <button type="button" class="adm-link" data-mover="-1" aria-label="Subir">▲</button>
             <button type="button" class="adm-link" data-mover="1" aria-label="Bajar">▼</button>`;
-        li.querySelector("span").textContent = nombreModelo(ctx, mid);
+        const dueno = ctx.agentes.find(x => x.id !== id && x.modelos?.[0] === mid);
+        li.querySelector("span").textContent = nombreModelo(ctx, mid) + (dueno ? ` · lo usa ${dueno.nombre}` : "");
         cont.appendChild(li);
     });
     ctx.setMsg($("ofaMsg"), "");
@@ -835,9 +837,18 @@ async function guardarEditor(ctx) {
             activo: $("ofaActivo").checked,
             ...(ctx.editando ? {} : { estado: "libre", burbuja: "", orden: ctx.agentes.length })
         });
+        await ajustarReparto(ctx, ctx.agentes.some(x => x.id === id) ? ctx.agentes.map(x => (x.id === id ? { ...x, modelos, activo: $("ofaActivo").checked } : x)) : [...ctx.agentes, { id, modelos }]);
         $("oficinaAgenteDialog").close();
         if (ctx.seleccionado === id) abrirAgente(ctx, id);
     } catch (err) { ctx.setMsg($("ofaMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
+}
+
+/** Si ya hay un reparto aplicado, los dueños de cada modelo siguen lo que marcaste a mano en la ficha del agente. */
+async function ajustarReparto(ctx, agentes) {
+    const r = ctx.config.reparto;
+    if (!r?.activo) return;
+    const nuevo = repartoDe(agentes, [...(r.reserva || []), ...(r.duenos || []).map(d => d.modelo)]);   // lo que alguien suelta vuelve a la reserva
+    await guardarConfig(ctx, { ...ctx.config, reparto: nuevo });
 }
 
 /* ---------- Vestuario del agente (vista previa en vivo) ---------- */
@@ -914,6 +925,7 @@ async function borrarAgente(ctx) {
     try {
         if (ctx.local) ctx.agentes = ctx.agentes.filter(a => a.id !== id);
         else await deleteDoc(doc(ctx.db, COL_AGENTES, id));
+        await ajustarReparto(ctx, ctx.agentes.filter(x => x.id !== id));
         ctx.$("oficinaAgenteDialog").close();
         if (ctx.seleccionado === id) cerrarChat(ctx);
         refrescar(ctx);
@@ -1320,7 +1332,9 @@ function wireUI(ctx) {
     $("ofcCancelar").addEventListener("click", () => dlgC.close());
     $("ofcProbar").addEventListener("click", () => probarEnrutador(ctx));
     $("ofcRecomendados").addEventListener("click", () => aplicarRecomendados(ctx));
-    ctx.modelosUI = iniciarModelos(ctx, { guardarAgente, proveedoresConClave: async () => (await salud(ctx, $("ofcEndpoint").value.trim() || ENDPOINT_BASE)).proveedores || [] });
+    ctx.modelosUI = iniciarModelos(ctx, { guardarAgente, proveedoresConClave: async () => (await salud(ctx, $("ofcEndpoint").value.trim() || ENDPOINT_BASE)).proveedores || [],
+        estadoModelos: () => salud(ctx, $("ofcEndpoint").value.trim() || ENDPOINT_BASE, "/modelos/estado"),
+        guardarReparto: (reparto, modelos) => guardarConfig(ctx, { ...ctx.config, reparto, modelos }) });
 }
 
 function refrescar(ctx) {

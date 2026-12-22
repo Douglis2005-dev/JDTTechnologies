@@ -4,9 +4,11 @@
 
    - Busca en vivo los modelos gratuitos de OpenRouter (la lista cambia seguido: no se guarda una copia vieja).
    - Ofrece gratuitos de otros proveedores (Groq, Gemini, Cloudflare Workers AI) y avisa si falta su clave.
-   - Sugiere la cadena de modelos de cada agente según su labor (razonar, escribir, ser rápido…), gratuitos primero.
+   - Reparte los modelos entre los agentes según lo que necesita cada uno, sin repetir modelo (admin-oficina-reparto.js).
    - Guarda los ajustes del modo ahorro en Oficina/config.ahorro (los aplica el worker: cloudflare/cuotas.js).
    ============================================ */
+
+import { repartir, repartoDe, HABILIDADES, NOMBRE_BOLSA } from "./admin-oficina-reparto.js";
 
 export const AHORRO_BASE = { activo: true, bajaDesde: 60, normalDesde: 90, presupuesto: {} };
 
@@ -43,21 +45,8 @@ export function etiquetasDe(id, contexto = 0) {
 }
 export const NOMBRE_ETIQUETA = { razona: "razona", rapido: "rápido", largo: "contexto largo", espanol: "español", codigo: "código" };
 
-/** Lo que más necesita cada labor (peso por etiqueta). */
-export const LABORES = {
-    jefe: { razona: 3, espanol: 2, rapido: 1 },
-    investigador: { largo: 3, razona: 2, espanol: 1 },
-    guionista: { espanol: 3, razona: 1, rapido: 1 },
-    disenador: { rapido: 3, espanol: 1 },
-    prospector: { rapido: 3, espanol: 2 },
-    revisor: { razona: 3, espanol: 1 },
-    qa: { razona: 3, codigo: 2, largo: 1 },
-    seo: { razona: 2, espanol: 2, largo: 1 },
-    posicionamiento: { rapido: 2, espanol: 1 },
-    animador: { codigo: 3, razona: 3, largo: 1 },
-    desarrollador: { codigo: 3, razona: 3, largo: 1 },
-    general: { espanol: 2, razona: 1, rapido: 1 }
-};
+/** Labores que se pueden elegir en la ficha del agente (lo que necesita cada una está en admin-oficina-reparto.js). */
+export const LABORES = Object.fromEntries(["jefe", "investigador", "guionista", "disenador", "prospector", "revisor", "qa", "seo", "posicionamiento", "animador", "desarrollador", "general"].map(l => [l, true]));
 export const NOMBRE_LABOR = {
     jefe: "Jefe / coordinación", investigador: "Investigación", guionista: "Guion y textos", disenador: "Diseño",
     prospector: "Prospección", revisor: "Revisión de calidad", qa: "QA / pruebas de código", seo: "SEO",
@@ -80,39 +69,14 @@ const PISTAS_LABOR = [
 ];
 
 /**
- * Labor de un agente: la que elegiste en su ficha; si no hay, la de su id (agentes de fábrica);
- * si tampoco, se deduce de su rol y, como último recurso, de sus instrucciones.
+ * Labor de un agente: la que elegiste en su ficha; si no hay, la que dice su rol de hoy (un agente de fábrica puede haber
+ * cambiado de puesto y conservar su id viejo); si el rol no dice nada, la de su id y, como último recurso, sus instrucciones.
  */
 export function laborDe(a) {
     if (a?.labor && LABORES[a.labor]) return a.labor;
-    if (a?.esJefe) return "jefe";
-    if (a?.id && LABORES[a.id]) return a.id;
-    for (const texto of [a?.rol, a?.prompt]) {
-        if (!texto) continue;
-        for (const [labor, rx] of PISTAS_LABOR) if (rx.test(texto)) return labor;
-    }
-    return "general";
-}
-
-export const puntuar = (m, labor) => etiquetasDe(m.id, m.contexto).reduce((n, t) => n + (labor[t] || 0), 0);
-
-/**
- * Cadena sugerida para un agente: los gratuitos del catálogo que mejor encajan con su labor, en orden de puntaje.
- * Entre modelos con el mismo puntaje se prefiere un proveedor que aún no esté en la cadena (si uno se queda sin cuota,
- * el siguiente no cae por lo mismo) y luego el de mayor límite diario. Si se sabe qué proveedores tienen clave,
- * los que no la tienen se saltan.
- */
-export function cadenaPorLabor(catalogo, agente, largo = 3, conClave = null) {
-    const labor = LABORES[laborDe(typeof agente === "string" ? { id: agente } : agente)];
-    const sirve = (m) => m?.id && esGratis(m.id) && (!conClave?.length || conClave.includes(m.id.split(":")[0]));
-    const quedan = (catalogo || []).filter(sirve).map(m => ({ m, p: puntuar(m, labor), prov: m.id.split(":")[0] }));
-    const out = [], usados = new Set();
-    while (out.length < largo && quedan.length) {
-        quedan.sort((a, b) => b.p - a.p || (usados.has(a.prov) - usados.has(b.prov)) || (b.m.limiteDia || 0) - (a.m.limiteDia || 0));
-        const { m, prov } = quedan.shift();
-        out.push(m.id); usados.add(prov);
-    }
-    return out;
+    if (a?.esJefe || /^\s*(jef[ea]|l[ií]der|gerente)\b/i.test(a?.rol || "")) return "jefe";
+    const deTexto = (t) => (t ? PISTAS_LABOR.find(([, rx]) => rx.test(t))?.[0] : "") || "";
+    return deTexto(a?.rol) || (a?.id && LABORES[a.id] ? a.id : "") || deTexto(a?.prompt) || "general";
 }
 
 /* ---------- Ahorro ---------- */
@@ -133,10 +97,20 @@ export function leerLinea([id, nombre, lim, ctxK]) {
     return { id, nombre: nombre || id, limiteDia: Math.max(0, parseInt(lim, 10) || 0), ...(k > 0 ? { contexto: k * 1000 } : {}) };
 }
 
+/** Lo que OpenRouter informa hoy de sus modelos gratuitos (contexto y si ven imágenes). null si no se pudo leer. */
+async function fichasOpenRouter() {
+    try {
+        const r = await fetch("https://openrouter.ai/api/v1/models", { signal: AbortSignal.timeout(8000) });
+        const datos = r.ok ? (await r.json()).data || [] : [];
+        if (!datos.length) return null;
+        return Object.fromEntries(datos.map(m => ["openrouter:" + m.id, { existe: true, contexto: m.context_length || 0, vision: (m.architecture?.input_modalities || []).includes("image") ? 1 : 0 }]));
+    } catch { return null; }
+}
+
 /* ---------- Pantalla ---------- */
 const crear = (tag, clase, texto) => { const e = document.createElement(tag); if (clase) e.className = clase; if (texto != null) e.textContent = texto; return e; };
 
-export function iniciarModelos(ctx, { guardarAgente, proveedoresConClave }) {
+export function iniciarModelos(ctx, { guardarAgente, guardarReparto, proveedoresConClave, estadoModelos }) {
     const $ = ctx.$;
     const lista = $("ofcGratis"), msg = $("ofcModelosMsg");
     if (!lista) return {};
@@ -198,27 +172,41 @@ export function iniciarModelos(ctx, { guardarAgente, proveedoresConClave }) {
     });
 
     $("ofcCadenas").addEventListener("click", async () => {
-        const catalogo = lineas().map(leerLinea);
-        const nombre = (id) => catalogo.find(m => m.id === id)?.nombre || id;
-        const provClave = await claves();
-        const propuestas = ctx.agentes.map(a => ({ a, labor: laborDe(a), cadena: cadenaPorLabor(catalogo, a, 3, provClave) })).filter(x => x.cadena.length);
+        const catalogo = lineas().map(leerLinea), nombre = (id) => catalogo.find(m => m.id === id)?.nombre || id;
+        aviso("Revisando qué necesita cada agente y qué modelos responden hoy…");
+        const [estado, router] = await Promise.all([
+            estadoModelos().catch(async () => ({ conClave: await claves(), info: {} })),   // sin el estado en vivo se reparte igual, solo con el catálogo
+            fichasOpenRouter()
+        ]);
+        const info = { ...(estado.info || {}) };
+        if (router) for (const m of catalogo) if (m.id.startsWith("openrouter:") && m.id !== "openrouter:openrouter/free") info[m.id] = { ...info[m.id], ...(router[m.id] || { existe: false }) };
+        const r = repartir(catalogo, ctx.agentes, { laborDe, esGratis, estado: { ...estado, info } });
+        const propuestas = r.agentes.filter(x => x.modelos.length);
         lista.replaceChildren();
-        if (!propuestas.length) { aviso(provClave.length ? "No hay modelos gratuitos con clave configurada en el catálogo." : "Agrega primero algunos modelos gratuitos al catálogo.", "error"); return; }
-        lista.appendChild(crear("li", "of-mod-titulo", "Cadena sugerida por labor: gratuitos con clave, el que mejor encaja primero. La labor sale de la ficha del agente o de su rol."));
-        for (const { a, labor, cadena } of propuestas) {
-            const li = crear("li", "of-mod-fila"), info = crear("div", "of-mod-info");
-            info.append(crear("strong", "", `${a.nombre} · ${a.rol || ""}`), crear("small", "of-mod-tags", "Labor: " + NOMBRE_LABOR[labor] + (a.labor ? "" : " (deducida)")), crear("small", "", cadena.map(nombre).join("  →  ")));
-            li.appendChild(info); lista.appendChild(li);
+        if (!propuestas.length) { aviso("No hay modelos gratuitos disponibles en el catálogo. Agrega algunos con los botones de arriba.", "error"); return; }
+        lista.appendChild(crear("li", "of-mod-titulo", `Cada agente con su propio modelo (${propuestas.length} de ${r.agentes.length}), según lo que pide su trabajo. Ningún modelo se repite.`));
+        for (const x of r.agentes) {
+            const li = crear("li", "of-mod-fila"), caja = crear("div", "of-mod-info");
+            caja.append(crear("strong", "", `${x.a.nombre} · ${x.a.rol || ""}`), crear("small", "of-mod-tags", "Necesita: " + x.perfil.principales.map(h => HABILIDADES[h]).join(", ")));
+            caja.appendChild(crear("small", "", x.modelos.length ? `${nombre(x.modelos[0])} (encaja ${x.encaje}%)` + (x.modelos[1] ? ` · respaldo: ${nombre(x.modelos[1])}` : "") : "Sin modelo propio: usará la reserva"));
+            if (x.corta) caja.appendChild(crear("small", "of-mod-falta", "Su cuota puede quedar corta en un día cargado"));
+            li.appendChild(caja); lista.appendChild(li);
         }
-        const ap = crear("li", "of-mod-aplicar"), b = crear("button", "adm-btn adm-btn-primary", "Aplicar estas cadenas a los agentes");
+        if (r.reserva.length) lista.appendChild(crear("li", "of-mod-titulo", "Reserva para quien se quede sin cupo: " + r.reserva.map(nombre).join(", ")));
+        for (const c of r.compartidas) lista.appendChild(crear("li", "of-mod-titulo of-mod-falta", `${c.quienes.join(", ")} tienen modelos distintos, pero ${NOMBRE_BOLSA[c.bolsa]} les cuenta una sola cuota diaria entre todos.`));
+        if (r.fuera.length) lista.appendChild(crear("li", "of-mod-titulo", "No se repartieron: " + r.fuera.map(f => `${f.m.nombre} (${f.motivo})`).join("; ")));
+        const ap = crear("li", "of-mod-aplicar"), b = crear("button", "adm-btn adm-btn-primary", "Aplicar este reparto");
         b.type = "button";
         b.addEventListener("click", async () => {
             b.disabled = true;
-            try { for (const { a, cadena } of propuestas) await guardarAgente(ctx, a.id, { modelos: cadena }); aviso(`Listo: se cambiaron los modelos de ${propuestas.length} agentes.`, "success"); b.textContent = "Aplicado"; }
-            catch (err) { b.disabled = false; aviso("No se pudo aplicar: " + (err.code || err.message), "error"); }
+            try {
+                for (const { a, modelos } of r.agentes) await guardarAgente(ctx, a.id, { modelos });
+                await guardarReparto(repartoDe(r.agentes.map(x => ({ id: x.a.id, modelos: x.modelos })), r.reserva), catalogo);
+                aviso(`Listo: ${propuestas.length} agentes con modelo propio.`, "success"); b.textContent = "Aplicado";
+            } catch (err) { b.disabled = false; aviso("No se pudo aplicar completo: " + (err.code || err.message) + ". Pulsa de nuevo.", "error"); }
         });
         ap.appendChild(b); lista.appendChild(ap);
-        aviso("Esto solo cambia el orden de modelos de cada agente; el catálogo no se toca. Si una labor quedó mal deducida, cámbiala en la ficha del agente.");
+        aviso("Nada cambia hasta que pulses «Aplicar». Si cambias el rol o las instrucciones de un agente, vuelve a sugerir: el reparto se calcula de nuevo.");
     });
 
     return {
