@@ -67,6 +67,15 @@ export function iniciarBandeja(ctx) {
 
     $("ofProducirBtn").hidden = !ctx.canEdit;
     $("ofProducirBtn").addEventListener("click", () => producirAhora(ctx));
+    const deFila = (id, ruta, espera) => $(id)?.addEventListener("click", async (ev) => {
+        const msg = $("ofBandejaMsg"), b = ev.currentTarget;
+        b.disabled = true; ctx.setMsg(msg, espera);
+        try { ctx.setMsg(msg, (await api(ctx, ruta)).mensaje || "Listo.", "success"); }
+        catch (err) { ctx.setMsg(msg, "No se pudo: " + err.message, "error"); }
+        finally { b.disabled = false; }
+    });
+    deFila("ofReintentarTodas", "/fila/reintentar", "Poniendo las piezas en la fila…");
+    deFila("ofFilaVaciar", "/fila/vaciar", "Vaciando la fila…");
     document.querySelectorAll("[data-of-filtro]").forEach(b => b.addEventListener("click", () => {
         filtro = b.dataset.ofFiltro;
         document.querySelectorAll("[data-of-filtro]").forEach(x => x.classList.toggle("is-on", x === b));
@@ -108,6 +117,8 @@ export function iniciarBandeja(ctx) {
         const pend = propuestas.filter(p => p.estado === "pendiente" || cambiosDe(ctx, p.id).some(c => c.estado === "cambio_listo")).length;
         $("ofBandejaPend").textContent = pend;
         $("ofBandejaPend").hidden = pend === 0;
+        const enError = propuestas.filter(puedeIrEnFila).length, todas = $("ofReintentarTodas");
+        if (todas) { todas.hidden = !ctx.canEdit || !enError; todas.textContent = `Reintentar todas (${enError})`; }
     };
 
     if (ctx.local) {
@@ -133,6 +144,24 @@ export function iniciarBandeja(ctx) {
     return { detener() { unsub(); unsubTurno(); clearInterval(reloj); } };
 }
 
+/** Las piezas en error que el equipo puede retomar (misma regla que cloudflare/fila.js) y que todavía no están en la fila. */
+const puedeIrEnFila = (p) => ["error", "error_previa"].includes(p.estado) && !p.esperaIT && !p.enFila && !!(p.etapa || (p.guion && p.banner));
+
+/** «3 piezas en la fila…»: cuántas esperan y por qué no han seguido. */
+export function textoFila(prod, ahora = Date.now()) {
+    const n = (prod.fila || []).length;
+    if (!n) return "";
+    const hasta = prod.filaEspera?.toDate ? prod.filaEspera.toDate() : prod.filaEspera ? new Date(prod.filaEspera) : null;
+    const espera = hasta && hasta.getTime() > ahora + 3 * 60000 ? ` Los modelos se quedaron sin cuota: vuelve a intentar a las ${hasta.toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit", timeZone: "America/Bogota" })}`.replace(/\.?$/, ".")
+        : prod.enCurso ? " Sigue cuando el equipo termine la pieza en curso." : " Empieza en el próximo turno.";
+    return `${n === 1 ? "1 pieza en la fila" : n + " piezas en la fila"} de reintentos.${espera}`;
+}
+function pintarFila(ctx, prod) {
+    const caja = ctx.$("ofFila"), t = textoFila(prod);
+    if (!caja) return;
+    caja.hidden = !t; ctx.$("ofFilaTxt").textContent = t; ctx.$("ofFilaVaciar").hidden = !ctx.canEdit;
+}
+
 // Último turno automático (Oficina/produccion.ultimoHorario, lo escribe el worker): así se ve si el horario
 // arrancó al equipo o por qué se lo saltó, sin adivinar.
 function escucharTurno(ctx) {
@@ -142,6 +171,7 @@ function escucharTurno(ctx) {
     if (!nodo) { nodo = el("small", "of-turno"); nodo.id = "ofBandejaTurno"; nodo.hidden = true; cab.after(nodo); }
     return onSnapshot(doc(ctx.db, "Oficina", "produccion"), (snap) => {
         const u = snap.data()?.ultimoHorario;
+        pintarFila(ctx, snap.data() || {});
         ctx.ultimoTurno = u || null;
         if (!u?.en) { nodo.hidden = true; return; }
         const cuando = fecha(u.en);
@@ -339,12 +369,13 @@ function tarjetaPropuesta(ctx, p) {
     if (ctx.canEdit) {
         const msg = el("p", "adm-msg");
         const trabada = ESPERA_GITHUB.has(p.estado) && minutosDesdeFecha(p.actualizadaEn) >= 3;
-        if (/^error/.test(p.estado || "") && !p.esperaIT || trabada) {
+        if (p.enFila && /^error/.test(p.estado || "")) acciones.appendChild(el("small", "of-fila", "En la fila: el equipo la retoma cuando le toque."));
+        else if (/^error/.test(p.estado || "") && !p.esperaIT || trabada) {
             const b = botonIcono("reintentar", "Reintentar", "of-ico-primario");
             b.addEventListener("click", async () => {
                 b.disabled = true;
                 ctx.setMsg(msg, p.guion && p.banner ? "Enviando la pieza otra vez a GitHub…" : "Empezando otra pieza…");
-                try { await api(ctx, `/propuestas/${p.id}/reintentar`); ctx.setMsg(msg, ""); }
+                try { const r = await api(ctx, `/propuestas/${p.id}/reintentar`); ctx.setMsg(msg, r.mensaje || "", r.mensaje ? "success" : ""); }
                 catch (err) { ctx.setMsg(msg, "No se pudo reintentar: " + err.message, "error"); b.disabled = false; }
             });
             acciones.appendChild(b);

@@ -27,6 +27,7 @@ import { atenderPedidos } from "./conversaciones.js";
 import { revisarPosicion } from "./posicionamiento.js";
 import { avisar } from "./avisos.js";
 import { esErrorDeCuota } from "./cuotas.js";
+import { ponerEnFila, puedeIrEnFila, tomarDeFila, devolverAFila, reintentarTodas, vaciarFila } from "./fila.js";
 import { normalizarInforme, textoInforme, tieneGraves } from "./informe.mjs";
 import { VOZ_MIN, VOZ_MAX, REGLAS_FIJAS, largoVoz, pedidoVoz, filtrarPedidos, datosMedidos, planCoherente } from "./reglas-pieza.js";
 import { revisarVisual, visualBloquea, erroresVisuales } from "./revisor-visual.js";
@@ -299,7 +300,8 @@ export async function avanzar(env, fs = firestore(env)) {
             ...["investigador", "jefe", "guionista", "disenador", "revisor", ...new Set(h.progreso.map(x => x.rol).filter(r => String(r).startsWith("agente:")))].map(r => equipo[r] && { ruta: `Agentes/${equipo[r].id}`, datos: { estado: r === "jefe" ? "error" : "libre", burbuja: r === "jefe" ? "La producción falló" : "", actualizadoEn: new Date() } }).filter(Boolean),
             { ruta: "Oficina/produccion", datos: { enCurso: "", paso: null } }
         ]).catch(() => {});
-        return { id, etapa, error: msg.slice(0, 300) };
+        const enFila = await devolverAFila(fs, p, msg).catch(() => null);   // si venía de la fila y fue por cuota, espera su turno otra vez
+        return { id, etapa, error: msg.slice(0, 300), ...(enFila ? { enFila } : {}) };
     }
 }
 
@@ -1255,15 +1257,23 @@ const ESTADO_TRAS = { "oficina-validar": "validando", "oficina-previa": "previsu
  * Botón «Reintentar»: una pieza en error, o que lleva rato esperando a GitHub, vuelve a intentarlo.
  * Si no alcanzó a tener guion y banner no hay nada que repetir: se borra y el equipo empieza otra.
  */
-export async function reintentarPropuesta(env, id, quien, fs = firestore(env)) {
+export const reintentarTodo = (env, quien, fs = firestore(env)) => reintentarTodas(fs, (estados) => propuestasEn(fs, estados, 60), quien);
+export const vaciarFilaReintentos = (env, fs = firestore(env)) => vaciarFila(fs);
+export async function reintentarPropuesta(env, id, quien, fs = firestore(env), { deFila = false } = {}) {
     const p = await fs.get(`Propuestas/${id}`);
     if (!p) throw conEstado("La propuesta no existe", 404);
     if (p.clase === "cambio") throw conEstado("Eso es un cambio de código; se reintenta desde su tarjeta", 400);
     // Se cayó por la cuota de los modelos: sigue desde la etapa en la que quedó, sin rehacer lo que ya está hecho.
-    if (p.estado === "error" && p.etapa && esErrorDeCuota(p.error)) {
+    // Desde la fila también se retoma una pieza a medio hacer que falló por otra cosa: nunca se borra.
+    const aMedias = !p.guion || !p.banner;
+    if (p.estado === "error" && p.etapa && (esErrorDeCuota(p.error) || (deFila && aMedias))) {
         const prod = (await fs.get("Oficina/produccion")) || {};
-        if (prod.enCurso && prod.enCurso !== id) throw conEstado("El equipo está produciendo otra pieza; reintenta cuando termine", 409);
-        const progreso = avance(p, { agregar: [{ rol: "dueño", agente: "Tú", paso: "Seguir desde donde quedó (se agotó la cuota de los modelos)", estado: "hecho", detalle: `Sigue en la etapa «${p.etapa}».` }] });
+        if (prod.enCurso && prod.enCurso !== id) {
+            if (deFila) throw conEstado("El equipo está produciendo otra pieza", 409);
+            const { total } = await ponerEnFila(fs, [{ ...p, id }], quien);
+            return { estado: "en_fila", puesto: total, mensaje: "El equipo está con otra pieza: esta quedó en la fila y sigue sola cuando termine." };
+        }
+        const progreso = avance(p, { agregar: [{ rol: "dueño", agente: "Tú", paso: deFila ? "Seguir desde donde quedó (le tocó el turno en la fila)" : "Seguir desde donde quedó (se agotó la cuota de los modelos)", estado: "hecho", detalle: `Sigue en la etapa «${p.etapa}».` }] });
         await fs.lote([
             { ruta: `Propuestas/${id}`, datos: { estado: "produciendo", error: "", fallosEtapa: 0, pausada: false, reintentadaPor: quien, progreso, actualizadaEn: new Date() } },
             { ruta: "Oficina/produccion", datos: { enCurso: id, enCursoDesde: new Date(), paso: null, pausada: false } }
@@ -1274,7 +1284,13 @@ export async function reintentarPropuesta(env, id, quien, fs = firestore(env)) {
     const esperando = enGitHub || p.estado === "produciendo";
     if (!/^error/.test(p.estado || "") && !esperando) throw conEstado("Solo se reintenta una pieza que quedó en error o que no avanza", 409);
     if (esperando && minutosDesde(p.actualizadaEn || p.creadaEn) < 3) throw conEstado("Acaba de moverse; dale unos minutos antes de reintentar", 409);
-    if (!p.guion || !p.banner) {
+    if (aMedias) {
+        const prod = (await fs.get("Oficina/produccion")) || {};
+        // Con el equipo ocupado, «producir otra» no arrancaría: se deja en la fila en vez de borrarla y perderla.
+        if (prod.enCurso && prod.enCurso !== id && puedeIrEnFila(p)) {
+            const { total } = await ponerEnFila(fs, [{ ...p, id }], quien);
+            return { estado: "en_fila", puesto: total, mensaje: "El equipo está con otra pieza: esta quedó en la fila y sigue sola cuando termine." };
+        }
         await borrarPropuesta(env, id, quien, fs);
         await solicitarProduccion(env, quien, fs);
         return { estado: "reiniciada" };
@@ -1619,11 +1635,14 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
             await fs.set("Oficina/produccion", { solicitud: null }).catch(() => {});
             resumen.produccion = await aislar("producción manual", producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` }));
         } else if (prod.rechazos?.length) resumen.rechazo = await aislar("rechazo", empezarRechazo(env, fs, prod));   // tus rechazos van antes que una pieza nueva
-        else resumen.horario = await aislar("horario", tocaHorario(env, fs, prod));
+        else {
+            resumen.horario = await aislar("horario", tocaHorario(env, fs, prod));
+            if (prod.fila?.length && !resumen.horario?.resultado?.iniciada) resumen.fila = await aislar("fila", tomarDeFila(fs, prod, (id) => reintentarPropuesta(env, id, "fila", fs, { deFila: true })));
+        }
         // El desarrollador solo trabaja cuando el contenido no gastó el turno (límite de peticiones por invocación).
         // Si la producción solo está esperando su turno (candado de etapa) no gastó peticiones: el desarrollador y la SEO sí pueden trabajar.
         const etapaCorrio = resumen.etapa && !resumen.etapa.nada && !resumen.etapa.ocupado && !resumen.etapa.error;
-        const ocupado = etapaCorrio || (resumen.produccion && !resumen.produccion.error) || resumen.horario?.resultado;
+        const ocupado = etapaCorrio || (resumen.produccion && !resumen.produccion.error) || resumen.horario?.resultado || resumen.fila?.tomada;
         if (!ocupado) {
             resumen.tendencias = await revisarTendencias(env, fs).catch(err => ({ error: err.message }));
             resumen.desarrollo = await avanzarDesarrollo(env, fs, abiertos).catch(err => ({ error: err.message }));
@@ -1665,6 +1684,7 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
                 const progreso = (Array.isArray(p.progreso) ? p.progreso : []).map(x => x.estado === "trabajando" ? { ...x, estado: "error", fin: ahora.toISOString(), detalle: motivo } : x);
                 const nuevo = est === "publicando" ? "error_publicar" : est === "previsualizando" ? "error_previa" : "error";
                 await fs.set(`Propuestas/${p.id}`, { estado: nuevo, error: motivo, progreso, actualizadaEn: ahora }).catch(() => {});
+                if (est === "produciendo") await devolverAFila(fs, p, motivo).catch(() => {});
                 resumen.colgadas.push(p.id);
             }
         }
@@ -1692,7 +1712,10 @@ export async function atender(env, { vigilar = new Date().getUTCMinutes() % 5 ==
         resumen.produccion = await aislar("producción manual", producir(env, { forzar: true, motivo: `manual: ${prod.solicitud.por || "admin"}` }));
     } else if (viva) resumen.etapa = await aislar("etapa", avanzar(env, fs));
     else if (prod.rechazos?.length) resumen.rechazo = await aislar("rechazo", empezarRechazo(env, fs, { ...prod, enCurso: "" }));
-    else resumen.horario = await aislar("horario", tocaHorario(env, fs, { ...prod, enCurso: "" }));
+    else {
+        resumen.horario = await aislar("horario", tocaHorario(env, fs, { ...prod, enCurso: "" }));
+        if (prod.fila?.length && !resumen.horario?.resultado?.iniciada) resumen.fila = await aislar("fila", tomarDeFila(fs, prod, (id) => reintentarPropuesta(env, id, "fila", fs, { deFila: true })));
+    }
     return resumen;
 }
 

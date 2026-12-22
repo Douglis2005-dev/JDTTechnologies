@@ -197,6 +197,8 @@
 .of-bandeja-top small { color: var(--text-muted); font-size: .8rem; }
 .of-bandeja-acciones { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .of-contador { min-width: 22px; height: 22px; padding: 0 .4rem; border-radius: 999px; background: #60a5fa; color: #0A0E27; font-size: .75rem; font-weight: 700; display: inline-grid; place-items: center; }
+.of-fila { margin: .4rem 0; font-size: .85rem; color: var(--accent); }
+.of-fila[hidden] { display: none; }
 .of-filtros { display: inline-flex; padding: 3px; border-radius: 12px; background: rgba(255, 255, 255, .04); border: 1px solid var(--of-linea); }
 .of-filtros button { border: 0; background: none; color: var(--text-muted); font: 600 .78rem 'Inter', sans-serif; padding: .45rem .7rem; border-radius: 9px; cursor: pointer; min-height: 34px; }
 .of-filtros button.is-on { background: rgba(250, 204, 21, .14); color: var(--accent); }
