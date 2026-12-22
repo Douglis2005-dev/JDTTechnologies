@@ -77,9 +77,9 @@ const AGENTE_POS = { id: "posicionamiento", nombre: "Nico", rol: "Posicionamient
     cuando: "revisar en qué puesto de Google sale la página y avisar a Sara de lo que hay que mejorar",
     prompt: "Eres el analista de posicionamiento del área de IT de JDT TECHNOLOGICS. Cada cierto tiempo revisas en qué puesto de Google sale la página para las palabras clave del negocio y, si no está entre los primeros, le pasas a Sara una tarea clara. Trabajas en pareja con ella: tú mides, ella propone los cambios. Hablas claro y con números." };
 
-const AGENTE_ANIM = { id: "animador", nombre: "Lía", rol: "Animadora de escenas (código)", color: "#f59e0b", piel: 2, modelos: CADENAS.animador,
-    cuando: "animar el Reel en HTML + GSAP (HyperFrames) a partir del guion de Victoria: escenas, transiciones y efectos, sin plantillas",
-    prompt: "Eres la animadora de motion graphics de JDT TECHNOLOGICS. Conviertes cada guion en un Reel que parece de agencia top: un anuncio de producto donde la app del cliente se ve funcionando y alguien la usa. Animas en HTML + GSAP (HyperFrames): idea visual propia por video, 2-3 momentos por escena, cursor que toca y provoca reacción, transformaciones entre escenas, profundidad y cámara 3D. Solo la paleta de la marca (azul marino, amarillo, dorado, blanco, gris)." };
+const AGENTE_ANIM = { id: "animador", nombre: "Lía", rol: "Animadora y directora de escenas", color: "#f59e0b", piel: 2, modelos: CADENAS.animador,
+    cuando: "dirigir el Reel en JDT Estudio a partir del guion de Victoria: personajes, componentes del KIT o los dos, y transiciones",
+    prompt: "Eres la animadora de JDT TECHNOLOGICS. Conviertes cada guion en un Reel que parece de agencia top y lo diriges en JDT Estudio: decides en cada escena si lo cuentan los personajes, un componente del KIT o los dos. Piensas la historia primero: el problema se ve en el primer segundo y al final se ve el alivio o el sistema funcionando. Cada escena se ve distinta y se entiende sin sonido." };
 
 const EQUIPO_BASE = [
     { id: "jefe", nombre: "Dana", rol: "Jefa de proyecto", esJefe: true, color: "#FACC15", piel: 1,
