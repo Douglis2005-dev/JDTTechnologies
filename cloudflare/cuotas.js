@@ -9,7 +9,7 @@
  */
 
 const TTL_CACHE_MS = 30000;
-let cache = { cuotas: null, catalogo: null, ahorro: null, leido: 0 };
+let cache = { cuotas: null, catalogo: null, ahorro: null, reparto: null, leido: 0 };
 
 const claveCampo = (id) => String(id).replace(/[^\w]+/g, "_").slice(0, 140);
 const POOL_OPENROUTER_FREE = "pool_openrouter_free";
@@ -39,7 +39,7 @@ export function clasificarError(id, mensaje) {
     const msg = String(mensaje || "");
     // Modelo que ya no existe (404) o que el proveedor tiene caído («DEGRADED»): se salta un buen rato en vez de gastar
     // un intento en cada pedido (en las piezas se veía «tras 3 fallidos» casi en cada paso).
-    if (/HTTP 404/.test(msg) && /model_not_found|does not exist|not found|no endpoints/i.test(msg))
+    if (/HTTP 404/.test(msg) && /model_not_found|does not exist|not found|no endpoints|unavailable for free/i.test(msg))
         return [{ campo: claveCampo(id), id, hasta: new Date(Date.now() + 12 * 3600000).toISOString(), motivo: "el modelo no existe (quítalo del catálogo)" }];
     if (/DEGRADED|temporarily unavailable|service unavailable/i.test(msg) && !/HTTP 429/.test(msg))
         return [{ campo: claveCampo(id), id, hasta: new Date(Date.now() + 20 * 60000).toISOString(), motivo: "proveedor caído" }];
@@ -72,7 +72,7 @@ export async function leerEstado(fs) {
         fs.get("Oficina/cuotas").catch(() => null),
         fs.get("Oficina/config").catch(() => null)
     ]);
-    cache = { cuotas: cuotas || {}, catalogo: Array.isArray(config?.modelos) ? config.modelos : [], ahorro: reglaAhorro(config?.ahorro), leido: Date.now() };
+    cache = { cuotas: cuotas || {}, catalogo: Array.isArray(config?.modelos) ? config.modelos : [], ahorro: reglaAhorro(config?.ahorro), reparto: config?.reparto || null, leido: Date.now() };
     return cache;
 }
 
@@ -96,6 +96,27 @@ export function cadenaCompleta(modelos, catalogo, cuotas, maximo = 14) {
     return [...libres, ...agotados].slice(0, maximo);
 }
 
+/**
+ * Reparto de modelos (⚙ → Modelos → Sugerir modelos por agente): cada modelo tiene un dueño, para que varios agentes trabajen
+ * a la vez sin gastarse la misma cuota. Orden para el agente que llama:
+ *   1) los suyos · 2) los que no son de nadie (cada agente empieza por uno distinto) · 3) como último recurso, y para que el
+ *   trabajo no se detenga, uno prestado: el que más cupo tenga libre · 4) los que no sirven para trabajo fijo.
+ */
+export function ordenarConReparto(modelos, catalogo, reparto, agente, uso = {}, maximo = 14) {
+    const dueno = new Map((reparto?.duenos || []).map(d => [d.modelo, d.agente]));
+    const limite = new Map([...(catalogo || []), ...modelos].filter(m => m?.id).map(m => [m.id, m.limiteDia || 0]));
+    const enCatalogo = new Set((catalogo || []).map(m => m?.id));
+    const pedidos = modelos.map(m => m.id);
+    const suyos = pedidos.filter(id => dueno.get(id) === agente);
+    const reserva = (reparto?.reserva || []).filter(id => enCatalogo.has(id) && !dueno.has(id));
+    const giro = reserva.length ? [...String(agente || "")].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 9973, 7) % reserva.length : 0;
+    const libre = (id) => (limite.get(id) || 8) - (uso?.[claveCampo(id)] || 0);
+    const prestados = [...dueno.keys()].filter(id => dueno.get(id) !== agente && (enCatalogo.has(id) || pedidos.includes(id))).sort((a, b) => libre(b) - libre(a));
+    const resto = [...pedidos, ...enCatalogo].filter(id => id && !dueno.has(id));
+    return [...new Set([...suyos, ...reserva.slice(giro), ...reserva.slice(0, giro), ...prestados, ...resto])].slice(0, maximo).map(id => ({ id, limiteDia: limite.get(id) || 0 }));
+}
+export const repartoActivo = (reparto) => reparto?.activo === true && Array.isArray(reparto.duenos) && reparto.duenos.length > 0;
+
 /** Tope de tokens por pedido que un modelo ya nos dijo (Groq: «Limit 8000»), para recortar ANTES de llamarlo. */
 export function topeTokens(cuotas, id) { return cuotas?.["tope_" + claveCampo(id)]?.limite || 0; }
 export async function anotarTope(fs, id, limite) {
@@ -105,7 +126,7 @@ export async function anotarTope(fs, id, limite) {
     if (fs) await fs.set("Oficina/cuotas", { [campo]: dato }).catch(() => {});
 }
 
-export const _reiniciarCache = () => { cache = { cuotas: null, catalogo: null, ahorro: null, leido: 0 }; usoCache = { dia: "", datos: {}, leido: 0 }; usoLeyendo = null; };
+export const _reiniciarCache = () => { cache = { cuotas: null, catalogo: null, ahorro: null, reparto: null, leido: 0 }; usoCache = { dia: "", datos: {}, leido: 0 }; usoLeyendo = null; };
 
 /* ---------- Uso del día en Firestore (OficinaUso/{día de Bogotá}) ----------
  * Sin KV, los «límites diarios» del catálogo no se contaban y nada frenaba el gasto. Ahora se cuentan aquí, sin configurar nada.
