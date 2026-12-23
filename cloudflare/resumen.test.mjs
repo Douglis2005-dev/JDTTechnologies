@@ -31,6 +31,11 @@ test("cuenta los trabajos de cada agente dentro del rango y deja fuera a GitHub 
     assert.equal(ag("viejo").rol, "Ya no está en el equipo");
     assert.equal(R.agentes.length, 4);
 });
+test("cuando QA devuelve un cambio cuenta como trabajo suyo, no como error", () => {
+    const qa = (detalle) => ({ rol: "qa", ...paso("sofia", "Sofía", "error", "2026-12-23T14:00:00Z", 1), detalle });
+    const [f] = c.trabajos({ propuestas: [{ progreso: [qa("Sofía (QA) lo devolvió:\n- falta probar"), qa("Ningún modelo respondió")] }] }, [{ id: "sofia", nombre: "Sofía" }]);
+    assert.deepEqual([f.trabajos, f.errores], [1, 1]);
+});
 test("un paso que quedó abierto horas no infla el tiempo", () => {
     assert.equal(c.duracion(ag("lia").ms), "21 min");
     assert.equal(c.duracion(ag("guionista").ms), "5 min");

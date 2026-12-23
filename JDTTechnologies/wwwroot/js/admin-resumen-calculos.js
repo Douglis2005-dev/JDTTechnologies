@@ -62,7 +62,9 @@ export function trabajos({ propuestas = [], tareas = [], desde = 0 }, agentes = 
     };
     for (const p of propuestas) for (const x of Array.isArray(p.progreso) ? p.progreso : []) {
         const ini = ms(x.inicio), fin = ms(x.fin) || ini;
-        sumar(x.agenteId, x.agente, x.estado, fin, Math.min(PASO_MAX, Math.max(0, fin - ini)), x.modelo);
+        // QA que devuelve un cambio hizo su trabajo: el paso queda en rojo por el cambio, no porque ella fallara.
+        const devolvio = x.rol === "qa" && x.estado === "error" && /\(QA\) lo devolvió/.test(x.detalle || "");
+        sumar(x.agenteId, x.agente, devolvio ? "hecho" : x.estado, fin, Math.min(PASO_MAX, Math.max(0, fin - ini)), x.modelo);
     }
     for (const t of tareas) for (const x of Array.isArray(t.plan) ? t.plan : []) sumar(x.agente, "", x.estado, ms(t.creadoEn), 0, x.modelo);
     return [...filas.values()];
