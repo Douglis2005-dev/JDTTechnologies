@@ -12,6 +12,7 @@
  *
  * Rutas (bajo /api/oficina):
  *   GET  /salud  -> { ok, proveedores: [...] }   (proveedores que tienen clave)
+ *   GET  /uso/dias?dias=14 -> { fecha, dias: [{ dia, uso: { modelo_o_agente: llamadas } }] }  (gráficas de «Resumen»)
  *   GET  /modelos/estado -> { conClave, info: { id: { existe, contexto, topeTokens } }, aciertos }  (para repartir modelos; no gasta cuota)
  *   GET  /uso    -> { fecha, uso: { "proveedor:modelo": n } }   (requiere KV "USO")
  *   POST /avisos/prueba -> manda una notificación push de prueba (avisos.js)
@@ -23,7 +24,7 @@
 import { validado, aprobar, rechazar, renderListo, previaLista, solicitarProduccion, reintentarPropuesta, reintentarTodo, vaciarFilaReintentos, borrarPropuesta, pausarPropuesta, continuarPropuesta } from "./produccion.js";
 import { pedirCambio, aprobarCambio, rechazarCambio, reintentarCambio, borrarCambio, pausarCambio, continuarCambio, pedirMuestra, cambioProbado, cambioAplicado, probarRepo } from "./desarrollo.js";
 import { firestore } from "./firestore.js";
-import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope, decidirAhorro, usoDelDia, sumarUsoDia, usoDeCampo, ordenarConReparto, repartoActivo } from "./cuotas.js";
+import { leerEstado, cadenaCompleta, agotadoHasta, clasificarError, anotarCuotas, topeTokens, anotarTope, decidirAhorro, usoDelDia, sumarUsoDia, usoPorDias, usoDeCampo, ordenarConReparto, repartoActivo } from "./cuotas.js";
 import { liberarPedido, crearPedido, avanzarPedido, pausarTarea, continuarTarea, reanudarTarea } from "./conversaciones.js";
 import { avisar } from "./avisos.js";
 import { puestoDe } from "./desempeno.js";
@@ -143,6 +144,11 @@ export async function manejarOficina(request, env, prefijo = "", ctx = null) {
             if (ruta === "/uso" && request.method === "GET") {
                 return responder({ fecha: hoy(), uso: await leerUso(env) });
             }
+            // Gráficas de «Resumen»: cuánto se usó cada modelo y cuánto llamó cada agente, día por día.
+            if (ruta === "/uso/dias" && request.method === "GET") {
+                const dias = new URL(request.url).searchParams.get("dias");
+                return responder({ fecha: hoy(), dias: await usoPorDias(firestore(env), dias) });
+            }
             // Chats, grupos y tareas de equipo: se procesan aquí aunque cierres la página (el cron termina lo que falte).
             const avanzar = async (id) => {
                 const trabajo = avanzarPedido(env, id);
@@ -258,8 +264,7 @@ async function chat(body, env) {
                 texto = await llamar(cfg, env[cfg.clave], modelo, chico.sistema, chico.mensajes, !!body.json, espera(), imagenes);
             }
             validarRespuesta(texto, body);
-            await sumarUso(env, id, fsCuotas);
-            if (body.agente && ahorro?.presupuesto?.[body.agente]) await sumarUso(env, "agente:" + body.agente, fsCuotas);
+            await sumarUso(env, id, fsCuotas, body.agente);
             return { texto, modelo: id, intentos };
         } catch (err) {
             const sinCupo = clasificarError(id, err.message);
@@ -281,7 +286,7 @@ async function chat(body, env) {
             try {
                 const texto = await llamar(cfg, env[cfg.clave], modelo, sistema, mensajes, !!body.json, espera(), imagenes);
                 validarRespuesta(texto, body);
-                await sumarUso(env, id, fsCuotas);
+                await sumarUso(env, id, fsCuotas, body.agente);
                 return { texto, modelo: id, intentos };
             } catch (err) {
                 intentos.push({ modelo: id + " (2.º intento)", error: err.message });
@@ -488,10 +493,13 @@ async function usoDe(env, id, fs) {
     if (!env.USO) return usoDeCampo(await usoDelDia(fs), id);
     return parseInt(await env.USO.get(`uso:${hoy()}:${id}`), 10) || 0;
 }
-async function sumarUso(env, id, fs) {
-    if (!env.USO) return sumarUsoDia(fs, id);
-    const k = `uso:${hoy()}:${id}`;
-    await env.USO.put(k, String((parseInt(await env.USO.get(k), 10) || 0) + 1), { expirationTtl: 3 * 86400 });
+async function sumarUso(env, id, fs, agente = "") {
+    const ids = [id, agente && "agente:" + agente].filter(Boolean);   // cada llamada cuenta para el modelo y para quien la hizo
+    if (!env.USO) return sumarUsoDia(fs, ...ids);
+    for (const x of ids) {
+        const k = `uso:${hoy()}:${x}`;
+        await env.USO.put(k, String((parseInt(await env.USO.get(k), 10) || 0) + 1), { expirationTtl: 3 * 86400 });
+    }
 }
 async function leerUso(env) {
     // Sin KV el uso vive en Firestore (OficinaUso/{día}): antes /uso devolvía vacío aunque sí se contaba.

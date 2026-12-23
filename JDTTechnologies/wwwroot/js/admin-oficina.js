@@ -31,6 +31,7 @@ import { iniciarAvisos } from "./admin-oficina-avisos.js";
 import { iniciarRepos } from "./admin-oficina-repos.js";
 import { iniciarPosicion } from "./admin-oficina-posicion.js";
 import { iniciarModelos, lineaModelo, leerLinea, laborDe, LABORES, NOMBRE_LABOR } from "./admin-oficina-modelos.js";
+import { iniciarResumenOficina } from "./admin-resumen-oficina.js";
 import { repartoDe } from "./admin-oficina-reparto.js";
 import { REGLAS_OFICINA, REGLAS_DESARROLLADOR, HORARIO_BASE, AREAS_BASE } from "./admin-oficina-textos.js";
 
@@ -134,7 +135,10 @@ export async function initOficinaModule({ db, currentUser, $, setMsg, withTimeou
         pintarEscribiendo
     });
 
+    ctx.resumen = iniciarResumenOficina(ctx, { areaDe: (a) => areaDe(ctx, a), nombreArea: (id) => nombreArea(ctx, id) });
+
     return {
+        resumen: ctx.resumen,
         reload: () => { ctx.escena.ajustar(); cargarTareas(ctx); },
         detener: () => { ctx.unsubAgentes?.(); ctx.unsubChat?.(); ctx.unsubTareas?.(); ctx.bandeja?.detener(); ctx.grupos?.detener(); ctx.escena.detener(); }
     };
@@ -189,6 +193,7 @@ function escucharAgentes(ctx) {
         asegurarPos(ctx);
         asegurarAnimador(ctx);
         refrescar(ctx);
+        ctx.resumen?.agentesListos();
     }, (err) => {
         // Sin permisos de lectura (reglas de Firestore sin configurar): oficina local de prueba.
         console.warn("[oficina] agentes:", err.code || err.message);

@@ -126,6 +126,18 @@ export function firestore(env, { memoConfig = 0 } = {}) {
             const d = await pedir(`${base}/${coleccion}?${q}`);
             return (d?.documents || []).map(x => ({ id: x.name.split("/").pop(), ...desdeCampos(x.fields || {}) }));
         },
+        /** Documentos cuyo id va de «desde» en adelante (p. ej. los días de OficinaUso, que se llaman por su fecha). */
+        async desdeId(coleccion, desde, limite = 300) {
+            const d = await pedir(`${base}:runQuery`, {
+                method: "POST",
+                body: JSON.stringify({ structuredQuery: {
+                    from: [{ collectionId: coleccion }],
+                    where: { fieldFilter: { field: { fieldPath: "__name__" }, op: "GREATER_THAN_OR_EQUAL", value: { referenceValue: `${raiz}/${coleccion}/${desde}` } } },
+                    limit: limite
+                } })
+            });
+            return (d || []).filter(x => x.document).map(x => ({ id: x.document.name.split("/").pop(), ...desdeCampos(x.document.fields || {}) }));
+        },
         /** Consulta simple: campo == valor. */
         async where(coleccion, campo, valor, limite = 50, campos = null) {
             const d = await pedir(`${base}:runQuery`, {
@@ -157,10 +169,14 @@ export function firestore(env, { memoConfig = 0 } = {}) {
         },
         /** Suma n a un campo numérico en el servidor (atómico: dos ejecuciones a la vez no se pisan). Crea el documento si no existe. */
         async incrementar(ruta, campo, n = 1) {
+            return this.incrementarVarios(ruta, { [campo]: n });
+        },
+        /** Lo mismo con varios campos del documento en UNA sola petición (el worker tiene pocas por ejecución). */
+        async incrementarVarios(ruta, sumas) {
             await pedir(`https://firestore.googleapis.com/v1/projects/${proyecto}/databases/${db}/documents:commit`, {
                 method: "POST",
                 body: JSON.stringify({ writes: [{ transform: { document: `${raiz}/${ruta}`,
-                    fieldTransforms: [{ fieldPath: "`" + campo.replace(/`/g, "\\`") + "`", increment: { integerValue: String(n) } }] } }] })
+                    fieldTransforms: Object.entries(sumas).map(([campo, n]) => ({ fieldPath: "`" + campo.replace(/`/g, "\\`") + "`", increment: { integerValue: String(n) } })) } }] })
             });
         },
         /** Toma un candado solo si el documento no cambió desde que se leyó (precondición updateTime). Devuelve false si otro se adelantó. */

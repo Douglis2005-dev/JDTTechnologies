@@ -436,8 +436,16 @@ $("refreshBtn").addEventListener("click", loadContacts);
    RESUMEN
    ============================================ */
 let summaryRangeDays = 14;
+let summaryView = "oficina";     // "oficina" (agentes y modelos) o "solicitudes"; sin permiso de oficina solo hay solicitudes
+try { summaryView = localStorage.getItem("jdt-resumen") || summaryView; } catch { /* navegador sin almacenamiento */ }
 
-function renderSummary() {
+function renderSummary(forzar = false) {
+    const oficina = summaryView === "oficina" && !!window.__oficina?.resumen;
+    $("resOficina").hidden = !oficina;
+    $("resSolicitudes").hidden = oficina;
+    document.querySelectorAll("#resPestanas button").forEach(b => b.setAttribute("aria-pressed", String((b.dataset.res === "oficina") === oficina)));
+    if (oficina) { window.__oficina.resumen.pintar(summaryRangeDays, { forzar }); return; }
+
     const days = summaryRangeDays;
     const since = days > 0 ? Date.now() - days * 86400000 : 0;
     const scoped = days > 0
@@ -764,7 +772,15 @@ if (rangoSel) {
         renderSummary();
     });
 }
-document.getElementById("refreshSummary")?.addEventListener("click", () => loadContacts());
+document.getElementById("refreshSummary")?.addEventListener("click", () => {
+    if (!$("resOficina").hidden) renderSummary(true);
+    else loadContacts();
+});
+document.querySelectorAll("#resPestanas button").forEach(b => b.addEventListener("click", () => {
+    summaryView = b.dataset.res;
+    try { localStorage.setItem("jdt-resumen", summaryView); } catch { /* navegador sin almacenamiento */ }
+    renderSummary();
+}));
 document.getElementById("goSolicitudes")?.addEventListener("click", () => showTab("solicitudes"));
 
 /* ============================================

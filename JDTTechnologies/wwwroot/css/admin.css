@@ -1678,3 +1678,93 @@ body.adm-layout::before {
 /* Paginador de prospectos: cargar de a 100 para cuidar las lecturas de Firestore */
 .adm-pager { display: flex; flex-wrap: wrap; justify-content: center; gap: .6rem; margin: 1rem 0 0; }
 .adm-pager[hidden] { display: none; }
+
+/* ============================================
+   RESUMEN — Agentes y modelos (admin-resumen-oficina.js)
+   ============================================ */
+.ro-pestanas, .ro-medida { display: inline-flex; gap: 4px; padding: 4px; border-radius: 12px; border: 1px solid var(--adm-border); background: rgba(255,255,255,.03); }
+.ro-pestanas { margin-bottom: 20px; }
+.ro-pestanas button, .ro-medida button { border: 0; border-radius: 9px; background: transparent; color: var(--adm-dim); font: 600 .88rem 'Inter', sans-serif; padding: .6rem 1.05rem; cursor: pointer; transition: background .15s, color .15s; }
+.ro-medida button { font-size: .78rem; padding: .45rem .7rem; }
+.ro-pestanas button:hover, .ro-medida button:hover { color: var(--adm-text); }
+.ro-pestanas button[aria-pressed="true"], .ro-medida button[aria-pressed="true"] { background: var(--adm-gold-soft); color: var(--adm-gold); }
+.ro-pestanas button:focus-visible, .ro-medida button:focus-visible, .ro summary:focus-visible, .ro [tabindex]:focus-visible { outline: 2px solid var(--adm-gold); outline-offset: 2px; }
+#resSolicitudes > .adm-card.adm-block { margin-top: 4px; }
+.ro.esta-cargando { opacity: .55; transition: opacity .2s; }
+.ro > .adm-card.adm-block { margin-bottom: 20px; padding: 20px 22px; }
+.ro .adm-kpi { padding-bottom: 16px; }
+.ro .adm-kpi-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ro-rejilla > .adm-card { min-height: 0 !important; min-width: 0; }
+.ro, .ro > .adm-card { min-width: 0; }
+.ro-cab { flex-wrap: wrap; align-items: center; }
+.ro-nota { margin: 0 0 14px; font-size: .8rem; line-height: 1.5; color: var(--adm-dim); }
+.ro-vacio { padding: 1.6rem 0; color: var(--adm-dim); font-size: .88rem; }
+.ro-aviso { margin-bottom: 16px; padding: .75rem 1rem; border-radius: 12px; border: 1px solid rgba(248,113,113,.35); background: rgba(248,113,113,.08); color: var(--adm-text); font-size: .88rem; }
+.ro ul { list-style: none; margin: 0; padding: 0; }
+.ro-nombre { display: block; line-height: 1.35; color: var(--adm-text); font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ro-pista { display: block; height: 10px; }
+.ro-pista i { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--adm-gold); transition: width .6s cubic-bezier(.4,0,.2,1); }
+/* Barras por agente */
+.ro-barras li { display: grid; grid-template-columns: 6.5rem 1fr auto; align-items: center; gap: 12px; min-height: 30px; border-radius: 6px; }
+.ro-barras .ro-pista { border-left: 1px solid var(--adm-border-strong); }
+.ro-barras b, .ro-cuota-cab b { color: var(--adm-text); font: 600 .85rem 'Inter', sans-serif; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.ro-barras b { min-width: 2.2rem; }
+/* Cuotas */
+.ro-cuotas { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 16px 28px; align-items: start; }
+.ro .ro-bolsas { grid-template-columns: minmax(0, 1fr); }
+.ro-bolsas { padding-bottom: 16px !important; margin-bottom: 16px !important; border-bottom: 1px solid var(--adm-border); }
+.ro-cuota { border-radius: 6px; min-width: 0; contain: inline-size; }
+.ro-cuota-cab { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.ro-cuota .ro-pista { height: 8px; border-radius: 999px; background: rgba(250,204,21,.13); overflow: hidden; }
+.ro-cuota .ro-pista i { border-radius: 999px; }
+.ro-cuota.es-alto .ro-pista { background: rgba(251,146,60,.16); } .ro-cuota.es-alto .ro-pista i { background: #fb923c; }
+.ro-cuota.es-lleno .ro-pista { background: rgba(248,113,113,.16); } .ro-cuota.es-lleno .ro-pista i { background: #f87171; }
+.ro-estado { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--adm-dim); font-size: .77rem; }
+.ro-estado::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #f87171; flex: none; } .es-alto .ro-estado::before { background: #fb923c; }
+.ro-mas { margin-top: 16px; }
+.ro-mas summary { cursor: pointer; padding: .4rem 0; color: var(--adm-dim); font-size: .84rem; }
+.ro-mas summary:hover { color: var(--adm-gold); }
+.ro-mas[open] summary { margin-bottom: 10px; }
+/* Llamadas por día */
+.ro .ro-leyenda { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.ro-leyenda li { display: inline-flex; align-items: center; gap: 7px; color: var(--adm-dim); font-size: .8rem; }
+.ro-punto { display: inline-block; width: 9px; height: 9px; border-radius: 3px; flex: none; }
+.ro-graf { display: grid; grid-template-columns: auto 1fr; grid-template-rows: 260px auto; column-gap: 10px; row-gap: 8px; margin-top: 12px; }
+.ro-eje { position: relative; min-width: 2.1rem; }
+.ro-eje span { position: absolute; right: 0; transform: translateY(-50%); color: var(--adm-dim); font-size: .72rem; font-variant-numeric: tabular-nums; }
+.ro-plano { position: relative; }
+.ro-linea { position: absolute; left: 0; right: 0; height: 1px; background: rgba(255,255,255,.07); }
+.ro-cols { position: absolute; inset: 0; display: flex; }
+.ro-col { flex: 1; min-width: 0; display: flex; align-items: flex-end; justify-content: center; border-radius: 6px; }
+.ro-col:hover { background: rgba(255,255,255,.04); }
+.ro-pila { width: calc(100% - 4px); max-width: 24px; display: flex; flex-direction: column; gap: 2px; min-height: 0; border-radius: 4px 4px 0 0; overflow: hidden; }
+.ro-pila i { flex: 1 1 0; min-height: 1px; }
+.ro-fechas { grid-column: 2; display: flex; height: 1.1rem; }
+.ro-fechas span { flex: 1 1 0; min-width: 0; display: flex; justify-content: center; white-space: nowrap; overflow: visible; color: var(--adm-dim); font-size: .7rem; }
+/* Tablas */
+/* La tabla se desliza dentro de su caja: sin esto su ancho empujaba toda la página en el celular. */
+.ro-tabla-caja { contain: inline-size; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.ro-tabla { width: 100%; border-collapse: collapse; }
+.ro-tabla th { text-align: left; padding: .55rem .9rem .55rem 0; color: var(--adm-dim); font: 600 .76rem 'Inter', sans-serif; border-bottom: 1px solid var(--adm-border-strong); white-space: nowrap; }
+.ro-tabla td { padding: .65rem .9rem .65rem 0; color: var(--adm-text); font-size: .86rem; border-bottom: 1px solid var(--adm-border); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ro-tabla tr:last-child td { border-bottom: 0; }
+.ro-tabla .ro-num { text-align: right; }
+.ro-quien strong { display: block; font-weight: 600; } .ro-quien small { color: var(--adm-dim); font-size: .76rem; }
+/* Globo de detalle */
+.ro-globo { position: fixed; z-index: 60; min-width: 180px; max-width: 280px; padding: .7rem .85rem; border-radius: 12px; border: 1px solid var(--adm-border-strong); background: #141a27; color: var(--adm-text); font-size: .8rem; box-shadow: 0 12px 30px rgba(0,0,0,.45); pointer-events: none; }
+.ro-globo strong { display: block; margin-bottom: .35rem; font-size: .84rem; }
+.ro-globo-fila { display: flex; justify-content: space-between; gap: 1.2rem; padding: .12rem 0; color: var(--adm-dim); }
+.ro-globo-fila span { display: inline-flex; align-items: center; gap: 7px; } .ro-globo-fila b { color: var(--adm-text); font-weight: 600; text-align: right; }
+
+@media (max-width: 640px) {
+    .ro-pestanas { display: flex; } .ro-pestanas button { flex: 1; padding: .7rem .4rem; }
+    .ro .adm-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .ro .adm-kpi { padding: 14px; } .ro .adm-kpi-icon { display: none; } .ro .adm-kpi-label { font-size: .7rem; letter-spacing: .02em; } .ro .adm-kpi-value { font-size: 1.5rem; }
+    .ro-medida { width: 100%; } .ro-medida button { flex: 1; padding: .65rem .3rem; }
+    .ro > .adm-card.adm-block, .ro-rejilla > .adm-card { padding: 18px 16px; }
+    .ro-barras li { grid-template-columns: 5.4rem 1fr auto; min-height: 34px; }
+    .ro-pila { width: calc(100% - 2px); }
+    .ro-graf { grid-template-rows: 200px auto; }
+    .ro-quien { width: 8.6rem; } .ro-quien small { display: block; white-space: normal; line-height: 1.35; }
+}
+@media (prefers-reduced-motion: reduce) { .ro-pista i { transition: none; } }

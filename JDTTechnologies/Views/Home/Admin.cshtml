@@ -511,7 +511,7 @@
                 <div class="adm-head">
                     <div>
                         <h1>Resumen</h1>
-                        <p class="adm-muted">Vista general del rendimiento y las solicitudes recibidas.</p>
+                        <p class="adm-muted">Cómo va la oficina de agentes y qué solicitudes llegan por la web.</p>
                     </div>
                     <div class="adm-head-actions">
                         <select id="rangoDias" class="adm-select">
@@ -528,6 +528,74 @@
                     </div>
                 </div>
 
+                <!-- Qué se ve: agentes y modelos de la oficina, o solicitudes de la web -->
+                <div class="ro-pestanas" id="resPestanas" data-perm="oficina_ver">
+                    <button type="button" data-res="oficina" aria-pressed="false">Agentes y modelos</button>
+                    <button type="button" data-res="solicitudes" aria-pressed="true">Solicitudes</button>
+                </div>
+
+                <!-- AGENTES Y MODELOS (admin-resumen-oficina.js) -->
+                <div id="resOficina" class="ro" hidden>
+                    <p class="ro-aviso" id="roAviso" role="alert" hidden></p>
+                    <div class="adm-kpis">
+                        <div class="adm-kpi">
+                            <div class="adm-kpi-head"><span class="adm-kpi-label">Quien más trabaja</span><span class="adm-kpi-icon is-gold"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0V4zM7 6H4a3 3 0 003 4M17 6h3a3 3 0 01-3 4" /></svg></span></div>
+                            <div class="adm-kpi-value" id="roLider">—</div>
+                            <div class="adm-kpi-foot" id="roLiderPie">Cargando…</div>
+                        </div>
+                        <div class="adm-kpi">
+                            <div class="adm-kpi-head"><span class="adm-kpi-label">Llamadas de hoy</span><span class="adm-kpi-icon is-blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></svg></span></div>
+                            <div class="adm-kpi-value" id="roHoy">—</div>
+                            <div class="adm-kpi-foot" id="roHoyPie">Cargando…</div>
+                        </div>
+                        <div class="adm-kpi">
+                            <div class="adm-kpi-head"><span class="adm-kpi-label">Modelos sin cupo ahora</span><span class="adm-kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M10 9v6M14 9v6" /></svg></span></div>
+                            <div class="adm-kpi-value" id="roSinCupo">—</div>
+                            <div class="adm-kpi-foot" id="roSinCupoPie">Cargando…</div>
+                        </div>
+                        <div class="adm-kpi">
+                            <div class="adm-kpi-head"><span class="adm-kpi-label">Piezas publicadas</span><span class="adm-kpi-icon is-green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 11-5.93-9.14" /><path d="M22 4L12 14.01l-3-3" /></svg></span></div>
+                            <div class="adm-kpi-value" id="roPiezas">—</div>
+                            <div class="adm-kpi-foot" id="roPiezasPie">Cargando…</div>
+                        </div>
+                    </div>
+                    <div class="adm-grid-2 ro-rejilla">
+                        <div class="adm-card adm-block">
+                            <div class="adm-block-head ro-cab">
+                                <h3>Quién trabaja más</h3>
+                                <div class="ro-medida" id="roMedida" role="group" aria-label="Qué se compara">
+                                    <button type="button" data-medida="trabajos" aria-pressed="true">Trabajos</button>
+                                    <button type="button" data-medida="tiempo" aria-pressed="false">Tiempo</button>
+                                    <button type="button" data-medida="llamadas" aria-pressed="false">Llamadas</button>
+                                </div>
+                            </div>
+                            <p class="ro-nota" id="roAgentesNota"></p>
+                            <div id="roAgentes"></div>
+                        </div>
+                        <div class="adm-card adm-block">
+                            <div class="adm-block-head ro-cab"><h3>Llamadas a los modelos por día</h3><ul class="ro-leyenda" id="roLeyenda"></ul></div>
+                            <div id="roDias"></div>
+                            <details class="ro-mas"><summary>Ver en tabla</summary><div class="ro-tabla-caja" id="roDiasTabla"></div></details>
+                        </div>
+                    </div>
+                    <div class="adm-card adm-block">
+                        <div class="adm-block-head"><h3>Cuota de hoy por modelo</h3></div>
+                        <p class="ro-nota">Llamadas usadas y límite diario que tiene cada uno en ⚙ Modelos. La cuenta empieza de cero a medianoche.</p>
+                        <div id="roCuotas"></div>
+                    </div>
+                    <div class="adm-card adm-block">
+                        <div class="adm-block-head"><h3>Detalle por agente</h3></div>
+                        <div class="ro-tabla-caja">
+                            <table class="ro-tabla">
+                                <thead><tr><th>Agente</th><th class="ro-num">Trabajos</th><th class="ro-num">Tiempo</th><th class="ro-num">Con error</th><th class="ro-num">Llamadas</th><th>Resultado de siempre</th><th>Modelo que más usó</th></tr></thead>
+                                <tbody id="roTabla"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- SOLICITUDES DE LA WEB -->
+                <div id="resSolicitudes">
                 <!-- KPIs -->
                 <div class="adm-kpis">
                     <div class="adm-kpi">
@@ -663,6 +731,7 @@
                         <h3>Embudo de conversión</h3>
                     </div>
                     <div class="adm-funnel" id="funnel"></div>
+                </div>
                 </div>
             </div>
             <!-- ============================================ -->

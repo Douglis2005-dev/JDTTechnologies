@@ -148,14 +148,25 @@ export async function usoDelDia(fs) {
     usoLeyendo = { dia, promesa };
     try { return await promesa; } finally { if (usoLeyendo?.promesa === promesa) usoLeyendo = null; }
 }
-export async function sumarUsoDia(fs, id) {
-    const datos = await usoDelDia(fs), k = claveCampo(id);
-    datos[k] = (datos[k] || 0) + 1;
-    if (!fs) return;
+export async function sumarUsoDia(fs, ...ids) {
+    const datos = await usoDelDia(fs), ks = [...new Set(ids.filter(Boolean).map(claveCampo))];
+    for (const k of ks) datos[k] = (datos[k] || 0) + 1;
+    if (!fs || !ks.length) return;
     // Suma atómica en Firestore: antes cada ejecución escribía SU total (con hasta 20 s de atraso) y el cron y el chat se pisaban,
     // así que el uso se contaba de menos y los límites diarios y el modo ahorro frenaban tarde.
-    if (fs.incrementar) await fs.incrementar(`OficinaUso/${usoCache.dia}`, k, 1).catch(() => {});
-    else await fs.set(`OficinaUso/${usoCache.dia}`, { [k]: datos[k] }).catch(() => {});
+    // El modelo y el agente van juntos en una sola petición: contar también al agente no gasta otra.
+    const ruta = `OficinaUso/${usoCache.dia}`;
+    if (fs.incrementarVarios) await fs.incrementarVarios(ruta, Object.fromEntries(ks.map(k => [k, 1]))).catch(() => {});
+    else if (fs.incrementar) await Promise.all(ks.map(k => fs.incrementar(ruta, k, 1).catch(() => {})));
+    else await fs.set(ruta, Object.fromEntries(ks.map(k => [k, datos[k]]))).catch(() => {});
+}
+/** El uso guardado de los últimos días, del más viejo a hoy: [{ dia, uso: { campo: llamadas } }] (gráficas de «Resumen»). */
+export async function usoPorDias(fs, dias = 14) {
+    const n = Math.max(1, Math.min(300, Math.floor(+dias) || 300));
+    const desde = new Date(Date.now() - 5 * 3600 * 1000 - (n - 1) * 86400000).toISOString().slice(0, 10);
+    const docs = await (fs.desdeId ? fs.desdeId("OficinaUso", desde).catch(() => fs.list("OficinaUso", { limite: 300 })) : fs.list("OficinaUso", { limite: 300 }));
+    return (docs || []).filter(d => /^\d{4}-\d\d-\d\d$/.test(d.id) && d.id >= desde).sort((a, b) => a.id.localeCompare(b.id))
+        .map(({ id, ...d }) => ({ dia: id, uso: Object.fromEntries(Object.entries(d).filter(([, v]) => typeof v === "number")) }));
 }
 export const usoDeCampo = (datos, id) => datos?.[claveCampo(id)] || 0;
 

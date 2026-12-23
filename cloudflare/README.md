@@ -178,6 +178,13 @@ escena y el banner (`borradores/<base>.revision.jpg`) y, al llegar la vista prev
 - Si no se arregla, llega a la bandeja con sus fallos a la vista. Si ningún modelo con visión responde, llega marcada «Sin revisión visual».
 - Gasta 1 llamada a Gemini por vista previa. Se apaga en «Horario» (`Oficina/config.revisorVisual.activa`).
 
+## Resumen → Agentes y modelos
+
+- Pantalla: `wwwroot/js/admin-resumen-oficina.js`; las cuentas están aparte en `admin-resumen-calculos.js` (pruebas: `resumen.test.mjs`).
+- «Trabajos» y «Tiempo» salen de los pasos guardados en `Propuestas.progreso` y `OficinaTareas.plan`; un paso cuenta máximo 20 minutos.
+- «Llamadas» sale de `OficinaUso/{día}` (`GET /uso/dias?dias=14`): el worker cuenta cada respuesta para el modelo y para el agente (`agente_<id>`).
+- Los límites son los del catálogo (⚙ → Modelos). OpenRouter muestra además su cuota compartida (`CUPO_OPENROUTER`, 50 al día sin créditos).
+
 ## Reglas fijas de la pieza (`reglas-pieza.js`)
 
 El largo de la voz (220 a 340), las marcas de terceros y el cierre («Hablemos de tu proyecto») se comprueban con código:
