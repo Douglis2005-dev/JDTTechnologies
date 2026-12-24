@@ -192,6 +192,7 @@ export function iniciarGrupos(ctx, fn) {
     async function enviar(texto) {
         const g = estado.actual;
         if (!g || !texto.trim() || estado.ocupado) return;
+        if (!ctx.enrutadorOk) { await ctx.enrutadorListo; if (estado.ocupado) return; }
         if (ctx.local || !ctx.enrutadorOk) { await avisar(g.id, "Sin conexión con el worker: el grupo no puede contestar ahora."); return; }
         estado.ocupado = true;
         $("ofEnviar").disabled = true;

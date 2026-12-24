@@ -159,7 +159,9 @@ async function cargarConfig(ctx) {
         console.warn("[oficina] config:", err.code || err.message);
     }
     pintarResumenHorario(ctx);
-    await comprobarEnrutador(ctx);
+    // Sin await: la oficina aparece ya y la prueba de los modelos termina por detrás. Lo que necesita saber
+    // si hay conexión (chat, grupos, tareas) espera ctx.enrutadorListo.
+    ctx.enrutadorListo = comprobarEnrutador(ctx);
 }
 
 async function comprobarEnrutador(ctx) {
@@ -486,6 +488,7 @@ async function enviarMensaje(ctx, texto) {
     if (ctx.grupoActual) return ctx.grupos.enviar(texto);
     const a = ctx.agentes.find(x => x.id === ctx.seleccionado);
     if (!a || !texto.trim() || ctx.escribiendo === a.id) return;
+    if (!ctx.enrutadorOk) { await ctx.enrutadorListo; if (ctx.escribiendo === a.id) return; }
     if (ctx.local || !ctx.enrutadorOk) return enviarDemo(ctx, a, texto);
     ctx.escribiendo = a.id;
     ctx.$("ofEnviar").disabled = true;
@@ -557,9 +560,10 @@ function cuandoAsignar(a) {
  */
 async function asignarAlEquipo(ctx, objetivo, opciones = {}) {
     if (!objetivo.trim()) return;
-    if (ctx.local || !ctx.enrutadorOk) { ctx.setMsg(ctx.$("oficinaMsg"), "Sin conexión con el worker: no se puede repartir la tarea ahora.", "error"); return; }
     const btn = ctx.$("ofAsignarBtn");
     btn.disabled = true;
+    if (!ctx.enrutadorOk) await ctx.enrutadorListo;
+    if (ctx.local || !ctx.enrutadorOk) { btn.disabled = false; ctx.setMsg(ctx.$("oficinaMsg"), "Sin conexión con el worker: no se puede repartir la tarea ahora.", "error"); return; }
     try {
         const r = await api(ctx, "/pedidos", { tipo: "equipo", objetivo, areas: opciones.areas || [], origen: opciones.origen || null });
         ctx.setMsg(ctx.$("oficinaMsg"), "");
@@ -1231,7 +1235,7 @@ async function guardarConfigUI(ctx) {
     try {
         await guardarConfig(ctx, { ...ctx.config, endpoint: endpoint || ENDPOINT_BASE, modelos, ahorro: ctx.modelosUI?.leerAhorro() || ctx.config.ahorro });
         $("oficinaConfigDialog").close();
-        comprobarEnrutador(ctx);
+        ctx.enrutadorListo = comprobarEnrutador(ctx);
     } catch (err) { ctx.setMsg($("ofcMsg"), "No se pudo guardar: " + (err.code || err.message), "error"); }
 }
 

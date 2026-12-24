@@ -286,7 +286,6 @@ export function dibujarRetrato(canvas, a, { cuerpo = false } = {}) {
    ESCENA
    ============================================ */
 export function crearEscena(canvas, { onClick } = {}) {
-    const g = canvas.getContext("2d");
     const personas = new Map();
     let seleccionado = null, hover = null, reunion = false, t = 0, raf = 0, escala = 3;
     let plano = { regiones: [], mesas: new Map() }, firma = "";
@@ -299,6 +298,7 @@ export function crearEscena(canvas, { onClick } = {}) {
         const nueva = JSON.stringify([[...d.mesas], d.regiones.map(r => [r.x0, r.x1])]);
         if (nueva !== firma) { firma = nueva; construirGrid(bloquesDe(d)); }
         plano = d;
+        rehacerFondo();   // pudo cambiar una sala o su color
         agentes.forEach((a, i) => {
             const mesa = d.mesas.get(a.id);
             const lugares = [DESCANSO[i % DESCANSO.length], DESCANSO[(i + 6) % DESCANSO.length]];
@@ -345,6 +345,29 @@ export function crearEscena(canvas, { onClick } = {}) {
     }
 
     /* ---------- Dibujo del escenario ---------- */
+    // El fondo (paredes, pisos, muebles fijos y alfombras de las salas: casi la mitad de los trazos) se dibuja una vez en
+    // un lienzo aparte y cada cuadro lo copia. Se rehace si cambian el tamaño, las salas, la hora, las luces de los edificios o las fuentes.
+    const lienzo = canvas.getContext("2d"), fondo = document.createElement("canvas"), gFondo = fondo.getContext("2d");
+    let g = lienzo, claveFondo = "";
+    const rehacerFondo = () => { claveFondo = ""; };
+    document.fonts?.addEventListener?.("loadingdone", rehacerFondo);
+
+    function pintarFondo() {
+        const d = new Date(), clave = [canvas.width, canvas.height, d.getHours(), d.getMinutes(), cielo().luces ? Math.floor(t / 90) % 4 : 0].join();
+        if (clave !== claveFondo) {
+            claveFondo = clave;
+            if (fondo.width !== canvas.width || fondo.height !== canvas.height) { fondo.width = canvas.width; fondo.height = canvas.height; }
+            g = gFondo;
+            g.setTransform(escala, 0, 0, escala, 0, 0);
+            escenario();
+            piso();
+            g = lienzo;
+        }
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        g.drawImage(fondo, 0, 0);
+        g.setTransform(escala, 0, 0, escala, 0, 0);
+    }
+
     const R = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); };
 
     function cielo() {
@@ -354,6 +377,7 @@ export function crearEscena(canvas, { onClick } = {}) {
         return { cielo: "#0b1236", cielo2: "#16205a", luces: true };
     }
 
+    /** Lo que no se mueve. Lo que sí se mueve va en detallesVivos(). */
     function escenario() {
         const s = cielo();
         // Pared
@@ -381,7 +405,6 @@ export function crearEscena(canvas, { onClick } = {}) {
         const notas = [C.oro, "#fda4af", "#93c5fd", C.verde, C.oro2, "#c4b5fd"];
         notas.forEach((c, i) => R(131 + (i % 3) * 11, 12 + Math.floor(i / 3) * 10, 8, 7, c));
         R(166, 13, 22, 1, C.gris); R(166, 17, 18, 1, C.gris); R(166, 21, 20, 1, C.gris);
-        R(166, 27, 4 + (Math.floor(t / 40) % 14), 2, C.oro2);  // barra de progreso que avanza
         g.fillStyle = C.oro; g.font = "bold 6px 'Space Grotesk', sans-serif"; g.textAlign = "left";
         g.fillText("JDT", 166, 35);
 
@@ -398,7 +421,6 @@ export function crearEscena(canvas, { onClick } = {}) {
         for (let y = 50; y < H; y += 6) for (let x = 0; x < 56; x += 6) R(x, y, 6, 6, ((x + y) / 6) % 2 ? C.baldosa : C.baldosa2);
         R(0, 36, 56, 14, C.madera3); R(0, 36, 56, 2, C.gris); R(0, 48, 56, 2, C.oscuro);
         R(8, 26, 12, 10, C.metal2); R(10, 28, 8, 4, C.oscuro); R(12, 33, 4, 3, C.oro);           // cafetera
-        if (Math.floor(t / 24) % 2) { R(13, 22, 1, 3, C.gris2); R(15, 20, 1, 3, C.gris2); } else { R(14, 21, 1, 3, C.gris2); R(16, 23, 1, 2, C.gris2); }
         R(24, 32, 6, 4, C.blanco); R(31, 32, 6, 4, C.oro);                                        // tazas
         R(40, 12, 14, 36, C.gris2); R(40, 28, 14, 1, C.metal); R(51, 18, 1, 6, C.metal); R(51, 32, 1, 8, C.metal); // nevera
         R(5, 84, 12, 14, C.metal2); R(6, 78, 10, 8, "#93c5fd"); R(7, 79, 3, 6, "rgba(255,255,255,.4)");        // dispensador
@@ -421,16 +443,23 @@ export function crearEscena(canvas, { onClick } = {}) {
         const lomos = [C.oro, C.azul, "#f472b6", C.verde, C.blanco, "#a78bfa", C.oro2];
         for (let i = 0; i < 3; i++) for (let k = 0; k < 7; k++) R(268 + k * 4, 15 + i * 9, 3, 7, lomos[(k + i * 2) % lomos.length]);
         R(228, 12, 18, 36, C.oscuro); R(229, 13, 16, 34, C.metal2);
-        for (let i = 0; i < 6; i++) { R(231, 15 + i * 5, 12, 3, C.oscuro); R(240, 16 + i * 5, 1, 1, ((t / 7 + i * 3) % 5) < 3 ? C.verde : C.oscuro); R(237, 16 + i * 5, 1, 1, ((t / 11 + i) % 6) < 2 ? C.oro : C.oscuro); }
+        for (let i = 0; i < 6; i++) R(231, 15 + i * 5, 12, 3, C.oscuro);
         R(298, 72, 12, 8, C.maceta); R(298, 72, 12, 2, "#b27b45");
-        const vaiven = Math.sin(t / 50) > 0 ? 1 : 0;
-        R(294 + vaiven, 58, 8, 10, C.verde2); R(300, 54 - vaiven, 9, 12, C.verde); R(297, 62, 14, 8, C.verde2); R(302 + vaiven, 50, 4, 6, C.verde);
         R(284, 128, 18, 6, C.madera); R(284, 128, 18, 1, "#4b579a"); R(289, 125, 4, 3, C.blanco); R(295, 126, 3, 2, C.oro);
         R(262, 114, 14, 12, C.sofa2); R(263, 112, 12, 4, C.sofa);                                  // sillón
 
         // Planta y lámpara en la zona de trabajo
         R(60, 160, 8, 8, C.maceta); R(58, 150, 12, 11, C.verde2); R(61, 146, 6, 6, C.verde);
         R(248, 150, 2, 22, C.metal); R(244, 146, 10, 5, C.oro2);
+    }
+
+    /** Los detalles de la oficina que se animan, encima del fondo guardado. */
+    function detallesVivos() {
+        R(166, 27, 4 + (Math.floor(t / 40) % 14), 2, C.oro2);  // barra de progreso de la pizarra
+        if (Math.floor(t / 24) % 2) { R(13, 22, 1, 3, C.gris2); R(15, 20, 1, 3, C.gris2); } else { R(14, 21, 1, 3, C.gris2); R(16, 23, 1, 2, C.gris2); }   // vapor del café
+        for (let i = 0; i < 6; i++) { R(240, 16 + i * 5, 1, 1, ((t / 7 + i * 3) % 5) < 3 ? C.verde : C.oscuro); R(237, 16 + i * 5, 1, 1, ((t / 11 + i) % 6) < 2 ? C.oro : C.oscuro); }   // luces del servidor
+        const vaiven = Math.sin(t / 50) > 0 ? 1 : 0;             // planta
+        R(294 + vaiven, 58, 8, 10, C.verde2); R(300, 54 - vaiven, 9, 12, C.verde); R(297, 62, 14, 8, C.verde2); R(302 + vaiven, 50, 4, 6, C.verde);
     }
 
     const rgba = (hex, a) => {
@@ -651,8 +680,8 @@ export function crearEscena(canvas, { onClick } = {}) {
         t++;
         g.setTransform(escala, 0, 0, escala, 0, 0);
         g.imageSmoothingEnabled = false;
-        escenario();
-        piso();
+        pintarFondo();
+        detallesVivos();
         const lista = [...personas.values()];
         lista.forEach(mover);
         const usadas = new Set(lista.filter(p => !p.andando && p.destino?.sentado).map(p => `${p.destino.x},${p.destino.y}`));
@@ -700,6 +729,6 @@ export function crearEscena(canvas, { onClick } = {}) {
         sincronizar, ajustar,
         seleccionar: (id) => { seleccionado = id; },
         reunion: (on) => { reunion = on; personas.forEach(p => ir(p, destino(p))); },
-        detener: () => { cancelAnimationFrame(raf); clearTimeout(raf); window.removeEventListener("resize", ajustar); }
+        detener: () => { cancelAnimationFrame(raf); clearTimeout(raf); window.removeEventListener("resize", ajustar); document.fonts?.removeEventListener?.("loadingdone", rehacerFondo); }
     };
 }

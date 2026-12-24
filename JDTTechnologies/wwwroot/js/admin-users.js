@@ -34,31 +34,21 @@ export const PERMISOS = [
 /* ============================================
    API PÚBLICA
    ============================================ */
-export async function initUsersModule({ db, auth, firebaseConfig, currentUser, showView, $, setMsg, withTimeout }) {
-    const ctx = { db, auth, firebaseConfig, currentUser, showView, $, setMsg, withTimeout };
+export async function initUsersModule({ db, auth, firebaseConfig, currentUser, showView, $, setMsg, withTimeout, perms }) {
+    const ctx = { db, auth, firebaseConfig, currentUser, showView, $, setMsg, withTimeout, perms };
 
-    // 1) Permisos (defensivo)
-    try {
-        ctx.perms = await loadMyPermissions(ctx);
-    } catch (err) {
-        console.error("[users] No se pudieron cargar permisos:", err);
-        ctx.perms = {};
-    }
-
-    // 2) Datos solo si hay permiso
+    // 1) Datos solo si hay permiso
     ctx.roles = {};
     ctx.users = [];
     if (ctx.perms.usuarios_ver || ctx.perms.roles_ver) {
         try {
-            ctx.roles = await loadRoles(ctx);
-            ctx.users = await loadUsers(ctx);
+            [ctx.roles, ctx.users] = await Promise.all([loadRoles(ctx), loadUsers(ctx)]);
         } catch (err) {
             console.error("[users] No se pudieron cargar usuarios/roles:", err);
         }
     }
 
-    // 3) Render defensivo (un fallo no tumba el resto)
-    safe(() => renderPermsOnNav(ctx));
+    // 2) Render defensivo (un fallo no tumba el resto)
     safe(() => fillRoleSelects(ctx));
     safe(() => renderUsersTable(ctx));
     safe(() => renderRolesGrid(ctx));
@@ -89,20 +79,17 @@ function safe(fn) {
 /* ============================================
    CARGA DE DATOS
    ============================================ */
-async function loadMyPermissions(ctx) {
-    const snap = await ctx.withTimeout(getDoc(doc(ctx.db, "Admins", ctx.currentUser.uid)));
-    const data = snap.exists() ? snap.data() : {};
-    const rolId = data.rol || "lector";
+/** Permisos de quien entró. `admin` es su documento de Admins, que admin.js ya leyó para dejarlo pasar. */
+export async function cargarPermisos({ db, withTimeout, admin }) {
+    const rolId = admin?.rol || "lector";
+    // El superadmin tiene todo: no hace falta leer su rol.
+    if (rolId === "superadmin") return { rolId, ...Object.fromEntries(PERMISOS.map(p => [p.id, true])) };
 
     let permisos = {};
     try {
-        const rSnap = await ctx.withTimeout(getDoc(doc(ctx.db, "Roles", rolId)));
+        const rSnap = await withTimeout(getDoc(doc(db, "Roles", rolId)));
         if (rSnap.exists()) permisos = rSnap.data().permisos || {};
-    } catch { /* sin rol: sin permisos */ }
-
-    if (rolId === "superadmin") {
-        permisos = Object.fromEntries(PERMISOS.map(p => [p.id, true]));
-    }
+    } catch (err) { console.error("[users] No se pudo cargar el rol:", err); /* sin rol: sin permisos */ }
     return { rolId, ...permisos };
 }
 
@@ -118,18 +105,6 @@ async function loadUsers(ctx) {
     const out = [];
     snap.forEach(d => out.push({ id: d.id, ...d.data() }));
     return out;
-}
-
-/* ============================================
-   NAV: ocultar sin permiso
-   ============================================ */
-function renderPermsOnNav(ctx) {
-    document.querySelectorAll("[data-perm]").forEach(el => {
-        el.hidden = !ctx.perms[el.dataset.perm];
-    });
-    const current = document.querySelector("[data-view].is-active")?.dataset.view || "solicitudes";
-    const nav = document.querySelector(`[data-view="${current}"]`);
-    if (nav && nav.hidden) ctx.showView?.("solicitudes");
 }
 
 /* ============================================

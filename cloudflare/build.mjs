@@ -7,6 +7,9 @@
  *
  *     cd cloudflare && node build.mjs        -> deja todo en cloudflare/publicado/
  *
+ * El código del panel (js/admin.js y lo que importa) se une y minifica con esbuild en un solo archivo.
+ * En wwwroot sigue separado y legible: ahí es donde se edita.
+ *
  * Solo entiende lo que usan hoy las vistas: el bloque @{ Layout / ViewData["Title"] },
  * @RenderBody(), @RenderSectionAsync(...) y las rutas "~/". Si una vista empieza a usar
  * otra cosa de Razor (@Model, @if, @Html…), el build falla y dice en qué archivo y línea.
@@ -119,5 +122,19 @@ for (const p of PAGINAS) {
     await fs.writeFile(destino, html, "utf8");
     console.log(`✓ ${p.vista} -> publicado/${p.salida} (${(html.length / 1024).toFixed(0)} KB)`);
 }
+/** Une el panel en un archivo. Si esbuild no está instalado (p. ej. las pruebas SEO), queda en archivos sueltos y funciona igual. */
+async function unirPanel() {
+    let esbuild;
+    try { esbuild = await import("esbuild"); }
+    catch { console.warn("! esbuild no está instalado: js/admin.js queda sin unir (más lento, pero funciona)."); return; }
+    const salida = path.join(SALIDA, "js/admin.js");
+    await esbuild.build({
+        entryPoints: [path.join(PROYECTO, "wwwroot/js/admin.js")], outfile: salida, allowOverwrite: true,
+        bundle: true, minify: true, format: "esm", target: "es2022", charset: "utf8", sourcemap: true,
+        external: ["https://*"], logLevel: "warning"
+    });
+    console.log(`✓ Panel unido en js/admin.js (${((await fs.stat(salida)).size / 1024).toFixed(0)} KB)`);
+}
+await unirPanel();
 await fs.writeFile(path.join(SALIDA, "_headers"), ENCABEZADOS, "utf8");
 console.log("✓ wwwroot copiado y _headers escrito. Listo para `npx wrangler deploy`.");

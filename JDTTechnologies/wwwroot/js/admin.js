@@ -10,7 +10,7 @@ import {
 import {
     initializeFirestore, collection, getDocs, query, limit, doc, getDoc, updateDoc, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
-import { initUsersModule } from "./admin-users.js";
+import { initUsersModule, cargarPermisos } from "./admin-users.js";
 import { initSettingsModule } from "./admin-settings.js";
 import { initProspectosModule } from "./admin-prospectos.js";
 import { initOficinaModule } from "./admin-oficina.js";
@@ -198,10 +198,8 @@ function showTab(name) {
         if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
     });
 
+    abrirModulo(name);
     if (name === "resumen") renderSummary();
-    // (Opcional) refrescar prospectos al entrar
-    if (name === "prospectos") window.__prospectos?.reload();
-    if (name === "oficina") window.__oficina?.reload();
 
     history.replaceState(null, "", name === "solicitudes"
         ? location.pathname + location.search
@@ -224,10 +222,59 @@ function applyPermissions(perms) {
 }
 
 /* ============================================
+   MÓDULOS: cada pestaña carga sus datos la primera vez que se abre
+   Antes se cargaban todas al entrar, una detrás de otra.
+   ============================================ */
+let sesion = 0;      // cambia al entrar o salir: lo que llegue tarde de la sesión anterior se descarta
+let base = null;     // lo que recibe cada módulo; null mientras no haya permisos cargados
+let modulos = {};    // nombre -> promesa del módulo ya pedido
+const fallidos = new Set();
+
+const CARGADORES = {
+    usuarios: { ver: ["usuarios_ver", "roles_ver"], global: "__jdt", iniciar: initUsersModule },
+    prospectos: { ver: ["prospectos_ver"], global: "__prospectos", iniciar: initProspectosModule },
+    oficina: { ver: ["oficina_ver"], global: "__oficina", iniciar: initOficinaModule },
+    ajustes: { ver: ["ajustes_ver"], global: "__settings", iniciar: initSettingsModule }
+};
+// Roles usa los datos de usuarios; el resumen usa los de la oficina.
+const MODULO_DE = { usuarios: "usuarios", roles: "usuarios", prospectos: "prospectos", oficina: "oficina", resumen: "oficina", ajustes: "ajustes" };
+
+function abrirModulo(pestana) {
+    const nombre = MODULO_DE[pestana], c = CARGADORES[nombre];
+    if (!c || !base || !c.ver.some(p => base.perms[p])) return;
+    if (modulos[nombre]) {
+        // Ya estaba cargado: al volver a entrar se refresca, igual que antes.
+        if (pestana === "prospectos" || pestana === "oficina") window[c.global]?.reload();
+        return;
+    }
+    const mia = sesion;
+    modulos[nombre] = c.iniciar(base).then((m) => {
+        if (mia !== sesion) { m?.detener?.(); return; }
+        window[c.global] = m;
+        if (nombre === "oficina" && !$("tabResumen").hidden) renderSummary();
+    }).catch((err) => {
+        console.error(`[${nombre}] no se pudo iniciar:`, err);
+        if (mia !== sesion) return;
+        fallidos.add(nombre);
+        if (nombre === "oficina" && !$("tabResumen").hidden) renderSummary();
+        setMsg($({ prospectos: "prospectosMsg", oficina: "oficinaMsg", ajustes: "ajustesMsg" }[nombre] || "panelMsg"), "Esta sección no se pudo abrir. Recarga la página.", "error");
+    });
+}
+
+function olvidarModulos() {
+    window.__oficina?.detener?.();
+    Object.values(CARGADORES).forEach(c => { window[c.global] = undefined; });
+    modulos = {};
+    fallidos.clear();
+    base = null;
+}
+
+/* ============================================
    SESIÓN
    ============================================ */
 onAuthStateChanged(auth, async (user) => {
-    console.log("[auth] user:", user?.email || "sin sesión");
+    const mia = ++sesion;
+    olvidarModulos();
     if (!user) { showView("login"); return; }
 
     $("userEmail").textContent = user.email || "";
@@ -236,57 +283,26 @@ onAuthStateChanged(auth, async (user) => {
 
     try {
         const snap = await withTimeout(getDoc(doc(db, ADMINS, user.uid)));
-        console.log("[auth] admin doc existe:", snap.exists());
+        if (mia !== sesion) return;
         if (snap.exists()) {
+            const pestana = location.hash.replace("#", "");   // antes de showTab, que reescribe la dirección
+            const perms = await cargarPermisos({ db, withTimeout, admin: snap.data() });
+            if (mia !== sesion) return;
+            base = { db, auth, firebaseConfig, currentUser: user, showView: showTab, $, setMsg, withTimeout, perms };
+            applyPermissions(perms);
             showView("panel");
 
-            window.__jdt = await initUsersModule({
-                db, auth, firebaseConfig,
-                currentUser: user,
-                showView: showTab,
-                $, setMsg, withTimeout
-            });
+            const nav = document.querySelector(`[data-view="${CSS.escape(pestana)}"]`);
+            showTab(nav && !nav.hidden ? pestana : "solicitudes");   // cada pestaña carga lo suyo (ver CARGADORES)
 
-            window.__prospectos = await initProspectosModule({
-                db,
-                currentUser: user,
-                $, setMsg, withTimeout,
-                perms: window.__jdt.perms
-            });
-            console.log("[auth] perms:", window.__jdt.perms);
-            applyPermissions(window.__jdt.perms);
-
-            // Oficina de agentes (solo si el rol la puede ver)
-            if (window.__jdt.perms?.oficina_ver) {
-                window.__oficina = await initOficinaModule({
-                    db,
-                    currentUser: user,
-                    $, setMsg, withTimeout,
-                    perms: window.__jdt.perms
-                });
-            }
-
-            // ➕ Inicializar ajustes
-            window.__settings = await initSettingsModule({
-                db,
-                currentUser: user,
-                $, setMsg, withTimeout,
-                perms: window.__jdt.perms
-            });
-
-            const hash = location.hash.replace("#", "");
-            const startTab = ["solicitudes", "resumen", "usuarios", "roles", "prospectos", "oficina"].includes(hash) ? hash : "solicitudes";
-            showTab(startTab);
-
-            await loadContacts();
-            console.log("[auth] contactos cargados:", all.length);
-
-            if (!$("tabResumen").hidden) renderSummary();
+            await loadContacts();   // también alimenta el contador de solicitudes nuevas del menú
+            if (mia === sesion && !$("tabResumen").hidden) renderSummary();
         } else {
             showView("denied");
         }
     } catch (err) {
         console.error("[auth] error:", err);
+        if (mia !== sesion) return;
         showView("denied");
     }
 });
@@ -440,10 +456,13 @@ let summaryView = "oficina";     // "oficina" (agentes y modelos) o "solicitudes
 try { summaryView = localStorage.getItem("jdt-resumen") || summaryView; } catch { /* navegador sin almacenamiento */ }
 
 function renderSummary(forzar = false) {
-    const oficina = summaryView === "oficina" && !!window.__oficina?.resumen;
+    // Mientras la oficina termina de cargar se deja su vista puesta, para no mostrar un instante la de solicitudes.
+    const cargando = !window.__oficina && !!modulos.oficina && !fallidos.has("oficina");
+    const oficina = summaryView === "oficina" && (cargando || !!window.__oficina?.resumen);
     $("resOficina").hidden = !oficina;
     $("resSolicitudes").hidden = oficina;
     document.querySelectorAll("#resPestanas button").forEach(b => b.setAttribute("aria-pressed", String((b.dataset.res === "oficina") === oficina)));
+    if (oficina && cargando) return;
     if (oficina) { window.__oficina.resumen.pintar(summaryRangeDays, { forzar }); return; }
 
     const days = summaryRangeDays;
