@@ -370,7 +370,7 @@ function tarjetaPropuesta(ctx, p) {
         const msg = el("p", "adm-msg");
         const trabada = ESPERA_GITHUB.has(p.estado) && minutosDesdeFecha(p.actualizadaEn) >= 3;
         if (p.enFila && /^error/.test(p.estado || "")) acciones.appendChild(el("small", "of-fila", "En la fila: el equipo la retoma cuando le toque."));
-        else if (/^error/.test(p.estado || "") && !p.esperaIT || trabada) {
+        else if (/^(error|descartada$)/.test(p.estado || "") && !p.esperaIT || trabada) {
             const b = botonIcono("reintentar", "Reintentar", "of-ico-primario");
             b.addEventListener("click", async () => {
                 b.disabled = true;

@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { puedeIrEnFila, esperaDeFila, devolverAFila, tomarDeFila, MAX_VUELTAS_FILA } from "./fila.js";
-import { atender, avanzar, reintentarPropuesta, reintentarTodo, vaciarFilaReintentos } from "./produccion.js";
+import { atender, avanzar, temasDe, reintentarPropuesta, reintentarTodo, vaciarFilaReintentos } from "./produccion.js";
 import { _reiniciarCache } from "./cuotas.js";
 
 const CUOTA = "Todos los modelos de la oficina están sin cuota en este momento";
@@ -101,3 +101,23 @@ test("las piezas ya terminadas van a GitHub de a una, sin borrarse ni publicarse
     assert.ok(new Date(fs.docs["Oficina/produccion"].filaEspera) > new Date());
     assert.ok(pedidos.some(x => x.includes("oficina-validar")) && !pedidos.some(x => x.includes("oficina-aprobada")));
 }));
+
+test("una pieza que no pasó la validación se puede reintentar: se valida otra vez con la cuenta en cero", async () => {
+    const pieza = { ...lista(), estado: "descartada", errores: ["animador: escena 2"], mismoError: 2, reparaciones: 4 };
+    const fs = memoria({ "Propuestas/d": pieza, "Propuestas/r": { ...pieza, estado: "rechazada" } });
+    await enRed(async (pedidos) => {
+        assert.equal((await reintentarPropuesta({ GITHUB_TOKEN: "t" }, "d", "yo", fs)).estado, "validando");
+        assert.ok(pedidos.some(x => x.includes("oficina-validar")));
+    });
+    const d = fs.docs["Propuestas/d"];
+    assert.deepEqual([d.estado, d.errores, d.mismoError, d.reparaciones], ["validando", [], 0, 0]);
+    await assert.rejects(reintentarPropuesta({}, "r", "yo", fs), /Solo se reintenta/);
+    assert.ok(!puedeIrEnFila(pieza));            // «Reintentar todas» no revive descartes viejos: se hace pieza por pieza
+});
+
+test("el revisor sabe que el Reel y el banner tienen temas distintos", () => {
+    const x = temasDe({ plan: { tema: { titulo: "Cómo trabaja JDT" }, banner_tema: { titulo: "Pedidos en WhatsApp" }, brief_guion: "Analizamos, desarrollamos, entregamos" } });
+    assert.match(x, /Tema del REEL: Cómo trabaja JDT · encargo: Analizamos/);
+    assert.match(x, /Tema del BANNER: Pedidos en WhatsApp/);
+    assert.match(x, /nunca pidas que una hable del tema de la otra/);
+});

@@ -540,6 +540,7 @@ Devuelve {"banner": {...formato de arriba...}, "caption_banner": "..."}`);
         // (p. ej. quitar el look amarillo/azul, que es obligatorio, o el "24/7" del contador, que está permitido).
         const rev = t.revision = await h.llamar("revisor", `${FORMATO_GUION}\n\n${FORMATO_BANNER}\n\n${REGLAS_CAPTION}\n\nEstas son las reglas que validan los scripts. Tus correcciones deben cumplirlas: nunca pidas algo que las rompa ni quitar algo que exigen. Respondes SOLO JSON.`, `Califica de 1 a 10 esta pieza para Instagram de JDT TECHNOLOGICS (objetivo: conseguir clientes). Criterios: gancho en 2 s, claridad, valor real para un dueño de negocio, tipo "${tipo}" bien cumplido, JDT como solución al final, sobrio y creativo (no recargado), sin cifras inventadas ni marcas de terceros, español natural de Colombia.
 Lecciones del dueño: ${t.ctx.lecciones || "ninguna"}${notasTxt(t, "Notas de otros agentes del flujo (tenlas en cuenta al calificar y pedir correcciones)")}${aprende(t, "revisor")}${t.guiaRevisor ? `\nTU JEFE (${t.guiaRevisor.jefe}) REVISÓ TUS CALIFICACIONES Y TE PIDIÓ ESTO (cúmplelo): ${t.guiaRevisor.texto}` : ""}
+${temasDe(t)}
 REEL: ${vistaGuion(t.guion).slice(0, 5000)}
 BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
 ${datosMedidos(t.guion)}${t.pedidosFalsos ? `\nTU CALIFICACIÓN ANTERIOR SE BASÓ EN PEDIDOS QUE NO PROCEDEN: ${t.pedidosFalsos}. Califica de nuevo sin tenerlos en cuenta.` : ""}
@@ -605,6 +606,7 @@ Revisa si el problema es la pieza o lo que se está pidiendo: pedidos repetidos 
 Historial de calificaciones:
 ${historial || "(sin historial)"}
 Lecciones del dueño: ${t.ctx?.lecciones || "ninguna"}
+${temasDe(t)}
 REEL: ${vistaGuion(t.guion).slice(0, 5000)}
 BANNER: ${JSON.stringify(t.banner).slice(0, 1500)}
 ${datosMedidos(t.guion)}
@@ -964,6 +966,16 @@ function rolDe(equipo, ag, preferido) {
     const k = ["guionista", "animador", "disenador", "revisor", "investigador"].find(r => equipo[r]?.id === ag.id);
     return k || "agente:" + ag.id;
 }
+/**
+ * El Reel y el banner del mismo turno son dos publicaciones con temas distintos. El revisor no lo sabía: calificaba el Reel con el tema
+ * del banner (4/10), el jefe de redacción lo devolvía al suyo, y así se iban las 3 correcciones (2026-12-24).
+ */
+export function temasDe(t) {
+    const reel = t.plan?.tema?.titulo || "?", banner = t.plan?.banner_tema?.titulo || "?";
+    return `SON DOS PUBLICACIONES APARTE, CADA UNA CON SU TEMA. Califica cada una SOLO contra el suyo y nunca pidas que una hable del tema de la otra ni que coincidan:
+- Tema del REEL: ${reel}${t.plan?.brief_guion ? ` · encargo: ${recortar(t.plan.brief_guion, 500)}` : ""}
+- Tema del BANNER: ${banner}${t.plan?.brief_banner ? ` · encargo: ${recortar(t.plan.brief_banner, 300)}` : ""}`;
+}
 /** Lo que se le pidió a quien entregó (para que el jefe compare). */
 function encargoDe(t, que) {
     const tema = `Tema: ${t.plan?.tema?.titulo || "?"} · tipo ${t.ctx?.tipo || "?"}`;
@@ -1282,7 +1294,8 @@ export async function reintentarPropuesta(env, id, quien, fs = firestore(env), {
     }
     const enGitHub = !!EVENTO_DE[p.estado] && p.estado !== "error_publicar";
     const esperando = enGitHub || p.estado === "produciendo";
-    if (!/^error/.test(p.estado || "") && !esperando) throw conEstado("Solo se reintenta una pieza que quedó en error o que no avanza", 409);
+    // «descartada» = no pasó la validación: si la falla era del control (o ya se arregló), se valida otra vez sin rehacer la pieza.
+    if (!/^(error|descartada$)/.test(p.estado || "") && !esperando) throw conEstado("Solo se reintenta una pieza que quedó en error o que no avanza", 409);
     if (esperando && minutosDesde(p.actualizadaEn || p.creadaEn) < 3) throw conEstado("Acaba de moverse; dale unos minutos antes de reintentar", 409);
     if (aMedias) {
         const prod = (await fs.get("Oficina/produccion")) || {};
@@ -1299,7 +1312,7 @@ export async function reintentarPropuesta(env, id, quien, fs = firestore(env), {
     const progreso = avance(p, { agregar: [GITHUB(evento === "oficina-aprobada" ? "github" : evento === "oficina-previa" ? "render" : "scripts",
         evento === "oficina-aprobada" ? "Subir otra vez al repositorio (lo pediste)" : evento === "oficina-previa" ? "Generar la muestra otra vez (lo pediste)" : "Validar otra vez con los scripts (lo pediste)")] });
     await despachar(env, evento, { ...p, id });
-    await fs.set(`Propuestas/${id}`, { estado: ESTADO_TRAS[evento], error: "", reparaciones: 0, renderReparaciones: 0,
+    await fs.set(`Propuestas/${id}`, { estado: ESTADO_TRAS[evento], error: "", errores: [], mismoError: 0, reparaciones: 0, renderReparaciones: 0,
         redespachos: 0, despachadoEn: new Date(), reintentadaPor: quien, progreso, actualizadaEn: new Date() });
     await moverEquipo(fs, "jefe", "esperando", evento === "oficina-aprobada" ? "Subiendo al repositorio…" : "Validando con los scripts…");
     return { estado: ESTADO_TRAS[evento] };
