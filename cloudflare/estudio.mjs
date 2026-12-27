@@ -151,6 +151,7 @@ Puedes hacer todo el video con personajes, todo con KIT o mezclar. Elige lo que 
 PASO 2. Llena la ficha. Solo es obligatorio "titulo" y "personajes" o "kit" (o los dos); el resto es opcional:
 - "titulo": 2 a 5 palabras, con la clave entre *asteriscos*.
 - "corte": cómo entra la escena: iris, barrido, persiana, boton. Úsalo en 2 o 3 escenas, distinto cada vez.
+- "sonido": un sonido real de lo que se ve, EN INGLÉS y en 1 a 4 palabras ("cash register", "page turning", "packing tape"). Úsalo en 1 o 2 escenas, solo si el objeto o la acción sale en pantalla. Cortes, globos, avisos, teléfono, teclado y logo ya suenan solos.
 Con personajes:
 - "personajes": 1 a 3 (con "kit", 1 o 2): {"quien", "acciones": [1 a 4 en orden], "donde": izquierda|centro|derecha, "entra": izquierda|derecha, "habla": false si no mueve la boca}
   Quién: leo (joven, buzo negro), dani (barba, camisa negra), vale (moño y chaqueta crema), nico (buzo amarillo y gorra).
